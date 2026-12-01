@@ -35,7 +35,7 @@ mkdir -p "$LOG"
 cat > /usr/local/bin/prop_health.sh <<EOF
 #!/bin/sh
 cd "$REPO" || exit 1
-[ -f /srv/ctrader/health.env ] && . /srv/ctrader/health.env
+[ -f /srv/ctrader/health.env ] && { set -a; . /srv/ctrader/health.env; set +a; }
 exec ./venv/bin/python scripts/prop_health.py
 EOF
 chmod 755 /usr/local/bin/prop_health.sh
