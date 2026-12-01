@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Install the daily pass trigger for the ds81 prop runner, the same way
+# Install the ds81 cron jobs for the prop runner, the same way
 # scripts/zeabur_interlock.sh cron-install did for the pod:
 #
-#   ./scripts/ds81_install_cron.sh
+#   sudo ./scripts/ds81_install_cron.sh
+#
+# Two jobs:
+#   1. pass trigger  — 15 * * * * , acts only in the 00:00 UTC hour
+#   2. prop_health   — 7 */4 * * * , the 4-hourly heartbeat to Telegram
 #
 # ubuntu/debian cron has no CRON_TZ support, so cron fires HOURLY at :15 and the
 # script acts only in the 00:00 UTC hour — correct whatever the host timezone is.
@@ -10,6 +14,8 @@
 # in summer; see the comment block in zeabur_interlock.sh cron-install.
 set -euo pipefail
 D=/srv/ctrader/data
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+LOG=/srv/ctrader/logs
 
 cat > /usr/local/bin/trade_trigger.sh <<'EOF'
 #!/bin/sh
@@ -22,10 +28,25 @@ touch "$D/trade_now"
 EOF
 chmod 755 /usr/local/bin/trade_trigger.sh
 
-( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_now' || true
+# --- 4-hourly heartbeat -----------------------------------------------------
+# Telegram creds live in /srv/ctrader/health.env (TELEGRAM_BOT_TOKEN /
+# TELEGRAM_CHAT_ID) so they are not in the repo and not in the runner container.
+mkdir -p "$LOG"
+cat > /usr/local/bin/prop_health.sh <<EOF
+#!/bin/sh
+cd "$REPO" || exit 1
+[ -f /srv/ctrader/health.env ] && . /srv/ctrader/health.env
+exec ./venv/bin/python scripts/prop_health.py
+EOF
+chmod 755 /usr/local/bin/prop_health.sh
+
+( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_now\|prop_health' || true
   echo '15 * * * * /usr/local/bin/trade_trigger.sh'
+  echo "7 */4 * * * /usr/local/bin/prop_health.sh >> $LOG/health.log 2>&1"
 ) | crontab -
 
 echo "--- trigger script ---"; cat /usr/local/bin/trade_trigger.sh
 echo "--- root crontab ---"; crontab -l
+[ -f /srv/ctrader/health.env ] && echo "health.env: present" \
+  || echo "health.env: MISSING — prop_health will run but cannot send (dry-run only)"
 echo "--- host clock ---"; date -u '+UTC   %H:%M %Z'; date '+LOCAL %H:%M %Z'

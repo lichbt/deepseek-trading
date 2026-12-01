@@ -320,3 +320,65 @@ def test_probe_error_is_reported_as_unknown_not_silence():
     checks = ph.unknown_checks('could not read the pod')
     assert all(c.status == ph.UNKNOWN for c in checks)
     assert 'could not read the pod' in ph.render(checks, NOW)
+
+
+# ---------------------------------------------------------------------------
+# ds81 docker source (production since 2026-12-01)
+# ---------------------------------------------------------------------------
+
+def _docker_fixture(tmp_path, monkeypatch, running=True):
+    (tmp_path / 'last_pass.json').write_text(json.dumps(
+        {'started': (NOW.isoformat()), 'finished': NOW.isoformat(), 'ok': True,
+         'error': None}))
+    (tmp_path / 'prop_guard_state_ctrader.json').write_text(json.dumps(
+        {'last_updated': NOW.isoformat()}))
+    envf = tmp_path / 'env'
+    envf.write_text('VENUE=ctrader\nRUNNER_MODE=cron\nPROP_GUARD_HALT=1\n'
+                    'PROP_GUARD_EVERY=1\nPROP_GUARD_VENUE=ctrader\n')
+    monkeypatch.setattr(ph, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(ph, 'ENV_FILE', str(envf))
+    state = ({'Running': True, 'Status': 'running', 'StartedAt': NOW.isoformat()}
+             if running else
+             {'Running': False, 'Status': 'exited', 'StartedAt': NOW.isoformat()})
+
+    def fake(*args, timeout=90):
+        if args[0] == 'inspect':
+            return True, json.dumps([{'State': state, 'RestartCount': 0}]), ''
+        if args[0] == 'exec' and 'glob' in ' '.join(args):
+            # the probe's own cmdline contains the needle; the real code skips its
+            # own pid, so a healthy container reports 1 here, never 2
+            return True, '1\n', ''
+        if args[0] == 'exec':
+            return True, 'OANDA_STATUS=OK\nOANDA_LAST=2026-12-01T10:00:00Z\n', ''
+        if args[0] == 'logs':
+            return True, 'authenticated account=48171893 env=live\n', ''
+        return False, '', 'nope'
+    monkeypatch.setattr(ph, '_docker', fake)
+
+
+def test_docker_source_healthy_container_passes(tmp_path, monkeypatch):
+    _docker_fixture(tmp_path, monkeypatch, running=True)
+    snap, err = ph.docker_snapshot()
+    assert err is None
+    checks = ph.collect_checks(snap, NOW, ph.probe_auth_docker)
+    fails = [c for c in checks if c.status == ph.FAIL]
+    assert not fails, fails
+
+
+def test_docker_source_stopped_container_fails_loudly(tmp_path, monkeypatch):
+    _docker_fixture(tmp_path, monkeypatch, running=False)
+    snap, err = ph.docker_snapshot()
+    assert err is None
+    checks = ph.collect_checks(snap, NOW, ph.probe_auth_docker)
+    statuses = {c.name: c.status for c in checks}
+    assert statuses['pod'] == ph.FAIL, 'a stopped container must never read as up'
+    assert statuses['runner'] == ph.FAIL
+
+
+def test_docker_source_missing_container_is_unknown_not_silence(tmp_path, monkeypatch):
+    monkeypatch.setattr(ph, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(ph, '_docker',
+                        lambda *a, timeout=90: (False, '', 'No such container: x'))
+    snap, err = ph.docker_snapshot()
+    assert snap is None
+    assert 'no such container' in err

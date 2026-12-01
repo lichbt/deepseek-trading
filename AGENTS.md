@@ -53,6 +53,24 @@ Rails:
   Zeabur volume still holds the book from the cutover, so its DB is stale; ship the current
   compact DB with `deploy_book.sh` instead of just scaling up.
 
+## Monitoring (who watches what)
+
+| job | host | reads | cadence |
+|---|---|---|---|
+| `scripts/prop_health.py --source docker` | ds81 root cron | container state, `/proc` runner count, `/srv/ctrader/data` receipts + guard, container log, OANDA from inside the container | `7 */4 * * *`, log `/srv/ctrader/logs/health.log` |
+| `scripts/book_watch.py` | Mac | paper (`incubating`) book + event calendar in the research DB | 4-hourly |
+| `scripts/decay_watch.py` | Mac | decay verdicts in the research DB | unchanged |
+
+- `prop_health.py` defaults to `--source docker`; `--source zeabur` still probes the standby pod
+  over ssh. Telegram creds for the ds81 job live in `/srv/ctrader/health.env` (600), sourced by
+  `/usr/local/bin/prop_health.sh`. Missing file = the job runs and reports "NOT sent".
+- `book_watch.py`'s prop-guard probe is now **opt-in** (`--guard`) and off by default: ds81 is
+  production, and probing the scaled-to-0 standby reads its frozen guard file as stale forever.
+- The Mac-side `com.lich.prophealth` launchd job must stay UNLOADED — it would ssh-probe the
+  standby and page "scaled to 0 — not trading" every 4 hours. ds81 owns that check now.
+- Both watchers stay on the research DB on purpose: the deployed DB carries no `incubating` rows,
+  so running `book_watch.py` against `/srv/ctrader/data/pipeline.db` would be permanently inert.
+
 History, Zeabur procedural detail and the old one-command flow (`scripts/deploy_book.sh`, still the
 rollback path): `.claude/skills/sleeve-ops/references/deploy.md`.
 

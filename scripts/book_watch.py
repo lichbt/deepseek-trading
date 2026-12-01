@@ -748,8 +748,12 @@ def main():
     ap.add_argument('--loss-pct', type=float, default=LOSS_PCT * 100,
                     help='alert below this %% of nominal equity (default 1.5)')
     ap.add_argument('--db', default=DB)
-    ap.add_argument('--no-guard', action='store_true',
-                    help='skip the prop-breaker probe (it costs one SSH round trip)')
+    ap.add_argument('--guard', action='store_true',
+                    help='also probe the Zeabur STANDBY pod breaker over ssh. Off by '
+                         'default: ds81 is production since 2026-12-01 and '
+                         'scripts/prop_health.py on ds81 owns runner, guard and '
+                         'broker-auth checks. Probing the scaled-to-0 standby here '
+                         'reports the pod\'s frozen guard file as stale forever.')
     ap.add_argument('--guard-stale', type=int, default=None,
                     metavar='MIN', help='alert when the guard has not sampled for this '
                                         'many minutes. Default DERIVES from the pod\'s '
@@ -806,7 +810,7 @@ def main():
                  f'{NOMINAL_EQUITY:,.0f} nominal) on the bar closing {bt}, at '
                  f'RISK_PER_TRADE={_PAPER_RISK or "?"}. For the prop-book '
                  f'equivalent scale by its BASE_RISK '
-                 f'(./scripts/zeabur_interlock.sh risk) — this script cannot see it.')
+                 f'(`/srv/ctrader/env` on ds81) — this script cannot see it.')
                 for bt, p, frac in losses]
     findings += [(SLEEVE_STALE, sid, last,
                   f'{sid} has recorded no bar since {last} — {behind} book bars '
@@ -827,7 +831,7 @@ def main():
                  for sid, problem, detail in
                  unvalidated_sleeves(live, results, histories)]
 
-    if not a.no_guard:
+    if a.guard:
         armed, last_updated, err, guard_every = probe_guard(timeout=a.guard_timeout)
         if err == 'SKIP':
             print('  prop guard: not probed (no interlock script / SSH config here)')

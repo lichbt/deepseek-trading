@@ -61,6 +61,14 @@ env_loader.load_env()                  # launchd has no shell; .env must be read
 
 INTERLOCK = os.path.join(HERE, 'zeabur_interlock.sh')
 
+# --- ds81 docker source (production since 2026-12-01) -----------------------
+# The runner is a container on this host and /srv/ctrader/data IS its volume, so
+# the probe reads files directly instead of a kubectl round trip. Values are
+# overridable so a test can point at a fixture directory.
+DATA_DIR = os.environ.get('PROP_DATA_DIR', '/srv/ctrader/data')
+ENV_FILE = os.environ.get('PROP_ENV_FILE', '/srv/ctrader/env')
+CONTAINER = os.environ.get('PROP_CONTAINER', 'ctrader-runner')
+
 OK, WARN, FAIL, UNKNOWN = 'OK', 'WARN', 'FAIL', 'UNKNOWN'
 Check = namedtuple('Check', 'name status detail')
 
@@ -348,8 +356,17 @@ def probe_auth(script=INTERLOCK, timeout=90):
     return True, book_watch.auth_reject_line(log)
 
 
-def check_auth(now, script=INTERLOCK, timeout=90):
-    seen, reason = probe_auth(script, timeout)
+def probe_auth_docker():
+    """Same contract as probe_auth: (log_read, reason). Local log, no ssh."""
+    log = docker_logs()
+    if not log.strip():
+        return False, None
+    return True, book_watch.auth_reject_line(log)
+
+def check_auth(now, script=INTERLOCK, timeout=90, probe=None):
+    if probe is None:
+        probe = (lambda: probe_auth(script, timeout))
+    seen, reason = probe()
     if not seen:
         return [Check('ctrader (exec)', UNKNOWN,
                       'the pod log could not be read — broker auth is UNVERIFIED, '
@@ -444,6 +461,130 @@ def check_limits(snap):
 
 
 # ---------------------------------------------------------------------------
+# ds81 docker source
+# ---------------------------------------------------------------------------
+
+def _docker(*args, timeout=90):
+    """-> (ok, stdout, stderr). Cron runs this as root, so no `sg docker` wrapper."""
+    try:
+        p = subprocess.run(['docker', *args], timeout=timeout,
+                           capture_output=True, text=True)
+    except Exception as exc:
+        return False, '', repr(exc)
+    return p.returncode == 0, p.stdout, p.stderr
+
+def read_env_file(path=None):
+    env = {}
+    try:
+        for line in open(path or ENV_FILE):
+            line = line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            k, v = line.split('=', 1)
+            env[k.strip()] = v
+    except OSError:
+        pass
+    return env
+
+def docker_logs(tail=500):
+    ok, out, _ = _docker('logs', '--tail', str(tail), CONTAINER)
+    return out if ok else ''
+
+# Runs INSIDE the container, so it tests the runner's own egress and its own token
+# rather than this host's. Same two-attempt shape as zeabur_interlock.sh
+# health-probe (a 504 from OANDA's edge is not a dead price feed).
+OANDA_PROBE = (
+    'import os, time, requests, data_fetcher as df\n'
+    'tok = os.getenv("OANDA_API_TOKEN", "")\n'
+    'if not tok:\n'
+    '    print("OANDA_STATUS=NOT_CONFIGURED")\n'
+    'else:\n'
+    '    try:\n'
+    '        r = None\n'
+    '        for attempt in (1, 2):\n'
+    '            r = requests.get(df.OANDA_BASE_URL + "/v3/instruments/EUR_USD/candles",\n'
+    '                             params={"granularity": "H1", "count": 2},\n'
+    '                             headers={"Authorization": "Bearer " + tok}, timeout=15)\n'
+    '            if r.status_code == 200 or attempt == 2:\n'
+    '                break\n'
+    '            time.sleep(3)\n'
+    '        if r.status_code != 200:\n'
+    '            print("OANDA_STATUS=FAIL")\n'
+    '            print("OANDA_ERROR=HTTP %d %s" % (r.status_code,\n'
+    '                  r.text[:120].replace(chr(10), " ")))\n'
+    '        else:\n'
+    '            c = r.json().get("candles", [])\n'
+    '            print("OANDA_STATUS=" + ("OK" if c else "EMPTY"))\n'
+    '            if c:\n'
+    '                print("OANDA_LAST=" + str(c[-1].get("time", "")))\n'
+    '    except Exception as e:\n'
+    '        print("OANDA_STATUS=FAIL")\n'
+    '        print("OANDA_ERROR=" + str(e)[:160])\n'
+)
+
+def docker_snapshot():
+    """-> (snap, error). Same keys the health-probe line protocol emits, read locally."""
+    ok, out, err = _docker('inspect', CONTAINER)
+    if not ok:
+        why = 'no such container' if 'No such' in (err or '') else (err or '').strip()[:120]
+        return None, f'container {CONTAINER} cannot be inspected ({why})'
+    info = json.loads(out)[0]
+    st = info.get('State') or {}
+    running = bool(st.get('Running'))
+    snap = {
+        'DEPLOY_DESIRED': '1',
+        'DEPLOY_READY': '1' if running else '0',
+        'DEPLOY_AVAILABLE': '1' if running else '0',
+        'DEPLOY_ERR': 'NONE',
+        # docker says 'running'; check_pod keys on the k8s phase name 'Running'.
+        'POD_JSON': '|'.join([CONTAINER, 'Running' if running else 'Stopped',
+                              str(info.get('RestartCount', 0)),
+                              st.get('StartedAt') or '']),
+        'DATA_DIR': DATA_DIR,
+        'env': {k: (v or 'UNSET') for k, v in read_env_file().items()},
+        'guards': {},
+    }
+    if running:
+        ok, procs, _ = _docker(
+            # skips its own pid: this very command line CONTAINS the needle, so a
+            # naive count reports 2 and pages "two runners, book is doubling".
+            'exec', CONTAINER, 'python', '-c',
+            'import glob,os;os.getpid and print(sum("fix_runner.py" in open(f,"rb")'
+            '.read().decode("utf8","ignore") for f in glob.glob("/proc/[0-9]*/cmdline")'
+            ' if f != "/proc/%d/cmdline" % os.getpid()))', timeout=30)
+        snap['FIX_RUNNER_PROCS'] = procs.strip() if ok else ''
+    else:
+        snap['FIX_RUNNER_PROCS'] = '0'
+
+    trig = os.path.join(DATA_DIR, 'trade_now')
+    snap['TRADE_NOW_PRESENT'] = '1' if os.path.exists(trig) else '0'
+    snap['TRADE_NOW_MTIME'] = str(int(os.path.getmtime(trig))) if os.path.exists(trig) else '0'
+
+    receipt = os.path.join(DATA_DIR, 'last_pass.json')
+    if os.path.exists(receipt):
+        snap['LAST_PASS_B64'] = base64.b64encode(open(receipt, 'rb').read()).decode()
+    else:
+        snap['LAST_PASS_B64'] = 'NONE'
+
+    for name in sorted(os.listdir(DATA_DIR)) if os.path.isdir(DATA_DIR) else []:
+        if name.startswith('prop_guard_state') and name.endswith('.json'):
+            snap['guards'][name] = _b64json(
+                base64.b64encode(open(os.path.join(DATA_DIR, name), 'rb').read()).decode())
+
+    if running:
+        ok, out, _ = _docker('exec', CONTAINER, 'python', '-c', OANDA_PROBE, timeout=90)
+        for line in (out if ok else '').splitlines():
+            if line.startswith(('OANDA_STATUS=', 'OANDA_ERROR=', 'OANDA_LAST=')):
+                k, _, v = line.partition('=')
+                snap[k] = v
+        snap.setdefault('OANDA_STATUS', 'UNREACHABLE')
+    else:
+        snap['OANDA_STATUS'] = 'UNREACHABLE'
+    return snap, None
+
+
+
+# ---------------------------------------------------------------------------
 # assembly, rendering, delivery
 # ---------------------------------------------------------------------------
 
@@ -459,15 +600,15 @@ def unknown_checks(reason):
 ICONS = {OK: '✅', WARN: '⚠️', FAIL: '❌', UNKNOWN: '❓'}
 
 
-def render(checks, now):
+def render(checks, now, label='Zeabur'):
     fails = [c for c in checks if c.status == FAIL]
     warns = [c for c in checks if c.status in (WARN, UNKNOWN)]
     if fails:
-        header = f'🚨 <b>Prop Zeabur health — {len(fails)} FAILED</b>'
+        header = f'🚨 <b>Prop {label} health — {len(fails)} FAILED</b>'
     elif warns:
-        header = f'⚠️ <b>Prop Zeabur health — {len(warns)} to look at</b>'
+        header = f'⚠️ <b>Prop {label} health — {len(warns)} to look at</b>'
     else:
-        header = '🩺 <b>Prop Zeabur health — OK</b>'
+        header = f'🩺 <b>Prop {label} health — OK</b>'
     lines = [header, now.strftime('%Y-%m-%d %H:%M UTC'), '']
     for c in checks:
         lines.append(f'{ICONS[c.status]} <b>{c.name}</b>: '
@@ -511,13 +652,13 @@ def _first_error_line(proc):
     return None
 
 
-def collect_checks(snap, now, script=INTERLOCK, auth_timeout=90):
+def collect_checks(snap, now, auth_probe=None):
     checks = []
     checks += check_pod(snap, now)
     checks += check_runner(snap)
     checks += check_pass(snap, now)
     checks += check_guard(snap, now)
-    checks += check_auth(now, script, auth_timeout)
+    checks += check_auth(now, probe=auth_probe)
     checks += check_oanda(snap)
     checks += check_limits(snap)
     return checks
@@ -541,18 +682,26 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dry-run', action='store_true',
                     help='print the report, send nothing')
+    ap.add_argument('--source', choices=('docker', 'zeabur'), default='docker',
+                    help='docker = the ds81 container and its volume (production); '
+                         'zeabur = the standby pod, probed over ssh (default docker)')
     ap.add_argument('--timeout', type=int, default=180,
-                    help='seconds to wait for the pod probe (default 180)')
+                    help='seconds to wait for the remote pod probe (zeabur only)')
     args = ap.parse_args(argv)
 
     now = datetime.now(timezone.utc)
     try:
-        snap, error = run_probe(timeout=args.timeout)
+        if args.source == 'docker':
+            snap, error = docker_snapshot()
+            auth_probe = probe_auth_docker
+        else:
+            snap, error = run_probe(timeout=args.timeout)
+            auth_probe = probe_auth
     except KeyboardInterrupt:
         return 130
-    checks = unknown_checks(error) if error else collect_checks(snap, now)
+    checks = unknown_checks(error) if error else collect_checks(snap, now, auth_probe)
 
-    report = render(checks, now)
+    report = render(checks, now, 'ds81' if args.source == 'docker' else 'Zeabur')
     print(report)
 
     if args.dry_run:
