@@ -20,6 +20,9 @@ from typing import Dict, List, Optional, Any
 DB_PATH = Path(__file__).parent / 'pipeline.db'
 REPO = Path(__file__).parent
 STEER_FAMILIES_PATH = Path(os.getenv('STEER_FAMILIES_PATH', REPO / '.auto-research-logs' / 'steer_families.json'))
+SATURATION_PATH = Path(os.getenv('SATURATION_PATH', REPO / '.auto-research-logs' / 'saturation.json'))
+SATURATION_WINDOW_DAYS = int(os.getenv('SATURATION_WINDOW_DAYS', '30'))
+_PASSED_STATUSES = ('passed', 'passed_but_fragile', 'paper_trading', 'incubating')
 PROGRAM_MD = Path(__file__).parent / 'program.md'
 THESIS_MD  = Path(__file__).parent / 'thesis.md'
 REVIEWER_MD = Path(__file__).parent / 'reviewer.md'
@@ -1555,6 +1558,86 @@ def _mechanism_mix_block(limit: int = 250) -> str:
     return '\n'.join(lines)
 
 
+def _saturation_divisor(passes: int) -> int:
+    """Halve per two recent passes: 2 -> 2x, 4 -> 4x, 6 -> 8x (then floored in
+    steering). Only called for passes >= 2."""
+    return 2 ** (int(passes) // 2)
+
+
+def _bucket_of_slot(label: str) -> str:
+    """Map a persisted slot label to its categories/*.md bucket.
+
+    The scheduler labels the standard bucket CREATIVE[n] (see
+    auto_research._slot_label), so it needs the same translation here.
+    """
+    l = (label or '').strip().lower()
+    if not l:
+        return ''
+    if l.startswith('creative'):
+        return 'standard'
+    return l.split('[')[0].strip()
+
+
+def compute_saturation(window_days: int = None) -> Dict[str, Any]:
+    """Recent PASSES by bucket and instrument, with the damping divisors.
+
+    HARD-EDITED from the pass rate steerer on purpose: the goal here is to stop
+    the next batch piling into a category/instrument that already has enough
+    book weight, so a pass COUNTS AGAINST future generation share, not for it.
+    Window keeps it from being an all-time ratchet. Fail-soft to {}.
+    """
+    if not DB_PATH.exists():
+        return {}
+    days = SATURATION_WINDOW_DAYS if window_days is None else int(window_days)
+    try:
+        with sqlite3.connect(str(DB_PATH)) as conn:
+            rows = conn.execute(
+                "SELECT instrument, slot_label FROM strategies "
+                "WHERE created_at >= date('now', ?) AND status IN (?,?,?,?)",
+                (f'-{days} day',) + _PASSED_STATUSES).fetchall()
+    except Exception:
+        return {}
+    import steering
+    bucket_passes, inst_passes = Counter(), Counter()
+    for inst, label in rows:
+        bucket = _bucket_of_slot(label)
+        if bucket in steering.KNOWN_BUCKETS:
+            bucket_passes[bucket] += 1
+        if inst:
+            inst_passes[str(inst).strip().upper()] += 1
+    return {
+        'window_days': days,
+        'bucket_passes': dict(bucket_passes),
+        'instrument_passes': dict(inst_passes),
+        'bucket_divisor': {b: _saturation_divisor(n)
+                           for b, n in bucket_passes.items() if n >= 2},
+        'instrument_divisor': {i: _saturation_divisor(n)
+                               for i, n in inst_passes.items() if n >= 2},
+    }
+
+
+def write_saturation(window_days: int = None) -> bool:
+    """Atomically persist the saturation divisors for steering.load().
+
+    Same telemetry contract as write_steer_families: MUST NOT raise, any failure
+    returns False and leaves generation running on the previous/default weights.
+    """
+    try:
+        data = compute_saturation(window_days)
+        if not data:
+            return False
+        path = Path(SATURATION_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = dict(data)
+        payload['ts'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        tmp = path.with_suffix(path.suffix + '.tmp')
+        tmp.write_text(json.dumps(payload, sort_keys=True))
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
 def write_steer_families(boost, damp, n) -> bool:
     """Atomically persist the diversity steer as structured data for downstream
     consumers (the batch scheduler reads families, not prose). Atomic = write a
@@ -1626,6 +1709,11 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
         print('  FROZEN — AB_TEST_CHAIN is active; the research directives must not move '
               'mid-experiment. No directive written.')
         return ''
+
+    # Saturation damp rides every meta-review, even when the directive itself is
+    # skipped below for a thin batch: it only moves the next schedule's weights.
+    if write_saturation():
+        print(f'  Saturation updated -> {SATURATION_PATH}')
 
     # Step 1: Fetch data (wide enough to reflect the overall trend, not 1 batch)
     results = get_recent_results(limit=DIRECTIVE_WINDOW)

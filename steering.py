@@ -20,6 +20,8 @@ NOT CACHED, deliberately: load() re-reads on every call so an edit takes effect
 on the NEXT batch without restarting the loop. It is called once per batch, so
 the read costs nothing.
 """
+import json
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -43,29 +45,43 @@ KNOWN_BUCKETS = ('academic', 'asset', 'event', 'macro', 'standard', 'pair',
                  'nnfx', 'gap', 'calendar', 'wild')
 DEFAULT_BUCKET_WEIGHTS = {b: 1 for b in KNOWN_BUCKETS}
 
+# Written by meta_review.write_saturation() at the end of every batch. Read at
+# CALL time so tests and .env take effect without a reimport. Missing file =>
+# no damping, exactly the pre-saturation behaviour.
+def _saturation_path() -> Path:
+    return Path(os.getenv(
+        'SATURATION_PATH',
+        str(Path(__file__).parent / '.auto-research-logs' / 'saturation.json')))
+
 
 class Steering:
     """Resolved, validated steering knobs. Always constructible."""
 
     __slots__ = ('focus_instruments', 'avoid_instruments',
-                 'focus_slot_every', 'timeframe_rotation', 'bucket_weights')
+                 'focus_slot_every', 'timeframe_rotation', 'bucket_weights',
+                 'instrument_divisors')
 
     def __init__(self, focus_instruments=None, avoid_instruments=None,
                  focus_slot_every=DEFAULT_FOCUS_SLOT_EVERY,
-                 timeframe_rotation=None, bucket_weights=None):
+                 timeframe_rotation=None, bucket_weights=None,
+                 instrument_divisors=None):
         self.focus_instruments = list(focus_instruments or [])
         self.avoid_instruments = list(avoid_instruments or [])
         self.focus_slot_every = focus_slot_every
         self.timeframe_rotation = list(timeframe_rotation
                                        or DEFAULT_TIMEFRAME_ROTATION)
         self.bucket_weights = dict(bucket_weights or DEFAULT_BUCKET_WEIGHTS)
+        # {INSTRUMENT: d} — keep 1-in-d normal rotation slots; empty == plain
+        # round-robin. Written from the saturation file, never hand-edited.
+        self.instrument_divisors = dict(instrument_divisors or {})
 
     def __repr__(self):
         return (f'Steering(focus={self.focus_instruments}, '
                 f'avoid={self.avoid_instruments}, '
                 f'every={self.focus_slot_every}, '
                 f'tf={self.timeframe_rotation}, '
-                f'weights={self.bucket_weights})')
+                f'weights={self.bucket_weights}, '
+                f'instrument_divisors={self.instrument_divisors})')
 
 
 def _warn(msg: str) -> None:
@@ -113,27 +129,64 @@ def _clean_symbols(raw, field: str) -> List[str]:
     return out
 
 
+def _read_saturation() -> dict:
+    """Read meta_review's saturation file. Fail-soft: any problem == no damping."""
+    try:
+        p = _saturation_path()
+        if not p.exists():
+            return {}
+        data = json.loads(p.read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def _apply_saturation(s: Steering) -> Steering:
+    """Divide bucket/instrument weights by the recent-pass divisors.
+
+    Written by meta_review.write_saturation(). A category that keeps passing is
+    damped so the next batch spreads its slots elsewhere; the floor stays 1 so
+    the family's pass RATE remains measurable (the reason bucket weights are
+    never zeroed). Unknown names are ignored, never fatal.
+    """
+    sat = _read_saturation()
+    for bucket, div in (sat.get('bucket_divisor') or {}).items():
+        if bucket not in s.bucket_weights:
+            continue
+        try:
+            div = max(1.0, float(div))
+            s.bucket_weights[bucket] = max(1, int(round(s.bucket_weights[bucket] / div)))
+        except (TypeError, ValueError):
+            continue
+    for inst, div in (sat.get('instrument_divisor') or {}).items():
+        if not isinstance(inst, str):
+            continue
+        try:
+            s.instrument_divisors[inst.strip().upper()] = max(1, int(round(float(div))))
+        except (TypeError, ValueError):
+            continue
+    return s
+
 def load(path: Path = None) -> Steering:
     """Read steering.md and return validated knobs. Never raises."""
     path = path or STEERING_PATH
     try:
         if not path.exists():
-            return Steering()
+            return _apply_saturation(Steering())
         block = _extract_yaml_block(path.read_text())
         if block is None:
             _warn(f'{path.name} has no ```yaml block — using defaults')
-            return Steering()
+            return _apply_saturation(Steering())
         import yaml
         data = yaml.safe_load(block)
         if data is None:
-            return Steering()
+            return _apply_saturation(Steering())
         if not isinstance(data, dict):
             _warn(f'{path.name} yaml block is not a mapping — using defaults')
-            return Steering()
+            return _apply_saturation(Steering())
     except Exception as e:
         # Covers a missing pyyaml, unreadable file and malformed yaml alike.
         _warn(f'could not read {getattr(path, "name", path)} ({e}) — using defaults')
-        return Steering()
+        return _apply_saturation(Steering())
 
     focus = _clean_symbols(data.get('focus_instruments'), 'focus_instruments')
     avoid = _clean_symbols(data.get('avoid_instruments'), 'avoid_instruments')
@@ -179,9 +232,10 @@ def load(path: Path = None) -> Steering:
 
     weights = _clean_bucket_weights(data.get('bucket_weights'))
 
-    return Steering(focus_instruments=focus, avoid_instruments=avoid,
-                    focus_slot_every=every, timeframe_rotation=rotation,
-                    bucket_weights=weights)
+    return _apply_saturation(Steering(
+        focus_instruments=focus, avoid_instruments=avoid,
+        focus_slot_every=every, timeframe_rotation=rotation,
+        bucket_weights=weights))
 
 
 def _clean_bucket_weights(raw) -> Dict[str, int]:
