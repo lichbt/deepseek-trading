@@ -92,6 +92,19 @@ macro slots buy more *candidates*, not more uncorrelated sleeves. Restore equal
 weights (delete the key, or set every value to 1) if the measured per-family
 rates flatten.
 
+**Automatic saturation damp.** The weights above are also divided at load time by
+`.auto-research-logs/saturation.json`, which `meta_review.write_saturation()`
+rewrites at the end of every batch (skipped during a generation A/B). It counts
+PASSES in the last `SATURATION_WINDOW_DAYS` (default 30) and halves a bucket's /
+instrument's future share for every two: 2 passes → /2, 4 → /4, 6 → /8, floored
+at 1 so the family stays measured and the instrument stays in the rotation.
+Passes therefore count AGAINST future generation share here — the opposite of the
+pass-rate steerer above — because the worry is piling more book into an
+already-represented category (e.g. NAS100 or an interest-rate-style macro thesis).
+Instruments are damped by keeping only 1-in-d of their normal rotation slots and
+handing the rest to the next instrument; they are never dropped. Delete
+`saturation.json` (or empty its divisor maps) to return to the raw weights.
+
 ```yaml
 # ---- edit below this line ----
 
