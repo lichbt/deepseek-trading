@@ -5,35 +5,56 @@ sleeve ops). Read it first. This file is the entry point for agents that look fo
 and carries the deploy section so a session can ship a book change without digging through the
 skill reference.
 
-## Deploy a book change (one command)
+## Deploy a book change
 
-**Zeabur is production for the prop book** (cutover 2026-07-27); execution is the cTrader Open
-API. The Mac runs research and the OANDA paper book only.
+**ds81 (`/srv/ctrader`) is production for the prop book** — cutover 2026-12-01 from the Zeabur
+pod, which stays at `replicas=0` behind the `pods=0` interlock as warm standby. Execution is the
+cTrader Open API. Research and the OANDA paper book live wherever research runs; this host does not
+rebuild the research DB.
 
-Change the book in the working DB first (`retire_strategy(id, reason)`, or
-`start_live_trading(id)` to promote a passed sleeve), then from the repo root:
+Runtime, at a glance:
+
+| what | where |
+|---|---|
+| container | `ctrader-runner` (image `ctrader-runner:latest`, `restart: unless-stopped`) |
+| compose | [`docker-compose.yml`](docker-compose.yml), build context = repo root |
+| env | `/srv/ctrader/env` (600, copied from the Zeabur deployment — that is the source of truth for sizing knobs) |
+| volume = the book | `/srv/ctrader/data`: `pipeline.db`, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`, `roll_flat_state.json`, `weekend_flat_state.json`, `last_pass.json` |
+| daily pass | host root cron `15 * * * * /usr/local/bin/trade_trigger.sh` (acts only in the 00:00 UTC hour), installed by [`scripts/ds81_install_cron.sh`](scripts/ds81_install_cron.sh) |
+
+Ship a book change (compact DB built by `scripts/build_deploy_db.py` wherever research runs):
 
 ```bash
-./scripts/deploy_book.sh --reason "what changed and why"
+./scripts/deploy_book_local.sh --reason "what changed and why" --db /path/to/deploy.db
 ```
 
-It recomputes weights, builds the compact deploy DB, commits on `feature/ctrader-adapter` in the
-`.podwt` worktree (blob staged via `hash-object` + `update-index`, so the 485 MB working DB can
-never be committed), then `interlock on` -> 0 pods -> push -> poll image -> `reset-db` -> `off` ->
-one pass -> verify. A trap releases the `pods=0` quota on ANY failure, it refuses to run inside the
-00:05-00:35 UTC pass window, and `--dry-run` changes nothing.
+It refuses inside the 00:05-00:35 UTC pass window (`FORCE=1` overrides), stops the container,
+replaces `pipeline.db` (keeping `pipeline.db.prev`), restarts, and verifies `loaded N ... sleeves`,
+the auth line, guard ARMED and exactly one `fix_runner` — a restart is the only thing that re-reads
+the book, because `load_sleeves()` runs once at boot. `--dry-run` prints the plan; no `--db` means a
+code-only restart. State is never touched, so open `pos_id`s survive.
+
+Code change: `sg docker -c "docker compose build && docker compose up -d"` from the repo root.
 
 Rails:
 
-- Never `git add pipeline.db` - only the hash-staged blob holds the compact DB.
-- Never commit `fix_runner_state.json`: per-host broker state.
-- `reset-db` (NOT `reset-volume`) after a book change, or the volume keeps serving the OLD book.
-- One `fix_runner` per account: `interlock on` and 0 pods before any push.
-- No pty? `scripts/zeabur_interlock.sh` falls back to paramiko (`scripts/pod_remote.py`).
-- Verify: no retired id in pod `state`, `loaded N cTrader-tradeable sleeves` in the log,
-  `trigger-status` receipt `ok: true`, one `fix_runner`.
+- Never copy `fix_runner_state.json` onto a fresh volume: on this venue a close aimed at a dead
+  PosID OPENS the opposite position (no REDUCE_ONLY over FIX). Migrating an existing book means
+  moving state AND DB together.
+- One `fix_runner` per account. Before starting this container, stop the other one:
+  `./scripts/zeabur_interlock.sh on` (Zeabur), or `docker compose stop` (ds81).
+- Compose reads the repo's `.env` for interpolation unless told otherwise — always run it as
+  `docker compose --env-file /srv/ctrader/env ...` (the deploy script does).
+- Container DNS needs `/etc/docker/daemon.json` `"dns": ["1.1.1.1","8.8.8.8"]`; the LAN resolver
+  is not reachable from inside a container on this host, and pip install in a build fails without it.
+- Verify after a pass: `/srv/ctrader/data/last_pass.json` (`ok: true` and its age), no unconsumed
+  `trade_now`, guard state mtime inside the stale threshold.
+- Rollback to Zeabur: `docker compose stop`, then `./scripts/zeabur_interlock.sh up` — but the
+  Zeabur volume still holds the book from the cutover, so its DB is stale; ship the current
+  compact DB with `deploy_book.sh` instead of just scaling up.
 
-Full procedure and manual fallback: `.claude/skills/sleeve-ops/references/deploy.md`.
+History, Zeabur procedural detail and the old one-command flow (`scripts/deploy_book.sh`, still the
+rollback path): `.claude/skills/sleeve-ops/references/deploy.md`.
 
 ## Sleeve operations — always use the skill
 
@@ -43,7 +64,7 @@ Full procedure and manual fallback: `.claude/skills/sleeve-ops/references/deploy
 | --------------------------------------------------------- | ---------- | -------------------------- |
 | "check this strategy `<id>`", swap-or-add, retire-or-keep | evaluate   | `references/evaluate.md`   |
 | prop sizing, DD odds, "can we scale up", pass probability | montecarlo | `references/montecarlo.md` |
-| "deploy it", "retire `<id>`", "push to Zeabur"            | deploy     | `references/deploy.md`     |
+| "deploy it", "retire `<id>`", "ship to the prop runner"    | deploy     | `references/deploy.md`     |
 
 A full candidate review runs all three: evaluate → re-run montecarlo because the sleeve count changed → deploy.
 

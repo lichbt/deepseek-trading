@@ -38,7 +38,7 @@ export RUSER RPW RIP
 # openpty: Operation not permitted), and every verb then dies with a Tcl
 # traceback that reads like a host outage. Detection is a real openpty() attempt,
 # not an expect dry run: expect itself starts fine without a pty.
-_has_pty() { ./venv/bin/python -c 'import pty; pty.openpty()' 2>/dev/null; }
+_has_pty() { command -v expect >/dev/null 2>&1 && ./venv/bin/python -c 'import pty; pty.openpty()' 2>/dev/null; }
 
 remote() {
   if ! _has_pty; then

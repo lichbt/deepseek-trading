@@ -1,0 +1,24 @@
+# ds81 prop runner. Production for the The5ers cTrader book since the
+# 2026-12-01 cutover from Zeabur; Zeabur stays at replicas=0 behind the interlock.
+#
+#   docker compose build && docker compose up -d
+#
+# /data holds pipeline.db, fix_runner_state.json, .ctrader_tokens.json and the
+# prop_guard/roll_flat/weekend_flat state — it IS the book, never a seed copy.
+# The pass is still driven from outside (host cron touches /data/trade_now), so
+# the container never trades on boot.
+services:
+  fix_runner:
+    build: .
+    image: ctrader-runner:latest
+    container_name: ctrader-runner
+    restart: unless-stopped
+    env_file:
+      - /srv/ctrader/env
+    volumes:
+      - /srv/ctrader/data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"

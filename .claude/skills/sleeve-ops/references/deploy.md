@@ -1,6 +1,29 @@
 # deploy — activate, publish, retire
 
-## Deploy (start here)
+## Production since 2026-12-01: ds81 container, not Zeabur
+
+The prop runner is a Docker container on ds81 (`/srv/ctrader`), not a Zeabur pod. Everything below
+this section describes the Zeabur path — it is now the **rollback / standby** procedure, kept
+because the interlock verbs (`status`, `state`, `trigger-status`, `halt-*`, `rescue`) still read the
+only durable record of past Zeabur passes. Do not "deploy" by pushing to Zeabur while ds81 runs: the
+push wakes a second runner on the same account.
+
+Live path: build the compact DB (`scripts/build_deploy_db.py`), then
+
+```bash
+./scripts/deploy_book_local.sh --reason "..." --db /tmp/deploy.db
+```
+
+It stops the container, swaps `/srv/ctrader/data/pipeline.db`, restarts, and verifies `loaded N
+sleeves`, auth, guard ARMED and one `fix_runner`. State is untouched. Passes still fire from the
+host cron at 00:15 UTC; `deploy_book_local.sh` does not trigger one.
+
+Cutover record: DB, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`,
+`roll_flat_state.json`, `weekend_flat_state.json` and `last_pass.json` were copied from the Zeabur
+PVC; env came from the deployment spec (saved as `/srv/ctrader/zeabur-deploy-20261201.json`). Zeabur
+is at `replicas=0` with the `pods=0` quota in place.
+
+## Deploy (start here — Zeabur standby path)
 
 Book changes - retire, promote, weights - ship with ONE command, from the repo root:
 

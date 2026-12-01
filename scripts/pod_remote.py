@@ -11,7 +11,7 @@ from pathlib import Path
 
 import paramiko
 
-ENV = Path("/Users/lich/deepseek-oanda-trading/.env")
+ENV = Path(__file__).resolve().parents[1] / ".env"
 
 
 def env(key):
