@@ -692,6 +692,13 @@ def main(argv=None):
     now = datetime.now(timezone.utc)
     try:
         if args.source == 'docker':
+            # Guard for a job left loaded on the WRONG host (the Mac launchd copy
+            # after the 2026-12-01 cutover): no volume here means this checker does
+            # not own the book, which is not an outage and must not page as one.
+            if not os.path.isdir(DATA_DIR):
+                print(f'prop_health: {DATA_DIR} absent — this host does not run the '
+                      f'prop runner. The ds81 container is checked by the ds81 cron job.')
+                return 0
             snap, error = docker_snapshot()
             auth_probe = probe_auth_docker
         else:
