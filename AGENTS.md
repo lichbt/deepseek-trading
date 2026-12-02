@@ -68,6 +68,11 @@ Rails:
   production, and probing the scaled-to-0 standby reads its frozen guard file as stale forever.
 - The Mac-side `com.lich.prophealth` launchd job must stay UNLOADED — it would ssh-probe the
   standby and page "scaled to 0 — not trading" every 4 hours. ds81 owns that check now.
+- Wedge recovery: the Open API client discards its transport after
+  `REQUEST_REBUILD_AFTER` (3) consecutive request timeouts, so the next call rebuilds
+  instead of waiting forever; `guard_miss_streak` still restarts the container as the
+  outer net. ds81 2026-12-02 needed a manual restart because interleaved successes
+  reset the miss streak — that gap is why the timeout counter exists.
 - Both watchers stay on the research DB on purpose: the deployed DB carries no `incubating` rows,
   so running `book_watch.py` against `/srv/ctrader/data/pipeline.db` would be permanently inert.
 

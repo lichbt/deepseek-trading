@@ -37,6 +37,7 @@ def test_factory_ctrader_requires_env(monkeypatch):
 def test_symbol_map_covers_all_traded_instruments():
     required = [
         'EUR_USD', 'GBP_USD', 'USD_CHF', 'GBP_JPY', 'EUR_JPY', 'EUR_GBP',
+        'AUD_USD', 'NZD_USD', 'USD_CAD',
         'NAS100_USD', 'SPX500_USD', 'DE30_EUR', 'AU200_AUD',
         'XAG_USD', 'XAU_USD', 'XCU_USD', 'XPT_USD', 'XPD_USD',
         'BTC_USD', 'WHEAT_USD', 'WTICO_USD', 'SOYBN_USD',

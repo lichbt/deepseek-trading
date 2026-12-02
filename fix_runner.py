@@ -2057,26 +2057,36 @@ def run_once(sleeves, state, live, adapters, trade=True):
             # act. Sending a close into a shut session can cancel the stop and then
             # have the close rejected, leaving the position bare — the 2026-08-10
             # NAS100 failure. Not starting is the only way to not finish half of it.
-            if DEFER_SHUT_MARKET and live and ad is not None:
+            # LOG THE VERDICT, not only its consequence. On 2026-12-02 the gate
+            # judged AU200 open at the 00:15 pass while the venue was shut: the
+            # order was sent, rejected, and all the log said was "ENTRY FAILED —
+            # retried next pass" — a retry that lands at the same shut instant
+            # every day. One line per signal change makes the disagreement between
+            # the venue's schedule and the actual session visible next time.
+            _shut = None
+            if live and ad is not None:
+                _shut = market_shut(inst, ad, datetime.now(timezone.utc))
+                print(f"  [session] {inst} market_shut={_shut} "
+                      f"at {datetime.now(timezone.utc):%H:%M}Z", flush=True)
+            if DEFER_SHUT_MARKET and _shut:
                 _now = datetime.now(timezone.utc)
-                if market_shut(inst, ad, _now):
-                    import prop_guard as _pg
-                    _day = _pg.broker_now(_now).strftime('%Y-%m-%d')
-                    kind = ('flip' if (st['pos_id'] and sig != 0)
-                            else 'close' if st['pos_id'] else 'open')
-                    defer_action(sid, inst, kind, sig, st['signal'], units,
-                                 stop_mult, atr, st, _now, _day)
-                    # State is left EXACTLY as it was, for the same reason the
-                    # min-lot skip above leaves it: advancing the signal here would
-                    # mark the sleeve as acted-on and the intent would never be
-                    # re-evaluated, while dropping pos_id would strand a position
-                    # sweep_orphans can never see (it iterates STATE, not the book).
-                    state[sid] = st
-                    action.append(f"DEFERRED {kind} — {inst} session shut; "
-                                  f"queued for its next open")
-                    print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  "
-                          f"{'; '.join(action)}")
-                    continue
+                import prop_guard as _pg
+                _day = _pg.broker_now(_now).strftime('%Y-%m-%d')
+                kind = ('flip' if (st['pos_id'] and sig != 0)
+                        else 'close' if st['pos_id'] else 'open')
+                defer_action(sid, inst, kind, sig, st['signal'], units,
+                             stop_mult, atr, st, _now, _day)
+                # State is left EXACTLY as it was, for the same reason the
+                # min-lot skip above leaves it: advancing the signal here would
+                # mark the sleeve as acted-on and the intent would never be
+                # re-evaluated, while dropping pos_id would strand a position
+                # sweep_orphans can never see (it iterates STATE, not the book).
+                state[sid] = st
+                action.append(f"DEFERRED {kind} — {inst} session shut; "
+                              f"queued for its next open")
+                print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  "
+                      f"{'; '.join(action)}")
+                continue
 
             close_ack = None
             if st['pos_id']:

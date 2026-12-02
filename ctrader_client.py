@@ -113,6 +113,16 @@ AUTH_TIMEOUT = 45.0
 # 3 x 45s means a wedge self-heals in ~2.5 minutes instead of never, while a single
 # transient timeout still does NOT tear down a connection that is about to succeed.
 AUTH_REBUILD_AFTER = 3
+# Consecutive REQUEST timeouts before the same escalation fires.
+#
+# WHY: the 2026-12-02 wedged runner on ds81 answered every equity/snapshot call
+# with `TimeoutError(10, 'Deferred')` for ~20 minutes while half the ticks still
+# succeeded, so the runner's own 10-tick miss streak never tripped (a single
+# success resets it) and only a manual container restart cleared it. Auth timeouts
+# were already escalated; plain request timeouts were not, and they wedge the same
+# way. 3 consecutive failures on the SAME connection is a dead transport, not
+# jitter — the request that follows tears it down and hands the caller a rebuild.
+REQUEST_REBUILD_AFTER = 3
 AUTH_REQ_TIMEOUT = 20      # per-request; SDK default of 5s is too tight for a cold boot
 REFRESH_MARGIN = 300         # refresh when the access token is within 5 min of expiry
 
@@ -277,6 +287,26 @@ def _save_tokens(tokens: Dict) -> None:
               % (_TOKEN_FILE, exc), flush=True)
 
 
+def timeout_rebuild(streak, limit=None):
+    """True when N consecutive request timeouts justify dropping the connection.
+
+    Pure, so the threshold is testable without a reactor or a socket.
+    """
+    return streak >= (REQUEST_REBUILD_AFTER if limit is None else limit)
+
+
+def _is_timeout_failure(payload):
+    """Is this twisted Failure a TimeoutError? String fallback included because
+    twisted's TimeoutError is NOT the builtin, and importing defer here would add
+    an import cycle risk for no gain."""
+    try:
+        if payload.check(TimeoutError):
+            return True
+    except Exception:
+        pass
+    return 'TimeoutError' in str(payload)
+
+
 def _is_auth_rejection(code, desc) -> bool:
     """Does this ProtoOAErrorRes mean 'your authorization is no longer good'?
 
@@ -404,6 +434,7 @@ class CTraderClient:
         # re-requested. Cleared on disconnect: a reconnect starts with none.
         self._subscribed = set()                # type: set
         self._auth_fails = 0                    # consecutive start() timeouts
+        self._req_timeouts = 0                  # consecutive READ/request timeouts
         self._forced_refresh = False            # one connect-time retry per auth
         self._lock = threading.Lock()
 
@@ -635,6 +666,25 @@ class CTraderClient:
                     'cTrader re-auth after an authorization rejection FAILED: %s'
                     % err)
 
+    def _request_timeout(self, detail) -> None:
+        """Count a read timeout; past REQUEST_REBUILD_AFTER, drop the connection.
+
+        Tearing down rather than raising a new error is deliberate: start() only
+        rebuilds when `_client` is None, so a wedge that leaves the transport set
+        survives every later call. The caller still sees its TimeoutError — the
+        next call rebuilds instead of waiting forever.
+        """
+        self._req_timeouts += 1
+        if not timeout_rebuild(self._req_timeouts):
+            return
+        print('[cTrader] %d consecutive request timeouts — discarding the connection '
+              'so the next call rebuilds it (%s)' % (self._req_timeouts, detail),
+              flush=True)
+        self._req_timeouts = 0
+        with self._lock:
+            self._discard_locked()
+            self._auth_fails = 0
+
     def send(self, req, timeout: int = 10, _retry_auth: bool = True):
         """Send a request and block for its response. Returns the extracted payload."""
         if not self._authed.is_set():
@@ -651,10 +701,16 @@ class CTraderClient:
         try:
             kind, payload = box.get(timeout=timeout + 5)
         except queue.Empty:
+            self._request_timeout('(no response)')
             raise TimeoutError('cTrader request timed out after %ss' % timeout)
 
         if kind == 'err':
+            if _is_timeout_failure(payload):
+                self._request_timeout(payload)
+                raise TimeoutError('cTrader request timed out: %s' % payload)
+            self._req_timeouts = 0
             raise CTraderError('cTrader request failed: %s' % payload)
+        self._req_timeouts = 0
 
         if payload.payloadType == ProtoOAPayloadType.PROTO_OA_ERROR_RES:
             err = Protobuf.extract(payload)
