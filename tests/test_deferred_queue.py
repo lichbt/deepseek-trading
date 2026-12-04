@@ -74,14 +74,14 @@ def env(tmp_path, monkeypatch):
 # ───────────────────────────────────────────────────────────────────────────
 
 
-# 1. AU200 is OPEN at the summer pass (EU DST): 00:15 UTC == 03:15 Bucharest,
+# 1. AU200 is OPEN at a summer pass instant (EU DST): 00:15 UTC == 03:15 Bucharest,
 #    inside the 02:50-09:29 leg.
 def test_market_open_at_summer_pass(env):
     F = env
     assert F.market_shut('AU200_AUD', FakeAdapter(AU200), SUMMER_PASS) is False
 
 
-# 2. AU200 is SHUT at the winter pass (EU non-DST): 00:15 UTC == 02:15 Bucharest,
+# 2. AU200 is SHUT at a winter pass instant (EU non-DST): 00:15 UTC == 02:15 Bucharest,
 #    before the 02:50 open. This is the seasonal skew the mechanism exists for.
 def test_market_shut_at_winter_pass(env):
     F = env

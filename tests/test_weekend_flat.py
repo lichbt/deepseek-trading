@@ -185,7 +185,7 @@ class TestTheOtherKindOfFlat:
 
 
 # The first pass of the new broker week. The broker clock is America/New_York + 7h,
-# so broker Monday 00:00 IS the weekly reopen at 21:00 UTC Sunday; 00:15 UTC Monday
+# so broker Monday 00:00 IS the weekly reopen at 21:00 UTC Sunday; 01:15 UTC Monday
 # is broker 03:15 Monday, comfortably inside the session.
 MONDAY = datetime(2026, 8, 10, 0, 15, tzinfo=timezone.utc)
 # 21:15 UTC Friday — the very next poll after the close. Broker midnight has already

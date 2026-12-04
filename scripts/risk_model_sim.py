@@ -441,8 +441,8 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                     # THE DEPLOYED ARM since 2026-08-17 (fix_runner's
                     # WEEKEND_FLAT_REENTRY, default on). Fills at the Sunday-stamped
                     # bar's open — the 21:00 UTC weekly open — while the pod's first
-                    # pass of the week is 00:15 UTC Monday, so this is an UPPER
-                    # BOUND by about 3.25h. Same mechanism as the guard halt: reset to
+                    # pass of the week is 01:15 UTC Monday, so this is an UPPER
+                    # BOUND by about 2.25h. Same mechanism as the guard halt: reset to
                     # FLAT(0) so the next bar flips and opens at its OPEN, which
                     # for the Sunday-stamped bar is the weekly reopen.
                     sleeve.prev_target = 0

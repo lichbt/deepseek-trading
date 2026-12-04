@@ -1,8 +1,10 @@
 """Deferred-order vs daily-bar simulator parity.
 
-The prop pod places every order in one daily pass at 00:15 UTC. Two instruments
-(AU200_AUD among them) are SHUT at that instant during the part of the year when
-Europe/Bucharest is on standard time, so their orders are queued by
+The prop pod places every order in one daily pass at 01:15 UTC (it moved from
+00:15 on 2026-12-04 because AUS200 is closed 00:30-01:10 UTC for its rollover and
+the 00:15 pass could not re-enter it; the invariant below is what makes the new
+hour safe). Instruments SHUT at that instant — AU200_AUD used to be, under the
+old hour — have their orders queued by
 `fix_runner.defer_action` and executed by `fix_runner.deferred_drain` when the
 session opens. Every performance figure for this book comes from a DAILY-BAR
 simulator (`oanda_book_simulator.py`, `scripts/risk_model_sim.py`) which has no
@@ -40,7 +42,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUMMARY_PATH = os.path.join(REPO_ROOT, '.scratch', 'defer', 'n4-parity.md')
 
 # The single pass instant the prop pod uses, on each weekday.
-PASS_HOUR, PASS_MINUTE = 0, 15
+PASS_HOUR, PASS_MINUTE = 1, 15
 
 # Sweep window from the task.
 SWEEP_START = datetime(2024, 1, 1)
@@ -80,7 +82,7 @@ _STEP_CAP = 24 * 12
 
 
 def _pass_instant(day):
-    """00:15 UTC on `day` (a naive date/datetime at midnight)."""
+    """01:15 UTC on `day` (a naive date/datetime at midnight)."""
     return datetime(day.year, day.month, day.day, PASS_HOUR, PASS_MINUTE,
                     tzinfo=timezone.utc)
 
@@ -164,9 +166,26 @@ NAS100_SWEEP = _sweep(NAS100_INTERVALS)
 # ---------------------------------------------------------------------------
 # 1. Same-broker-day property, AU200.
 # ---------------------------------------------------------------------------
+class TestAU200IsOpenAtThePass:
+    def test_au200_is_open_at_the_pass_on_every_weekday(self):
+        """The reason the pass moved to 01:15Z on 2026-12-04.
+
+        AUS200 is closed 00:30-01:10Z for its rollover. At 00:15 it was open in
+        summer DST and shut in winter, which is how the deferral path started
+        being load-bearing; at 00:21:50 on 2026-12-04 the broker had already
+        closed it while the published schedule still said open. At 01:15 it is
+        open on every weekday in both regimes, so the deferral is no longer the
+        thing standing between the book and an AU200 entry.
+        """
+        deferred = [r for r in AU200_SWEEP if r['status'] != 'open']
+        assert not deferred, (
+            "AU200_AUD is SHUT at the 01:15Z pass on these weekdays:\n  " +
+            "\n  ".join(f"{r['date']}: {r['status']}" for r in deferred[:50]))
+
+
 class TestAU200SameBrokerDay:
     def test_deferred_reopen_lands_on_the_same_broker_day_as_the_pass(self):
-        """For every weekday in 2024-01-01..2026-12-31: take 00:15 UTC. If AU200
+        """For every weekday in 2024-01-01..2026-12-31: take 01:15 UTC. If AU200
         is OPEN then, nothing to prove. If it is SHUT, find the NEXT instant at
         which it opens (5-min steps, cap 24h) and assert that the broker-day
         label of that reopen equals the broker-day label of the pass.
@@ -192,7 +211,7 @@ class TestAU200SameBrokerDay:
 class TestNAS100Control:
     def test_nas100_is_open_at_the_pass_on_every_weekday(self):
         """NAS100_USD trades 00:05-23:55 Mon..Fri Europe/Bucharest, so it is
-        open at 00:15 UTC on every weekday in both DST regimes. It should
+        open at 01:15 UTC on every weekday in both DST regimes. It should
         therefore NEVER be deferred — assert exactly that. If a day appears
         here, the control is mis-scheduled and the measurement above is
         suspect for the same reason."""
@@ -328,7 +347,7 @@ class TestSummaryTable:
         lines.append("# N4 — Deferred-order / daily-bar simulator parity")
         lines.append("")
         lines.append("Measurement: for every weekday in 2024-01-01..2026-12-31, "
-                     "take the prop pass instant (00:15 UTC). If AU200_AUD is "
+                     "take the prop pass instant (01:15 UTC). If AU200_AUD is "
                      "SHUT then, step forward in 5-minute increments (cap 24h) "
                      "to its next open, and compare the broker-day label of the "
                      "reopen to the broker-day label of the pass.")
