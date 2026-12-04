@@ -5,6 +5,7 @@ runs unattended overnight, so a typo must degrade to defaults rather than stop
 generation, and the focus bias must never grow past its slot budget or eat the
 wild-exploration floor.
 """
+import json
 import textwrap
 
 import pytest
@@ -234,3 +235,59 @@ class TestBucketWeights:
     def test_short_and_long_batches_are_exact_lengths(self):
         for n in (1, 7, 31, 200):
             assert len(ar._weighted_deal(n, {'macro': 3, 'gap': 1})) == n
+
+
+# ------------------------------------------------------------- saturation ---
+#
+# meta_review.write_saturation() counts recent PASSES and steering.load applies
+# the divisors. Passes count AGAINST future share here (the opposite of the pass
+# rate steerer): the goal is to stop the next batch piling into a category or
+# instrument that already has enough book weight. Floors stay 1 so the family's
+# pass rate remains measurable.
+
+class TestSaturationDamping:
+    def _sat(self, monkeypatch, tmp_path, body):
+        p = tmp_path / 'saturation.json'
+        p.write_text(json.dumps(body))
+        monkeypatch.setenv('SATURATION_PATH', str(p))
+
+    def test_bucket_weight_is_divided_by_the_divisor(self, monkeypatch, tmp_path):
+        self._sat(monkeypatch, tmp_path,
+                  {'bucket_divisor': {'macro': 4}})
+        s = steering.load(_write(tmp_path, 'bucket_weights:\n  macro: 6'))
+        assert s.bucket_weights['macro'] == 2
+
+    def test_bucket_weight_never_falls_below_one(self, monkeypatch, tmp_path):
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'asset': 64}})
+        s = steering.load(_write(tmp_path, 'bucket_weights:\n  asset: 1'))
+        assert s.bucket_weights['asset'] == 1
+
+    def test_instrument_divisor_is_exposed_to_the_scheduler(self, monkeypatch, tmp_path):
+        self._sat(monkeypatch, tmp_path,
+                  {'instrument_divisor': {'nas100_usd': 4}})
+        s = steering.load(_write(tmp_path, ''))
+        assert s.instrument_divisors == {'NAS100_USD': 4}
+
+    def test_missing_saturation_file_changes_nothing(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('SATURATION_PATH', str(tmp_path / 'absent.json'))
+        plain = steering.load(_write(tmp_path, ''))
+        assert plain.bucket_weights == steering.DEFAULT_BUCKET_WEIGHTS
+        assert plain.instrument_divisors == {}
+
+    def test_malformed_saturation_file_fails_soft(self, monkeypatch, tmp_path):
+        p = tmp_path / 'saturation.json'
+        p.write_text('{not json')
+        monkeypatch.setenv('SATURATION_PATH', str(p))
+        s = steering.load(_write(tmp_path, 'bucket_weights:\n  macro: 6'))
+        assert s.bucket_weights['macro'] == 6
+
+    def test_damped_instrument_gets_fewer_rotation_slots(self):
+        plain = [x[0] for x in _sched()]
+        s = steering.Steering(instrument_divisors={'BTC_USD': 4})
+        damped = [x[0] for x in _sched(s)]
+        assert damped.count('BTC_USD') < plain.count('BTC_USD')
+        assert len(damped) == len(plain)
+
+    def test_no_divisors_keeps_the_schedule_byte_identical(self):
+        assert [x[0] for x in _sched(steering.Steering())] == \
+            [x[0] for x in _sched()]

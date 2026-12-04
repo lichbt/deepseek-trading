@@ -4,6 +4,7 @@ silently broke meta-review for an extended period.
 """
 import sys
 import math
+import json
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -707,3 +708,43 @@ class TestDirectiveWindowCalibration:
         prompt = mr._build_llm_prompt(self._analysis(), None)
         assert 'D: 0/77 pass, 77% WF=0' in prompt
         assert 'all-time' not in prompt.split('Instrument breakdown')[0]
+
+class TestSaturation:
+    """Recent passes drive the NEXT batch's category/instrument damping."""
+
+    def _seed(self, n, instrument, slot_label):
+        with pu.get_db_connection() as conn:
+            for i in range(n):
+                conn.execute(
+                    "INSERT INTO strategies "
+                    "(id, fingerprint, code, param_grid, rationale, timeframe, "
+                    " status, created_at, instrument, slot_label) "
+                    "VALUES (?, ?, 'c', '{}', 'r', 'D', 'passed', "
+                    " datetime('now'), ?, ?)",
+                    (f'{instrument}_{i}', f'fp_{instrument}_{i}',
+                     instrument, slot_label))
+
+    def test_divides_bucket_and_instrument_by_recent_passes(self, temp_db):
+        self._seed(4, 'NAS100_USD', 'MACRO')
+        sat = mr.compute_saturation(30)
+        assert sat['bucket_passes']['macro'] == 4
+        assert sat['bucket_divisor']['macro'] == 4
+        assert sat['instrument_passes']['NAS100_USD'] == 4
+        assert sat['instrument_divisor']['NAS100_USD'] == 4
+
+    def test_one_pass_is_not_enough_to_damp(self, temp_db):
+        self._seed(1, 'EUR_USD', 'GAP')
+        sat = mr.compute_saturation(30)
+        assert 'gap' not in sat['bucket_divisor']
+        assert 'EUR_USD' not in sat['instrument_divisor']
+
+    def test_creative_slot_label_maps_to_standard_bucket(self, temp_db):
+        self._seed(2, 'NAS100_USD', 'CREATIVE[2]')
+        assert mr.compute_saturation(30)['bucket_passes']['standard'] == 2
+
+    def test_write_is_atomic_and_fail_soft(self, temp_db, tmp_path, monkeypatch):
+        self._seed(2, 'NAS100_USD', 'MACRO')
+        out = tmp_path / 'saturation.json'
+        monkeypatch.setattr(mr, 'SATURATION_PATH', out)
+        assert mr.write_saturation() is True
+        assert json.loads(out.read_text())['bucket_divisor']['macro'] == 2

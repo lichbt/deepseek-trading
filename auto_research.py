@@ -3564,6 +3564,31 @@ def _weighted_deal(n: int, weights: dict) -> list:
     return deal
 
 
+def _pick_instrument(instruments: list, idx: int, divisors: dict) -> str:
+    """Rotation pick with saturation damping.
+
+    `divisors` maps a recently-passing INSTRUMENT to d: keep its normal slot only
+    1-in-d times and hand the rest to the next instrument. Dropping it outright
+    (avoid) would zero its generation and destroy the pass-rate evidence, the
+    same reason bucket weights have a floor. Empty divisors keeps the plain
+    round-robin byte-identical.
+    """
+    n = len(instruments)
+    if not divisors:
+        return instruments[idx % n]
+    for k in range(n):
+        cand = instruments[(idx + k) % n]
+        try:
+            div = max(1, int(divisors.get(cand, 1)))
+        except (TypeError, ValueError):
+            div = 1
+        # Deterministic 1-in-div keep pattern; the next candidate normally has
+        # div=1 and is accepted, so a damped slot never shortens the batch.
+        if div == 1 or (idx * 2654435761 + k * 97) % div == 0:
+            return cand
+    return instruments[idx % n]
+
+
 def _build_batch_schedule(instruments: list, max_iterations: int,
                           pool_offset: int = 0, exploit_pool: list = None,
                           exploit_offset: int = None,
@@ -3694,7 +3719,8 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
     deal = _weighted_deal(max_iterations, steer.bucket_weights)
     deal += ['wild'] * (max_iterations - len(deal))
     for i in range(1, max_iterations + 1):
-        inst = instruments[(i - 1 + pool_offset) % len(instruments)]
+        inst = _pick_instrument(instruments, i - 1 + pool_offset,
+                                getattr(steer, 'instrument_divisors', None) or {})
         bucket = deal[i - 1]
         # The deal OWNS the family; these flags only say which constraint text that
         # family renders. `wild` is still never exploit and never focus, so the
@@ -6740,6 +6766,18 @@ loosened generate_signals(df, params) function, then a ```json block holding
         ab_frozen = bool(
             os.environ.get('AB_TEST_CHAIN', '').strip()
             or os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() == '1')
+        # Saturation damp: recompute which bucket/instrument has been passing a
+        # lot in the recent window, so the NEXT batch's schedule spreads out.
+        # Unconditional (not tied to the 15-failure meta-review trigger) because
+        # it only affects selection, not prompts. Frozen during a generation A/B
+        # for the same reason the directive is: moving the instrument/family mix
+        # between arms confounds the comparison.
+        if not ab_frozen:
+            try:
+                import meta_review
+                meta_review.write_saturation()
+            except Exception as e:
+                print(f"  Saturation update skipped: {e}")
         if ab_frozen and len(results['failed']) >= META_REVIEW_MIN_FAILURES:
             print(f"\n[Meta-Review] FROZEN — a generation A/B is active, so the research "
                   f"directives must not move mid-experiment ({len(results['failed'])} "
