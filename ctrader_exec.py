@@ -102,7 +102,17 @@ class CTraderExecAdapter:
         req.clientOrderId = str(comment)[:50]
 
         before = set(self.open_pos_ids())
-        self.client.send(req, timeout=15)
+        # The venue's reject arrives as a RESPONSE (ProtoOAOrderErrorEvent), not an
+        # exception, and this call used to discard it: AU200 reported a bare "no
+        # fill / no position" for two nights while cTrader was answering
+        # MARKET_CLOSED, so the log named a symptom that pointed at the fill logic
+        # instead of the venue. Print the venue's own words before returning.
+        resp = self.client.send(req, timeout=15)
+        code = getattr(resp, 'errorCode', None)
+        if code or type(resp).__name__ == 'ProtoOAOrderErrorEvent':
+            print(f"  [ctrader] {self.instrument} order REJECTED: {code or '?'} "
+                  f"{(getattr(resp, 'description', '') or '')[:160]}", flush=True)
+            return None
 
         # The fill may arrive as a separate execution event, so confirm from the book
         # rather than trusting the first response. Reconcile is authoritative.

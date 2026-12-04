@@ -191,3 +191,23 @@ def test_position_entry_returns_the_brokers_fill_price():
 
     assert ad.position_entry('4685037') == 28953.35
     assert ad.position_entry('nope') is None
+
+
+def test_a_venue_order_error_is_logged_not_swallowed(capsys):
+    """AU200 2026-12-04: cTrader answered MARKET_CLOSED as a RESPONSE, execute_order
+    discarded it, and the runner logged "no fill / no position" for two nights. The
+    venue's own words must reach the log — that line is the only place the reason
+    exists."""
+    import types
+
+    class Rejecting(FakeClient):
+        def send(self, req, timeout=None):
+            self.sent.append(req)
+            return types.SimpleNamespace(errorCode='MARKET_CLOSED',
+                                         description='Trading is not available: Market is closed.')
+
+    ad = _adapter(Rejecting(book={}))
+    assert ad.execute_order(-2.06, 'diag', stop_loss=9220.88) is None
+    out = capsys.readouterr().out
+    assert 'MARKET_CLOSED' in out
+    assert 'Market is closed' in out
