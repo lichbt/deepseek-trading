@@ -20,7 +20,7 @@ Runtime, at a glance:
 | compose | [`docker-compose.yml`](docker-compose.yml), build context = repo root |
 | env | `/srv/ctrader/env` (600, copied from the Zeabur deployment — that is the source of truth for sizing knobs) |
 | volume = the book | `/srv/ctrader/data`: `pipeline.db`, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`, `roll_flat_state.json`, `weekend_flat_state.json`, `last_pass.json` |
-| daily pass | host root cron `15 * * * * /usr/local/bin/trade_trigger.sh` (acts only in the 00:00 UTC hour), installed by [`scripts/ds81_install_cron.sh`](scripts/ds81_install_cron.sh) |
+| daily pass | host root cron `15 * * * * /usr/local/bin/trade_trigger.sh` (acts only in the 01:00 UTC hour), installed by [`scripts/ds81_install_cron.sh`](scripts/ds81_install_cron.sh) |
 
 Ship a book change (compact DB built by `scripts/build_deploy_db.py` wherever research runs):
 

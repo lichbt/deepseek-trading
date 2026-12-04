@@ -42,11 +42,11 @@ done
 
 [ -n "$REASON" ] || { echo "refusing: --reason is required" >&2; exit 2; }
 
-# The daily pass fires at 00:15 UTC. Replacing the book under it changes sizing
+# The daily pass fires at 01:15 UTC. Replacing the book under it changes sizing
 # mid-pass and can strand a position the new book does not own.
 H=$(date -u +%H); M=$(date -u +%M)
-if [ "$H" = "00" ] && [ "$M" -ge 5 ] && [ "$M" -le 35 ] && [ "${FORCE:-0}" != "1" ]; then
-  echo "refusing: inside the 00:05-00:35 UTC pass window (FORCE=1 overrides)" >&2
+if [ "$H" = "01" ] && [ "$M" -ge 5 ] && [ "$M" -le 35 ] && [ "${FORCE:-0}" != "1" ]; then
+  echo "refusing: inside the 01:05-01:35 UTC pass window (FORCE=1 overrides)" >&2
   exit 1
 fi
 
@@ -109,4 +109,4 @@ if [ -n "$DB" ] && [ "$LOADED" != "$N" ]; then
     exit 1
   fi
 fi
-echo "ok: book deployed. Pass still fires from host cron at 00:15 UTC unless you trigger it."
+echo "ok: book deployed. Pass still fires from host cron at 01:15 UTC unless you trigger it."

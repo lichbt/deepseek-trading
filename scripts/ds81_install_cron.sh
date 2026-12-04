@@ -5,13 +5,19 @@
 #   sudo ./scripts/ds81_install_cron.sh
 #
 # Two jobs:
-#   1. pass trigger  — 15 * * * * , acts only in the 00:00 UTC hour
+#   1. pass trigger  — 15 * * * * , acts only in the 01:00 UTC hour
 #   2. prop_health   — 7 */4 * * * , the 4-hourly heartbeat to Telegram
 #
 # ubuntu/debian cron has no CRON_TZ support, so cron fires HOURLY at :15 and the
-# script acts only in the 00:00 UTC hour — correct whatever the host timezone is.
-# 00:15 UTC (not 21:05) because the broker's index session is still open at 21:05
-# in summer; see the comment block in zeabur_interlock.sh cron-install.
+# script acts only in the 01:00 UTC hour — correct whatever the host timezone is.
+#
+# 01:15 UTC, not 00:15. The venue's AUS200 (symbol 125) is closed 00:30-01:10 UTC
+# every day for its rollover, and the 00:15 pass sat close enough to that break
+# that AU200 re-entries were rejected MARKET_CLOSED on 2026-12-03 and again on
+# 2026-12-04 (the order landed 00:21:50; the broker had already shut it, the
+# published symbol schedule still said open until 00:29:55). 01:15 is inside the
+# session and still after the broker's day roll, so every sleeve sees the same
+# completed daily bar it saw at 00:15.
 set -euo pipefail
 D=/srv/ctrader/data
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,9 +25,9 @@ LOG=/srv/ctrader/logs
 
 cat > /usr/local/bin/trade_trigger.sh <<'EOF'
 #!/bin/sh
-# Fire the daily trading trigger in the 00:00 UTC hour. Installed by
+# Fire the daily trading trigger in the 01:00 UTC hour. Installed by
 # scripts/ds81_install_cron.sh — edit there, not here.
-[ "$(date -u +%H)" = "00" ] || exit 0
+[ "$(date -u +%H)" = "01" ] || exit 0
 D=/srv/ctrader/data
 [ -d "$D" ] || { echo "trade_trigger: no $D" >&2; exit 1; }
 touch "$D/trade_now"

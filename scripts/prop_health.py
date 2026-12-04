@@ -72,7 +72,7 @@ CONTAINER = os.environ.get('PROP_CONTAINER', 'ctrader-runner')
 OK, WARN, FAIL, UNKNOWN = 'OK', 'WARN', 'FAIL', 'UNKNOWN'
 Check = namedtuple('Check', 'name status detail')
 
-# The host cron fires the pass in the 00:00 UTC hour (zeabur_interlock cron-install),
+# The host cron fires the pass in the 01:00 UTC hour (ds81_install_cron.sh),
 # so a healthy receipt ages just under 24h between passes. 26h allows for a late
 # trigger; past 30h an entire daily pass has been missed.
 PASS_WARN_HOURS = 26.0
