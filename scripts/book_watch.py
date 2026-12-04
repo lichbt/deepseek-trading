@@ -64,6 +64,13 @@ _AUTH_REJECT_MARKERS = (
     'oa_auth_token_expired',        # token EXPIRED
     'ctrader auth failed',
 )
+# Distinct from a rejection: the venue never answered. Both mean "not trading",
+# but only the first is fixed by a fresh token.
+_AUTH_TIMEOUT_MARKERS = (
+    'auth timed out',
+    'timeouterror',
+    "timed out after",
+)
 
 # ---------------------------------------------------------------------------
 # The prop drawdown breaker, watched the same way a sleeve is.
@@ -138,7 +145,17 @@ def guard_stale_seconds(guard_every=None, floor=GUARD_STALE_FLOOR,
 
 
 GUARD_STALE_SECONDS = guard_stale_seconds()
-INTERLOCK = os.path.join(ROOT, 'scripts', 'zeabur_interlock.sh')
+# Production moved to ds81 on 2026-12-01; the Zeabur interlock now only gates a
+# scaled-to-0 deployment, so probing it reports idle forever. Prefer the ds81
+# probe when present; PROP_PROBE still overrides either.
+def _default_probe():
+    env = os.environ.get('PROP_PROBE')
+    if env:
+        return env
+    ds = os.path.join(ROOT, 'scripts', 'ds81_probe.sh')
+    return ds if os.path.exists(ds) else os.path.join(ROOT, 'scripts', 'zeabur_interlock.sh')
+
+INTERLOCK = _default_probe()
 
 # Statuses a sleeve is allowed to have been deployed FROM. Anything else in its
 # status_history means a gate rejected it at some point and it reached the book
@@ -471,7 +488,7 @@ def auth_reject_line(log):
         low = line.lower()
         if any(m in low for m in _AUTH_OK_MARKERS):
             return None
-        if any(m in low for m in _AUTH_REJECT_MARKERS):
+        if any(m in low for m in _AUTH_REJECT_MARKERS + _AUTH_TIMEOUT_MARKERS):
             return line.strip()[:200]
     return None
 
@@ -506,17 +523,32 @@ def broker_auth_findings(reason, now):
     Same choice as GUARD_UNARMED and for the same reason recorded there: one
     alert you happen to miss puts you straight back into the silent state. A
     book that is not trading is worth a message every day it stays that way.
+
+    A TIMEOUT is not a REJECTION (2026-12-03). `ctrader auth failed` covers both,
+    and the old single message told the operator to re-auth a perfectly good
+    token while the real fault was a wedged/contended Open API session — the same
+    false diagnosis that was live for 21h on ds81. The two now say different
+    things: only an explicit rejection suggests a re-auth.
     """
     if not reason:
         return []
-    return [(BROKER_AUTH_REJECTED, '', now.strftime('%Y-%m-%d'),
-             'the pod says the broker REFUSED its credentials and the log shows no '
-             'handshake since — the book is NOT trading. A refresh token that is '
-             'spent makes cTrader token refresh FAIL, and that needs a manual OAuth '
-             're-auth (ctrader_auth.py, :5000, AirPlay Receiver off), then the new '
-             'blob into the pod as CTRADER_TOKENS. Check the pod log for the line '
-             'after the rejection first: a bare expired access token self-heals. '
-             'Pod said: %s' % reason)]
+    low = reason.lower()
+    if any(m in low for m in _AUTH_TIMEOUT_MARKERS):
+        detail = ('cTrader auth TIMED OUT (no reply from the venue) — the runner '
+                  'cannot hold a broker session, so the book is NOT trading and no '
+                  'pass or roll-flat can run. This is NOT a rejected credential: do '
+                  'not re-auth on this line alone. Check for a second live session '
+                  'on the same account, a wedged client (restart the runner), and '
+                  'only then the token. Pod said: %s' % reason)
+    else:
+        detail = ('the pod says the broker REFUSED its credentials and the log '
+                  'shows no handshake since — the book is NOT trading. A refresh '
+                  'token that is spent makes cTrader token refresh FAIL, and that '
+                  'needs a manual OAuth re-auth (ctrader_auth.py, :5000, AirPlay '
+                  'Receiver off), then the new blob into the pod as CTRADER_TOKENS. '
+                  'Check the pod log for the line after the rejection first: a bare '
+                  'expired access token self-heals. Pod said: %s' % reason)
+    return [(BROKER_AUTH_REJECTED, '', now.strftime('%Y-%m-%d'), detail)]
 
 
 
@@ -587,12 +619,15 @@ def probe_guard(script=INTERLOCK, timeout=180):
     import subprocess
     if not os.path.exists(script):
         return None, None, 'SKIP', None
-    try:
-        env_txt = open(os.path.join(ROOT, '.env')).read()
-    except Exception:
-        return None, None, 'SKIP', None
-    if 'IP=' not in env_txt or 'USERNAME=' not in env_txt:
-        return None, None, 'SKIP', None
+    # The .env credential check exists for the Zeabur interlock. The ds81 probe
+    # talks over ~/.ssh/config and needs no IP/USERNAME pair.
+    if not os.environ.get('PROP_PROBE') and 'ds81' not in os.path.basename(script):
+        try:
+            env_txt = open(os.path.join(ROOT, '.env')).read()
+        except Exception:
+            return None, None, 'SKIP', None
+        if 'IP=' not in env_txt or 'USERNAME=' not in env_txt:
+            return None, None, 'SKIP', None
 
     def _run(sub):
         p = subprocess.run(['bash', script, sub], cwd=ROOT, timeout=timeout,

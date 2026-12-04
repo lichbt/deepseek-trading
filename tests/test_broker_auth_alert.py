@@ -117,3 +117,14 @@ def test_the_finding_says_what_to_actually_do(monkeypatch):
     msg = bw.broker_auth_findings('pod said x', NOW)[0][3]
     for cue in ('ctrader_auth.py', 'CTRADER_TOKENS', 'NOT '):
         assert cue in msg, cue
+
+
+def test_a_timeout_is_not_reported_as_a_rejected_token():
+    """ds81 2026-12-03: 21h of auth TIMEOUTS were described as a refusal, which
+    sends the operator to re-auth a token that is fine. Different fault, different
+    sentence; the recovery cue is the session, not the credential."""
+    msg = bw.broker_auth_findings(
+        'cTrader auth timed out after 45.0s', NOW)[0][3]
+    assert 'TIMED OUT' in msg
+    assert 'do not re-auth' in msg
+    assert 'ctrader_auth.py' not in msg

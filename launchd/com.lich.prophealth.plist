@@ -1,7 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  4-hourly health check for the Zeabur PROP pod, reported through Telegram.
+  4-hourly health check, reported through Telegram.
+
+  OWNERSHIP: since the 2026-12-01 cutover this runs on ds81
+  (/usr/local/bin/prop_health.sh, root cron) against the local container with
+  --source docker. Do NOT also install this plist on the Mac: it would probe the
+  same host over ssh and send a SECOND identical alert every interval.
+
+  The Mac copy of scripts/prop_health.py keeps `--source zeabur` only for the
+  standby; it defaults to `--source docker` and therefore exits without paging
+  when /srv/ctrader/data is absent. `scripts/ds81_probe.sh` is the ssh probe that
+  book_watch uses for its OPT-IN `--guard` check.
 
   READ-ONLY against the pod and the volume — no orders, no scaling, no writes.
   NOT a trading action and needs no interlock.
