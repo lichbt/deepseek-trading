@@ -46,6 +46,17 @@ carry the value in from memory or from this file.
 | Sleeve count and cluster caps | `sqlite3 pipeline.db "select count(*) from strategies where status='paper_trading'"` |
 
 **Sleeve count N is a magnitude lever, not just a redistribution knob.**
+**CAPS ARE OFF RIGHT NOW — MEASURED 2026-11-29.** `CLUSTER_CAP` reads **99.0** in
+`.env` and **99** on the pod (`./scripts/zeabur_interlock.sh risk`), and
+`portfolio_state.json` is a flat 1/38 vector (every weight `0.026316`, equity cluster
+sum 0.3685). So `_apply_cluster_caps` is inert and the deployed book is plain equal
+risk; the cap-3 arithmetic below describes a configuration nobody runs. Every `.env`
+backup from 2026-09-19 through 2026-10-20 still says 3.0, and the 99.0 edit is
+untracked (`.env` is gitignored), so settle whether it is intended before quoting any
+magnitude. Re-enabling cap 3 on this book measured **Sharpe 0.270** against the flat
+vector's **0.837** (2021-01-01..2026-11-28, `--venue oanda --risk 0.005`,
+`--charge-swap --weekend-flat 1`), i.e. the two readings imply opposite books.
+
 `portfolio._apply_cluster_caps` uses `cap_frac = CLUSTER_CAP/n` and does **not**
 renormalise — risk freed by a binding cap is dropped, not redistributed. So adding
 a sleeve to a capped cluster *shrinks the whole book*, and removing sleeves inflates
@@ -78,9 +89,9 @@ vestigial here and syncing it would change nothing except to hide that.
 The one place it still bites: anything run LOCALLY that reads `.env` rather than
 taking `--risk` on the command line models a book 40% smaller than the pod. The sim
 harnesses all take `--risk` explicitly — pass the pod's 0.007 for any prop figure,
-and say which value you used. `FIX_MAXRISK` = **0.02** agrees everywhere. `CLUSTER_CAP` = **3.0** in `.env` and **3** on the pod (`portfolio.py:648`
-defaults to 3.0); the **2** this block used to state was an older The5ers deploy value
-and matches neither today.
+and say which value you used. `FIX_MAXRISK` = **0.02** agrees everywhere. `CLUSTER_CAP`
+was **3.0** in `.env` / **3** on the pod (`portfolio.py:660` defaults to 3.0) up to
+2026-10-20; it now reads **99.0 / 99** (2026-11-29) — see the note above.
 
 **Do not scale up.** The daily-DD margin is thin and a multiplier is the fastest way
 to an instant DQ. The retracted "3.5×" recommendation came from a Monte Carlo that

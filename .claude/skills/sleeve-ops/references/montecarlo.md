@@ -265,6 +265,27 @@ So the levers are not equivalent:
 - **Sleeve count N is a real lever** — see the SKILL.md note on `_apply_cluster_caps`
   not renormalising. Recompute deployed risk after any book change.
 
+**Model the state file, not a flat 1/n.** The sim reads `portfolio_state.json`, and
+`portfolio.py --write` runs `_apply_cluster_caps` on it: `cap_frac = CLUSTER_CAP/n`,
+applied per cluster, **no renormalise**. So the honest per-sleeve input is cap-frac,
+not equal risk — and it is not cosmetic. Measured 2026-11-29, 38-sleeve book,
+`oanda_book_simulator.py --venue oanda --risk 0.005 --charge-swap --weekend-flat 1`,
+2021-01-01..2026-11-28, sleeve-39 add (DE30 candidate):
+
+| weights | Sharpe | return | maxDD | worst day |
+| --- | --- | --- | --- | --- |
+| equal 1/n (CLUSTER_CAP 99) | 0.837 | +65.98% | -13.79% | -3.36% |
+| equal + candidate | 0.846 | +69.07% | -14.09% | -3.03% |
+| cap_frac, CLUSTER_CAP 3 | 0.270 | +14.60% | -17.43% | **-3.70%** |
+| cap_frac + candidate | 0.296 | +16.98% | -17.70% | -3.29% |
+
+Cap-frac is ~3x more pessimistic and puts BOTH books past the 3% daily wall, so a
+sizing question run on a flat 1/n vector answers a book nobody runs. Check
+`grep CLUSTER_CAP .env` first: this repo's `.env` currently says **`CLUSTER_CAP=99.0`**
+(checked 2026-11-29), which silently reproduces the flat vector while the docs and
+`portfolio.py:660` default both say 3.0. Settle which value is intended before
+quoting any magnitude.
+
 **Conclusion: 0.003 is the safe point under the underwater rule; 0.005 is NOT.**
 Measured 2026-11-24 (table above): 0.005 passes 64% and 0.004 passes 91%, against
 99.8% at 0.003 — and the difference is entirely total DQ, not the daily wall, so
