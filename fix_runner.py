@@ -16,7 +16,7 @@ ponytail ceilings (fill before heavy live use):
     (SecurityList 1008/volume fields) before trusting live sizing precision.
   * daily equity reconcile to the broker's real balance is a TODO hook (reconcile()).
 """
-import os, sys, json, time, argparse, traceback
+import os, sys, json, time, argparse, traceback, random
 from datetime import datetime, timedelta, timezone
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -114,6 +114,10 @@ TRIGGER_POLL  = int(os.getenv('TRIGGER_POLL', '60'))
 # timeout crash the container 5 times, at which point Zeabur suspended the service
 # and deleted the Deployment.
 BOOT_RETRY_SECS = int(os.getenv('BOOT_RETRY_SECS', '60'))
+# Added spread on top of BOOT_RETRY_SECS. Two processes on one account (prop
+# runner + the h1 EA) that boot in lockstep re-auth into each other forever;
+# a random extra 0-30s lets them settle on different rounds.
+BOOT_RETRY_JITTER_SECS = int(os.getenv('BOOT_RETRY_JITTER_SECS', '30'))
 
 # ---------------------------------------------------------------------------
 # DRAWDOWN CIRCUIT BREAKER (N3/N4)
@@ -2434,7 +2438,7 @@ def build_live_adapters_retrying(sleeves, build=None, sleep=time.sleep, max_atte
                   flush=True)
             if max_attempts and attempt >= max_attempts:
                 raise
-            sleep(BOOT_RETRY_SECS)
+            sleep(BOOT_RETRY_SECS + random.uniform(0, BOOT_RETRY_JITTER_SECS))
 
 def main():
     init_db()

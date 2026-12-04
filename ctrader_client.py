@@ -25,6 +25,7 @@ Usage:
 import json
 import os
 import queue
+import random
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -113,6 +114,26 @@ AUTH_TIMEOUT = 45.0
 # 3 x 45s means a wedge self-heals in ~2.5 minutes instead of never, while a single
 # transient timeout still does NOT tear down a connection that is about to succeed.
 AUTH_REBUILD_AFTER = 3
+
+# Jitter, in seconds, applied before RE-AUTHENTICATING a connection the server just
+# dropped. Two processes trading one account from one host (prop runner + the h1
+# EA on ds81) each hold their own OAuth token, so both CAN authenticate — but every
+# ProtoOAAccountAuthReq evicts the other side's account session, and an immediate
+# re-auth therefore makes them take turns at 15-25s intervals (2026-12-04: pass at
+# 00:15 and boot at 05:11 both died this way). Waiting a RANDOM time before the
+# handshake breaks the phase lock: one side wins the account and the other settles
+# on the next round instead of both spending the minute evicting each other.
+RECONNECT_JITTER_MAX = float(os.getenv('CTRADER_RECONNECT_JITTER_MAX', '12'))
+
+def reconnect_delay(had_session, rand=random.random, cap=RECONNECT_JITTER_MAX):
+    """Seconds to hold before re-auth on a reconnect. Pure, so it can be tested.
+
+    Zero when this is the first connect: nothing was evicted, so there is nothing
+    to yield to. Otherwise a uniform draw in [0, cap).
+    """
+    if not had_session:
+        return 0.0
+    return round(rand() * cap, 2)
 # Consecutive REQUEST timeouts before the same escalation fires.
 #
 # WHY: the 2026-12-02 wedged runner on ds81 answered every equity/snapshot call
@@ -436,6 +457,7 @@ class CTraderClient:
         self._auth_fails = 0                    # consecutive start() timeouts
         self._req_timeouts = 0                  # consecutive READ/request timeouts
         self._forced_refresh = False            # one connect-time retry per auth
+        self._contended = False                 # the last connect REPLACED a live session
         self._lock = threading.Lock()
 
     # --- lifecycle ---
@@ -520,6 +542,23 @@ class CTraderClient:
         if client is None:
             self._auth_error = 'cTrader client was torn down mid-handshake'
             return
+        contended, self._contended = self._contended, False
+        delay = reconnect_delay(contended)
+        if delay > 0:
+            print('[cTrader] reconnect after a dropped session — holding the '
+                  'handshake %.1fs so a second client on this account is not '
+                  'evicted in return' % delay, flush=True)
+            reactor.callLater(delay, self._begin_auth, client, force_refresh)
+            return
+        self._begin_auth(client, force_refresh)
+
+    def _begin_auth(self, client, force_refresh=False):
+        client = client if client is not None else self._client
+        if client is None:
+            self._auth_error = 'cTrader client was torn down mid-handshake'
+            return
+        if client is not self._client:
+            return                      # a rebuild replaced this transport meanwhile
         try:
             token = _refresh_if_stale(self._env, force=force_refresh)
         except Exception as exc:                        # noqa: BLE001 — surfaced to caller
@@ -600,6 +639,7 @@ class CTraderClient:
     def _on_disconnected(self, _client, reason) -> None:
         # ClientService reconnects on its own with backoff; clearing the flag means a
         # call made before re-auth raises instead of quietly returning stale data.
+        self._contended = self._authed.is_set()
         self._authed.clear()
         self._forced_refresh = False
         # Spot subscriptions die with the connection. Keeping them here would make
