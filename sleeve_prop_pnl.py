@@ -7,12 +7,14 @@ make on the prop account" -- only the venue can, and until now the venue was nev
 asked. ctrader_client.get_deals / get_orders are the read-only half; this is the
 report on top.
 
-ATTRIBUTION. Deals carry no sleeve. They carry orderId, and ProtoOAOrder carries
-clientOrderId, which ctrader_exec.execute_order stamps with fix_ + sleeve_id. The
-`label` field cannot be used for this: it exists on the request only and has no
-counterpart on ProtoOAOrder, so it never comes back. Orders placed BEFORE that stamp
-shipped are attributed only by symbol and land in an unattributed/SYMBOL row -- a
-data limit, not a bug in this report.
+ATTRIBUTION. Deals carry no sleeve. ProtoOAOrder carries clientOrderId, which
+ctrader_exec.execute_order stamps with fix_ + sleeve_id. A CLOSING deal's orderId is
+the close order, not the stamped entry order, so closed trades are attributed by
+positionId where possible and by orderId as a fallback. The `label` field cannot be
+used for this: it exists on the request only and has no counterpart on ProtoOAOrder,
+so it never comes back. Orders placed BEFORE that stamp shipped are attributed only
+by symbol and land in an unattributed/SYMBOL row -- a data limit, not a bug in this
+report.
 
     ./venv/bin/python sleeve_prop_pnl.py            # last 90 days
     ./venv/bin/python sleeve_prop_pnl.py --days 400
@@ -27,18 +29,25 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
-import ctrader_client
-
 WINDOW_DAYS = 6                 # documented deal-list ceiling is one week
 DAY_MS = 86400000
 
-def fetch(client, since_ms):
-    """(deals, order_owner) over [since_ms, now], chunked so no window is dropped.
+def fetch(client, since_ms, with_positions=False, strict=False):
+    """(deals, order_owner[, position_owner]) over [since_ms, now], chunked so no
+    window is dropped.
+
+    strict=True re-raises a failed window instead of printing and continuing. An
+    equity page that silently omits a week still reconciles to the current balance
+    (it just moves the anchor), so it would look correct while being wrong.
 
     A window that reports hasMore is split in half and re-fetched; that flag is the
-    only signal that rows were silently dropped for being outside the range."""
+    only signal that rows were silently dropped for being outside the range.
+
+    position_owner exists because a CLOSING deal's orderId is the close order, not
+    the entry order that carries `fix_<sleeve>`. Mapping the positionId is what makes
+    a closed trade attributable; order_owner alone only reaches entries."""
     now_ms = int(time.time() * 1000)
-    owner, deals = {}, []
+    owner, pos_owner, deals = {}, {}, []
     start = since_ms
     while start < now_ms:
         end = min(start + WINDOW_DAYS * DAY_MS, now_ms)
@@ -46,9 +55,13 @@ def fetch(client, since_ms):
             for o in client.get_orders(start, end):
                 if o['client_order_id']:
                     owner[o['order_id']] = o['client_order_id']
+                    if o.get('position_id'):
+                        pos_owner[o['position_id']] = o['client_order_id']
             chunk, more = client.get_deals(start, end)
         except Exception as exc:      # one bad window must not kill the whole report
             print('  window %s..%s FAILED: %s' % (start, end, exc), file=sys.stderr)
+            if strict:
+                raise
             start = end
             continue
         if more and end - start > DAY_MS:
@@ -58,6 +71,8 @@ def fetch(client, since_ms):
             chunk = [d for d in chunk if d['deal_id'] not in seen] + tail
         deals.extend(chunk)
         start = end
+    if with_positions:
+        return deals, owner, pos_owner
     return deals, owner
 
 def book_labels(root=None):
@@ -98,11 +113,12 @@ def main():
     a = ap.parse_args()
 
     since_ms = int((time.time() - a.days * 86400) * 1000)
+    import ctrader_client
     client = ctrader_client.get_client().start()
     trader = client.get_trader()
     names = client.get_symbols()
     labels = book_labels()
-    deals, owner = fetch(client, since_ms)
+    deals, owner, pos_owner = fetch(client, since_ms, with_positions=True)
 
     print('account %s | balance %.2f | %s orders with a broker-assigned clientOrderId, '
           '%s carrying a fix_ label | %s deals (%s closes) | since %s'
@@ -115,7 +131,7 @@ def main():
     for d in deals:
         if not d['closed']:
             continue
-        cid = owner.get(d['order_id'])
+        cid = pos_owner.get(d.get('position_id')) or owner.get(d['order_id'])
         if cid and cid.startswith('fix_'):
             key = 'sleeve ' + cid[4:]
         else:

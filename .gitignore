@@ -71,6 +71,10 @@ shadow_diff.csv
 failure_cause_revert_*.csv
 nnfx_audit_results.json
 
+# Generated prop equity page. Rebuild with scripts/book_equity_page.py; committing
+# it would freeze a return curve that goes stale the moment the book trades.
+book_equity*.html
+
 # Local research databases. pipeline.db is already ignored above; these are the
 # same class. macro_data.db is a local cache (the pod has neither it nor a
 # FRED key by design), and strategies/strategy_results/trials are leftovers from

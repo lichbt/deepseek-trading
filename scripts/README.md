@@ -27,6 +27,26 @@ produced a "safe 2.5× / best 3.5×" recommendation that was **retracted on
 DQ. Kept for the correlation-structure question they were written for. The `scale`
 column in their output is meaningless for sizing decisions.
 
+## Prop equity page
+
+`book_equity_page.py` rebuilds `/data/book_equity.html` from cTrader deal history:
+book equity, per-sleeve cumulative P&L, contribution to book return, and the trailing
+10% total-DD floor.
+
+```bash
+# production-safe: the runner writes it through its EXISTING cTrader session
+touch /srv/ctrader/data/equity_now
+
+# offline / research: same page from a saved deal payload, no broker call
+./venv/bin/python book_equity_page.py --json-in /tmp/deals.json --out /tmp/e.html
+```
+
+Do not run the live `main()` path from a second process while the prop runner is up:
+one cTrader account auth evicts the other session, and that is the 2026-12-05
+pass-time auth-timeout shape. The `equity_now` trigger exists so the page can be
+refreshed without that collision. A failed deal window aborts the build rather than
+drawing a curve with a silent hole.
+
 ## Current config — pod BASE_RISK 0.0145 (sized 2026-10-06)
 
 **SUPERSEDES the "do not scale up" block below.** Pod `BASE_RISK` = **0.0145**

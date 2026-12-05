@@ -108,6 +108,10 @@ RUNNER_MODE   = os.getenv('RUNNER_MODE', '').strip().lower()
 _STATE_DIR    = os.path.dirname(os.path.realpath(STATE_FILE))
 TRIGGER_FILE  = os.path.join(_STATE_DIR, 'trade_now')
 RECEIPT_FILE  = os.path.join(_STATE_DIR, 'last_pass.json')
+# Page refresh rides this same process for the same reason as the pass: a second
+# process would open a second cTrader account session and evict the runner's.
+EQUITY_TRIGGER = os.path.join(_STATE_DIR, 'equity_now')
+EQUITY_PAGE    = os.path.join(_STATE_DIR, 'book_equity.html')
 TRIGGER_POLL  = int(os.getenv('TRIGGER_POLL', '60'))
 # Seconds between startup adapter-build attempts. See build_live_adapters_retrying:
 # the old behaviour (raise on the first failed handshake) let one 20s cTrader auth
@@ -1582,6 +1586,25 @@ def _flat_scope_report(label, scope, sleeves):
               f"paid in full", file=sys.stderr)
 
 
+def refresh_equity_page():
+    """Write /data/book_equity.html through the runner's EXISTING client.
+
+    Never call this from a separate process: ProtoOAAccountAuthReq evicts the other
+    account session, which is exactly how the 2026-12-05 pass-time auth timeout
+    happened. Here the client is already authenticated."""
+    if VENUE != 'ctrader':
+        print('  [equity] skipped — page needs the cTrader deal history', flush=True)
+        return None
+    from ctrader_client import get_client
+    from book_equity_page import write_from_client
+    model = write_from_client(
+        get_client(), EQUITY_PAGE,
+        db=os.path.join(_STATE_DIR, 'pipeline.db'))
+    print('  [equity] wrote %s — %d sleeves, net %+.2f, %+.2f%%'
+          % (EQUITY_PAGE, len(model['series']), model['total'],
+             100.0 * model['return']), flush=True)
+    return model
+
 def _run_triggered(sleeves, state, live, adapters):
     """RUNNER_MODE=cron: never initiate a pass, wait to be asked.
 
@@ -1732,6 +1755,18 @@ def _run_triggered(sleeves, state, live, adapters):
                 deferred_drain(sleeves, state, adapters, live)
             except Exception as exc:
                 print(f"  [defer] drain failed: {exc}", file=sys.stderr)
+        if os.path.exists(EQUITY_TRIGGER):
+            # Consume first, like trade_now: a failed render must not re-fire every
+            # poll. The page is a read-only report, so a retry is a fresh touch.
+            try:
+                os.remove(EQUITY_TRIGGER)
+            except OSError as exc:
+                print(f"  [equity] could not consume {EQUITY_TRIGGER}: {exc}", file=sys.stderr)
+            else:
+                try:
+                    refresh_equity_page()
+                except Exception as exc:
+                    print(f"  [equity] page failed: {exc}", file=sys.stderr)
         if os.path.exists(TRIGGER_FILE):
             today = datetime.utcnow().date()
             if live and today != last_recon:
