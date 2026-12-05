@@ -1600,8 +1600,10 @@ def refresh_equity_page():
     model = write_from_client(
         get_client(), EQUITY_PAGE,
         db=os.path.join(_STATE_DIR, 'pipeline.db'))
-    print('  [equity] wrote %s — %d sleeves, net %+.2f, %+.2f%%'
-          % (EQUITY_PAGE, len(model['series']), model['total'],
+    attributed = sum(1 for x in model['series'] if x['attributed'])
+    unattributed = len(model['series']) - attributed
+    print('  [equity] wrote %s — %d sleeves (+%d unattributed), net %+.2f, %+.2f%%'
+          % (EQUITY_PAGE, attributed, unattributed, model['total'],
              100.0 * model['return']), flush=True)
     return model
 
