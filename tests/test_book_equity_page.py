@@ -83,6 +83,24 @@ def test_every_deployed_sleeve_appears_even_without_a_deal(tmp_path):
     assert keys['IDLE']['pnl'] == 0.0 and keys['IDLE']['trades'] == 0
     assert all(v == 0.0 for _, v in keys['IDLE']['curve'])
 
+def test_retired_sleeve_deals_stay_out_of_the_current_count(tmp_path):
+    db = tmp_path / 'book.db'
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE strategies (id TEXT, instrument TEXT, status TEXT)")
+    conn.executemany("INSERT INTO strategies VALUES (?,?,?)", [
+        ('A', 'EUR_USD', 'paper_trading'),
+        ('OLD', 'XAU_USD', 'retired'),
+    ])
+    conn.commit(); conn.close()
+    m = bep.build_page([_open(), _close(), _open(3, 3, 30), _close(4, 4, 30)],
+                       {'1': 'fix_A', '3': 'fix_OLD'},
+                       {'10': 'fix_A', '30': 'fix_OLD'}, {'1': 'EURUSD'},
+                       100101.4, db=str(db))
+    page = bep.render_html(m)
+    assert 'Not in current book' in page
+    assert 'OLD' in page
+    assert '<span>Sleeves</span><b class="">1</b>' in page
+
 def test_html_has_book_and_per_sleeve_sections():
     m = bep.build_page([_open(), _close()], {'1': 'fix_A'}, {'10': 'fix_A'},
                        {'1': 'EURUSD'}, 100095.4)

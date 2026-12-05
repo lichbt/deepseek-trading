@@ -163,6 +163,7 @@ def build_page(deals, order_owner, pos_owner, names, balance, db=None, now=None)
             'key': key,
             'instrument': book.get(key) or inst_by_sid.get(key, ''),
             'attributed': attributed,
+            'book': key in book,
             'pnl': run,
             'contrib': (run / start_balance) if start_balance else 0.0,
             'trades': s['trades'],
@@ -176,7 +177,7 @@ def build_page(deals, order_owner, pos_owner, names, balance, db=None, now=None)
     traded = {x['key'] for x in series}
     for sid in sorted(set(book) - traded):
         series.append({
-            'key': sid, 'instrument': book[sid], 'attributed': True,
+            'key': sid, 'instrument': book[sid], 'attributed': True, 'book': True,
             'pnl': 0.0, 'contrib': 0.0, 'trades': 0,
             'first': None, 'last': None,
             'curve': [(d, 0.0) for d in days],
@@ -282,35 +283,30 @@ def _svg_spark(curve, width=260, height=64):
 
 def render_html(model, title='Prop book equity'):
     s = model['series']
-    attributed = [x for x in s if x['attributed']]
+    current = [x for x in s if x['attributed'] and x.get('book')]
+    historical = [x for x in s if x['attributed'] and not x.get('book')]
     unattributed = [x for x in s if not x['attributed']]
     first = model['days'][0].isoformat()
     last = model['days'][-1].isoformat()
-    rows = []
-    for x in attributed:
+
+    def row(x):
         inst = ' <small>%s</small>' % html.escape(x['instrument']) if x['instrument'] else ''
-        rows.append(
-            '<tr><td><b>%s</b>%s</td><td class="num %s">%s</td><td class="num %s">%s</td>'
-            '<td class="num">%d</td><td class="num">%s</td><td class="num">%s</td></tr>'
-            % (html.escape(x['key']), inst, _class(x['pnl']), _money(x['pnl'], True),
-               _class(x['contrib']), _pct(x['contrib']), x['trades'],
-               x['first'].isoformat() if x['first'] else '—',
-               x['last'].isoformat() if x['last'] else '—'))
-    un_rows = []
-    for x in unattributed:
-        un_rows.append(
-            '<tr><td><b>%s</b></td><td class="num %s">%s</td><td class="num %s">%s</td>'
-            '<td class="num">%d</td><td class="num">%s</td><td class="num">%s</td></tr>'
-            % (html.escape(x['key']), _class(x['pnl']), _money(x['pnl'], True),
-               _class(x['contrib']), _pct(x['contrib']), x['trades'],
-               x['first'].isoformat() if x['first'] else '—',
-               x['last'].isoformat() if x['last'] else '—'))
+        return ('<tr><td><b>%s</b>%s</td><td class="num %s">%s</td><td class="num %s">%s</td>'
+                '<td class="num">%d</td><td class="num">%s</td><td class="num">%s</td></tr>'
+                % (html.escape(x['key']), inst, _class(x['pnl']), _money(x['pnl'], True),
+                   _class(x['contrib']), _pct(x['contrib']), x['trades'],
+                   x['first'].isoformat() if x['first'] else '—',
+                   x['last'].isoformat() if x['last'] else '—'))
+
+    rows = ''.join(row(x) for x in current)
+    hist_rows = ''.join(row(x) for x in historical)
+    un_rows = ''.join(row(x) for x in unattributed)
     cards = [
         ('Book return', _pct(model['return']), _class(model['return'])),
         ('Net P&amp;L', _money(model['total'], True), _class(model['total'])),
         ('Current balance', _money(model['balance']), ''),
         ('Max drawdown', _pct(model['max_dd']), _class(model['max_dd'])),
-        ('Sleeves', str(len(attributed)), ''),
+        ('Sleeves', str(len(current)), ''),
         ('Days', '%s → %s' % (first, last), ''),
     ]
     kpis = ''.join('<div class="kpi"><span>%s</span><b class="%s">%s</b></div>'
@@ -324,7 +320,17 @@ def render_html(model, title='Prop book equity'):
            ' <small>%s</small>' % html.escape(x['instrument']) if x['instrument'] else '',
            _class(x['pnl']), _money(x['pnl'], True), _svg_spark(x['curve']),
            _class(x['contrib']), _pct(x['contrib']), x['trades'])
-        for i, x in enumerate(attributed))
+        for i, x in enumerate(current))
+    hist_block = ''
+    if historical:
+        hist_block = ('<h2>Not in current book</h2>'
+                      '<p class="note">Closed sleeves with deals in the window. They still '
+                      'contribute to the book curve and return, but are excluded from the '
+                      'current-sleeve count.</p>'
+                      '<table><thead><tr><th>Sleeve</th><th class="num">Net P&amp;L</th>'
+                      '<th class="num">Contribution</th><th class="num">Trades</th>'
+                      '<th class="num">First</th><th class="num">Last</th></tr></thead>'
+                      '<tbody>%s</tbody></table>' % hist_rows)
     un_block = ''
     if unattributed:
         un_block = ('<h2>Unattributed</h2>'
@@ -333,7 +339,7 @@ def render_html(model, title='Prop book equity'):
                     'silently dropped.</p>'
                     '<table><thead><tr><th>Symbol / sleeve</th><th>Net P&amp;L</th>'
                     '<th>Contribution</th><th>Trades</th><th>First</th><th>Last</th></tr></thead>'
-                    '<tbody>%s</tbody></table>' % ''.join(un_rows))
+                    '<tbody>%s</tbody></table>' % un_rows)
     empty = ('<p class="note">No closed deals in the window. The account has not traded yet, '
              'or the deal fetch window is too short.</p>' if model['total'] == 0 else '')
     return """<!doctype html>
@@ -406,13 +412,14 @@ the entry order, mapped through positionId.</p>
 <table><thead><tr><th>Sleeve</th><th class="num">Net P&amp;L</th><th class="num">Contribution</th>
 <th class="num">Trades</th><th class="num">First</th><th class="num">Last</th></tr></thead>
 <tbody>%(rows)s</tbody></table>
+%(hist)s
 %(un)s
 </main></body></html>""" % {
         'title': html.escape(title),
         'account': html.escape(str(model.get('account_id') or 'prop account')),
         'first': first, 'last': last, 'kpis': kpis,
         'chart': _svg_book(model['days'], model['book_equity'], model['floor']),
-        'empty': empty, 'sparks': sparks, 'rows': ''.join(rows), 'un': un_block,
+        'empty': empty, 'sparks': sparks, 'rows': rows, 'hist': hist_block, 'un': un_block,
     }
 
 def _load_json(path):
