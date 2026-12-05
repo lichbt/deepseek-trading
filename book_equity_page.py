@@ -64,20 +64,30 @@ def _key(deal, order_owner, pos_owner, names):
         or ('symbol_%s' % deal.get('symbol_id'))
     return 'unattributed/' + str(sym), False
 
-def _instrument_by_sid(db):
+def _read_strategies(db, where='1=1'):
     if not db or not os.path.exists(db):
         return {}
     conn = None
     try:
         conn = sqlite3.connect(db)
         rows = conn.execute("SELECT id, instrument FROM strategies "
-                            "WHERE instrument IS NOT NULL").fetchall()
+                            "WHERE instrument IS NOT NULL AND " + where).fetchall()
         return {sid: inst for sid, inst in rows}
     except Exception:
         return {}
     finally:
         if conn is not None:
             conn.close()
+
+def _book_sleeves(db):
+    """The DEPLOYED book, not just the sleeves that happened to trade.
+
+    A sleeve with no closed deal in the window still belongs on the page at 0.00%.
+    Counting only deal-bearing sleeves made a 38-sleeve book render as 24."""
+    return _read_strategies(db, "status = 'paper_trading'")
+
+def _instrument_by_sid(db):
+    return _read_strategies(db)
 
 def _day(ms):
     return datetime.fromtimestamp(ms / 1000.0, timezone.utc).date()
@@ -90,6 +100,7 @@ def build_page(deals, order_owner, pos_owner, names, balance, db=None, now=None)
     order_owner = {str(k): v for k, v in (order_owner or {}).items()}
     pos_owner = {str(k): v for k, v in (pos_owner or {}).items()}
     names = {str(k): v for k, v in (names or {}).items()}
+    book = _book_sleeves(db)
     inst_by_sid = _instrument_by_sid(db)
     now = now or datetime.now(timezone.utc)
 
@@ -150,7 +161,7 @@ def build_page(deals, order_owner, pos_owner, names, balance, db=None, now=None)
         attributed = not key.startswith('unattributed/')
         series.append({
             'key': key,
-            'instrument': inst_by_sid.get(key, ''),
+            'instrument': book.get(key) or inst_by_sid.get(key, ''),
             'attributed': attributed,
             'pnl': run,
             'contrib': (run / start_balance) if start_balance else 0.0,
@@ -158,6 +169,17 @@ def build_page(deals, order_owner, pos_owner, names, balance, db=None, now=None)
             'first': _day(s['first']) if s['first'] else None,
             'last': _day(s['last']) if s['last'] else None,
             'curve': curve,
+        })
+    # A sleeve that did not trade is still part of the book. Its curve is a flat
+    # zero line; its absence would understate the sleeve count and look like a
+    # deleted sleeve rather than an idle one.
+    traded = {x['key'] for x in series}
+    for sid in sorted(set(book) - traded):
+        series.append({
+            'key': sid, 'instrument': book[sid], 'attributed': True,
+            'pnl': 0.0, 'contrib': 0.0, 'trades': 0,
+            'first': None, 'last': None,
+            'curve': [(d, 0.0) for d in days],
         })
 
     return {

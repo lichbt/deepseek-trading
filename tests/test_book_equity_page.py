@@ -6,6 +6,7 @@ its positionId, and an unattributed deal dropped so the per-sleeve rows no longe
 add up to the book.
 """
 import importlib.util
+import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +65,23 @@ def test_sleeves_add_up_to_the_book():
     m = bep.build_page(deals, {'1': 'fix_A'}, {'10': 'fix_A', '30': 'fix_B'},
                        {'1': 'EURUSD'}, 100107.9)
     assert sum(x['contrib'] for x in m['series']) == m['return']
+
+def test_every_deployed_sleeve_appears_even_without_a_deal(tmp_path):
+    db = tmp_path / 'book.db'
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE strategies (id TEXT, instrument TEXT, status TEXT)")
+    conn.executemany("INSERT INTO strategies VALUES (?,?,?)", [
+        ('A', 'EUR_USD', 'paper_trading'),
+        ('IDLE', 'XAU_USD', 'paper_trading'),
+        ('DEAD', 'NAS100_USD', 'retired'),
+    ])
+    conn.commit(); conn.close()
+    m = bep.build_page([_open(), _close()], {'1': 'fix_A'}, {'10': 'fix_A'},
+                       {'1': 'EURUSD'}, 100095.4, db=str(db))
+    keys = {x['key']: x for x in m['series']}
+    assert set(keys) == {'A', 'IDLE'}
+    assert keys['IDLE']['pnl'] == 0.0 and keys['IDLE']['trades'] == 0
+    assert all(v == 0.0 for _, v in keys['IDLE']['curve'])
 
 def test_html_has_book_and_per_sleeve_sections():
     m = bep.build_page([_open(), _close()], {'1': 'fix_A'}, {'10': 'fix_A'},
