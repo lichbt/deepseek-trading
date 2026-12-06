@@ -382,3 +382,47 @@ def test_docker_source_missing_container_is_unknown_not_silence(tmp_path, monkey
     snap, err = ph.docker_snapshot()
     assert snap is None
     assert 'no such container' in err
+
+
+# --- FRED release calendar -------------------------------------------------
+# A calendar that runs out is indistinguishable from a calendar that says "no
+# event for 60 days": every news sleeve goes flat and looks disciplined. Six of
+# the 38 deployed sleeves sat idle for months exactly this way (the image never
+# carried the table), so the heartbeat must say so before the last date passes.
+
+def _calendar_fixture(monkeypatch, horizon_days):
+    last = (NOW.date() + __import__('datetime').timedelta(days=horizon_days)).isoformat()
+    monkeypatch.setattr(ph, '_docker', lambda *a, timeout=30: (True, last + '\n', ''))
+
+
+def test_calendar_healthy_horizon_is_ok(monkeypatch):
+    _calendar_fixture(monkeypatch, 45)
+    checks = ph.check_calendar(NOW)
+    assert [c.status for c in checks] == [ph.OK], checks
+
+
+def test_calendar_short_horizon_warns(monkeypatch):
+    _calendar_fixture(monkeypatch, 5)
+    checks = ph.check_calendar(NOW)
+    assert [c.status for c in checks] == [ph.WARN], checks
+    assert 'flat' in checks[0].detail
+
+
+def test_calendar_expired_fails(monkeypatch):
+    _calendar_fixture(monkeypatch, -3)
+    checks = ph.check_calendar(NOW)
+    assert [c.status for c in checks] == [ph.FAIL], checks
+
+
+def test_calendar_missing_table_fails(monkeypatch):
+    monkeypatch.setattr(ph, '_docker', lambda *a, timeout=30: (True, '', ''))
+    checks = ph.check_calendar(NOW)
+    assert [c.status for c in checks] == [ph.FAIL], checks
+    assert 'fred_release_dates' in checks[0].detail
+
+
+def test_calendar_unreadable_is_unknown_never_ok(monkeypatch):
+    monkeypatch.setattr(ph, '_docker',
+                        lambda *a, timeout=30: (False, '', 'container not running'))
+    checks = ph.check_calendar(NOW)
+    assert [c.status for c in checks] == [ph.UNKNOWN], checks

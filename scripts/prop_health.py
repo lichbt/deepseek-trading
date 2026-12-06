@@ -80,6 +80,13 @@ PASS_FAIL_HOURS = 30.0
 # The wait loop polls every TRIGGER_POLL (60s), so a trigger still sitting on disk
 # after ten minutes means the loop is wedged or the process is dead.
 TRIGGER_STUCK_MINUTES = 10.0
+# FRED projects the next high-impact release dates only weeks to months ahead, so
+# the calendar inside the runner has to be refreshed continuously (the daily
+# fred_refresh cron). When it runs dry, every `news` sleeve gates on
+# days_to_event<=2 that can never be true and goes flat — silently, looking like
+# discipline. That is how six of the 38 deployed sleeves sat idle for months.
+# 10 days is enough warning to renew the feed before the last known date passes.
+CALENDAR_WARN_HORIZON_DAYS = 10
 # A receipt cannot exist before the pod has been up long enough to be asked for a
 # pass; below this an absent receipt is "too new to judge", not a failure.
 PASS_GRACE_HOURS = 2.0
@@ -460,10 +467,48 @@ def check_limits(snap):
     return checks
 
 
+CALENDAR_PROBE = (
+    'import sqlite3\n'
+    'c = sqlite3.connect("/app/macro_data.db")\n'
+    'row = c.execute("select max(date) from fred_release_dates").fetchone()\n'
+    'print(row[0] if row and row[0] else "")\n'
+)
+
+def check_calendar(now):
+    """The FRED release calendar inside the runner — `news` sleeves are dead without it.
+
+    Reads the container's own macro_data.db, not the host's: the file lives in the
+    image/container layer and is what fix_runner actually injects from.
+    """
+    ok, out, err = _docker('exec', CONTAINER, 'python', '-c', CALENDAR_PROBE, timeout=30)
+    if not ok:
+        return [Check('calendar', UNKNOWN,
+                      'could not read the release calendar from the runner: '
+                      f'{(err or "").strip()[:120]}')]
+    raw = out.strip()
+    if not raw:
+        return [Check('calendar', FAIL,
+                      'the runner has NO fred_release_dates rows — every news '
+                      'sleeve gates on days_to_event and is trading flat. '
+                      'Refresh: /srv/ctrader/bin/fred_refresh.sh')]
+    try:
+        last = datetime.fromisoformat(raw).date()
+    except ValueError:
+        return [Check('calendar', UNKNOWN, f'unparseable calendar horizon {raw!r}')]
+    horizon = (last - now.date()).days
+    if horizon < 0:
+        return [Check('calendar', FAIL,
+                      f'the release calendar EXPIRED on {last} ({-horizon}d ago) — '
+                      f'news sleeves have been flat since then')]
+    if horizon < CALENDAR_WARN_HORIZON_DAYS:
+        return [Check('calendar', WARN,
+                      f'release calendar ends {last} (+{horizon}d) — the refresh '
+                      f'must land before then or the news sleeves go flat')]
+    return [Check('calendar', OK, f'release calendar runs to {last} (+{horizon}d)')]
+
 # ---------------------------------------------------------------------------
 # ds81 docker source
 # ---------------------------------------------------------------------------
-
 def _docker(*args, timeout=90):
     """-> (ok, stdout, stderr). Cron runs this as root, so no `sg docker` wrapper."""
     try:
@@ -594,7 +639,8 @@ def unknown_checks(reason):
             Check('pass', UNKNOWN, 'not read'),
             Check('guard', UNKNOWN, 'not read'),
             Check('oanda (data)', UNKNOWN, 'not read'),
-            Check('limits', UNKNOWN, 'not read')]
+            Check('limits', UNKNOWN, 'not read'),
+            Check('calendar', UNKNOWN, 'not read')]
 
 
 ICONS = {OK: '✅', WARN: '⚠️', FAIL: '❌', UNKNOWN: '❓'}
@@ -661,6 +707,7 @@ def collect_checks(snap, now, auth_probe=None):
     checks += check_auth(now, probe=auth_probe)
     checks += check_oanda(snap)
     checks += check_limits(snap)
+    checks += check_calendar(now)
     return checks
 
 
