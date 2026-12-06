@@ -4,9 +4,10 @@
 #
 #   sudo ./scripts/ds81_install_cron.sh
 #
-# Two jobs:
+# Two jobs plus the FRED calendar refresh:
 #   1. pass trigger  — 15 * * * * , acts only in the 01:00 UTC hour
 #   2. prop_health   — 7 */4 * * * , the 4-hourly heartbeat to Telegram
+#   3. fred_refresh  — 40 3 * * * , refills fred_release_dates (news sleeves)
 #
 # ubuntu/debian cron has no CRON_TZ support, so cron fires HOURLY at :15 and the
 # script acts only in the 01:00 UTC hour — correct whatever the host timezone is.
@@ -46,9 +47,20 @@ exec ./venv/bin/python scripts/prop_health.py
 EOF
 chmod 755 /usr/local/bin/prop_health.sh
 
-( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_now\|prop_health' || true
+# --- FRED release calendar ---------------------------------------------------
+# `news` sleeves gate on days_to_event, so this table must exist in the runner's
+# macro_data.db. It is not baked into the image and FRED projects only 78-97 days
+# ahead; the entrypoint refreshes on boot, this keeps a long-lived container fed.
+cat > /usr/local/bin/fred_refresh.sh <<'EOF'
+#!/bin/sh
+docker exec ctrader-runner python -c 'import fred_events; print("fred releases", fred_events.refresh_release_dates())'
+EOF
+chmod 755 /usr/local/bin/fred_refresh.sh
+
+( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_now\|prop_health\|fred_refresh' || true
   echo '15 * * * * /usr/local/bin/trade_trigger.sh'
   echo "7 */4 * * * /usr/local/bin/prop_health.sh >> $LOG/health.log 2>&1"
+  echo "40 3 * * * /usr/local/bin/fred_refresh.sh >> $LOG/fred.log 2>&1"
 ) | crontab -
 
 echo "--- trigger script ---"; cat /usr/local/bin/trade_trigger.sh

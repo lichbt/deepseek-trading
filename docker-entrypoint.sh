@@ -21,4 +21,15 @@ ln -sf /data/pipeline.db /app/pipeline.db
 ln -sf /data/fix_runner_state.json /app/fix_runner_state.json
 
 python -c 'from pipeline_utils import init_db; init_db()'
+
+# FRED release calendar. `news`-archetype sleeves gate on days_to_event; with no
+# fred_release_dates table inject_event_columns degrades to days_to_event=60 on
+# every bar, so each news sleeve trades flat forever and looks like discipline.
+# macro_data.db is NOT baked into the image (.dockerignore drops *.db), so the
+# table only exists if someone fetches it — and FRED projects just 78-97 days
+# ahead, so a boot-time refresh plus the ds81 daily cron is the cadence.
+# Failure must never block boot: the calendar lives on, the news sleeves do not.
+python -c 'import fred_events; print("fred releases", fred_events.refresh_release_dates())' \
+  || echo 'FRED calendar refresh failed — news sleeves stay flat until it succeeds' >&2
+
 exec python -u fix_runner.py --live
