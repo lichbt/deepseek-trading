@@ -27,6 +27,18 @@ _DB = Path(__file__).parent / 'macro_data.db'
 _RELEASES_URL = 'https://api.stlouisfed.org/fred/release/dates'
 _RELEASES_LIST_URL = 'https://api.stlouisfed.org/fred/releases'
 
+# A calendar that has run out is indistinguishable from a calendar that says "no
+# event for 60 days": every news sleeve goes flat and looks disciplined. FRED
+# projects only 78-97 days of future releases, so anything under a month of
+# forward coverage means the refresh job has stopped keeping up.
+CALENDAR_MIN_HORIZON_DAYS = 30
+STALE_FEED: list = []
+
+
+def _record_stale(msg: str) -> None:
+    STALE_FEED.append(msg)
+    print(f"  [FRESHNESS] STALE {msg}", flush=True)
+
 # Curated high-impact US releases (name substrings matched against FRED release
 # names). Kept small + big-mover on daily FX/commodities/indices.
 HIGH_IMPACT = [
@@ -139,8 +151,14 @@ def inject_event_columns(df: pd.DataFrame, cap: int = 60) -> pd.DataFrame:
     df['event_window'] = 0
     cal = get_release_dates()
     if not len(cal) or 'date' not in df.columns:
+        _record_stale('release calendar empty — every news sleeve is flat')
         return df
     ev = np.sort(cal['date'].values.astype('datetime64[ns]'))
+    _horizon_days = (cal['date'].max().date() - datetime.utcnow().date()).days
+    if _horizon_days < CALENDAR_MIN_HORIZON_DAYS:
+        _record_stale(
+            f"release calendar ends {cal['date'].max().date()} "
+            f"(+{_horizon_days}d ahead, want +{CALENDAR_MIN_HORIZON_DAYS}d)")
     bars = pd.to_datetime(df['date']).values.astype('datetime64[ns]')
     # next release >= bar, and last release <= bar (searchsorted on sorted events)
     nxt = np.searchsorted(ev, bars, side='left')

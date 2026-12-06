@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT))
 from validator import (create_strategy_function, get_dev_window,
                        truncation_lookahead_flip_rate, LOOKAHEAD_MAX_FLIP_RATE)
 from data_fetcher import get_candles_date_range
-from supplementary_data import inject_supplementary_data
+from supplementary_data import inject_supplementary_data, stale_feed
 from pipeline_utils import compute_net_strategy_returns, compute_gt_score
 from auto_research import _infer_archetype
 # One source of truth for the decay window: portfolio.py owns it because its
@@ -752,6 +752,17 @@ def main():
     verd = ('n/a (untestable)' if rate is None
             else ('FAIL' if rate > LOOKAHEAD_MAX_FLIP_RATE else 'PASS'))
     print(f">>> LOOK-AHEAD: flip={'n/a' if rate is None else f'{rate:.0%}'} of {n} -> {verd}")
+
+    # A dead feed is invisible in the numbers: the column becomes a constant and
+    # the sleeve keeps firing on its other inputs. Any reconstruction built on one
+    # is not the strategy's edge — say so, loudly, next to the look-ahead gate.
+    stale = stale_feed()
+    if stale:
+        for _s in stale:
+            print(f">>> DATA FRESHNESS: FAIL — {_s}")
+        print(">>> DATA FRESHNESS: this reconstruction is UNUSABLE until the feed is restored.")
+    else:
+        print(">>> DATA FRESHNESS: OK — every referenced supplementary feed is current.")
 
     hc = hold_cap_check(sig, st['params'])
     if hc:

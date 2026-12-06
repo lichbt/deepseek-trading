@@ -43,7 +43,7 @@ _INSTRUMENT_COLS: Dict[str, Dict[str, str]] = {
         'fed_rate':      'DFF',
         'ecb_rate':      'ECBDFR',
         'us10y':         'DGS10',
-        'eu10y':         'IRLTLT01EZM156N',
+        'eu10y':         'IRLTLT01DEM156N',
         'us_real_yield': 'DFII10',
         'us_cpi':        'CPIAUCSL',
         'eu_cpi':        'CP0000EZ19M086NEST',
@@ -93,14 +93,14 @@ _INSTRUMENT_COLS: Dict[str, Dict[str, str]] = {
     'EUR_GBP': {
         'ecb_rate':      'ECBDFR',
         'boe_rate':      'BOERUKM',
-        'eu10y':         'IRLTLT01EZM156N',
+        'eu10y':         'IRLTLT01DEM156N',
         'uk10y':         'IRLTLT01GBM156N',
         'eu_cpi':        'CP0000EZ19M086NEST',
         'uk_cpi':        'GBRCPIALLMINMEI',
     },
     'EUR_JPY': {
         'ecb_rate':      'ECBDFR',
-        'eu10y':         'IRLTLT01EZM156N',
+        'eu10y':         'IRLTLT01DEM156N',
         'jp10y':         'IRLTLT01JPM156N',
         'eu_cpi':        'CP0000EZ19M086NEST',
         'jp_cpi':        'JPNCPIALLMINMEI',
@@ -202,11 +202,69 @@ _PUBLICATION_LAG_DAYS = {
     # Monthly series — reference-month value publishes ~4-6 weeks later:
     'CPIAUCSL': 45, 'CP0000EZ19M086NEST': 45, 'GBRCPIALLMINMEI': 45,
     'JPNCPIALLMINMEI': 45, 'CHECPIALLMINMEI': 45,
-    'IRLTLT01EZM156N': 45, 'IRLTLT01GBM156N': 45, 'IRLTLT01JPM156N': 45,
+    'IRLTLT01EZM156N': 45, 'IRLTLT01DEM156N': 45, 'IRLTLT01GBM156N': 45, 'IRLTLT01JPM156N': 45,
     'IRLTLT01AUM156N': 45,
     'BOERUKM': 45,
 }
 _DEFAULT_PUBLICATION_LAG = 7   # conservative fallback for unmapped series
+
+
+# A feed that stops updating degrades SILENTLY: FRED serves the last observation
+# forever, forward-fill turns the column into a constant, and a sleeve gating on
+# it trades a dead input while still firing on its other columns. That happened
+# twice in production — the FRED release calendar (news sleeves flat for months)
+# and `eu10y`, whose euro-area aggregate IRLTLT01EZM156N stopped at 2026-01-01
+# while the German member series stayed live. `eu10y` now maps to the German
+# series; this registry is how a future stall becomes visible instead of quiet.
+STALE_FEED: list = []
+
+
+def _staleness_tolerance_days(series_id: str) -> int:
+    """Publication lag plus a month of slack — beyond that a feed is a constant.
+
+    Monthly series publish 4-6 weeks after the reference month, so a 45d lag
+    alone would flag every healthy CPI; +30d makes it a real outage check.
+    """
+    return publication_lag_days(series_id) + 30
+
+
+def _record_stale(col_name: str, series_id: str, last_obs, age: int) -> None:
+    STALE_FEED.append(
+        f"{col_name} ({series_id}) last observation {last_obs} — {age}d old, "
+        f"tolerance {_staleness_tolerance_days(series_id)}d: column is a constant")
+    print(f"  [FRESHNESS] STALE {STALE_FEED[-1]}", flush=True)
+
+
+_SEEN_STALE: set = set()
+
+
+def _check_freshness(col_name: str, series_id: str) -> None:
+    """Flag a series whose CACHED history has stopped growing, once per process.
+
+    Deliberately reads the cache's max date rather than the fetched window's: a
+    reconstruction asks for a historical window (2015-2019 for the dev split), and
+    judging freshness against that window's end would call every healthy series
+    dead. The question is "does this feed still update", which only the cache's
+    latest observation answers. A series missing from the cache is skipped — the
+    fetch that just ran will have written it, and a genuinely absent series shows
+    up as an all-NaN column in the reconstruction instead.
+    """
+    if series_id in _SEEN_STALE:
+        return
+    try:
+        conn = sqlite3.connect(str(MACRO_DB))
+        row = conn.execute('SELECT MAX(date) FROM fred_series WHERE series_id=?',
+                           (series_id,)).fetchone()
+        conn.close()
+    except Exception:
+        return
+    if not row or not row[0]:
+        return
+    last = pd.Timestamp(row[0])
+    age = int((pd.Timestamp.now().normalize() - last.normalize()).days)
+    if age > _staleness_tolerance_days(series_id):
+        _SEEN_STALE.add(series_id)
+        _record_stale(col_name, series_id, last.date(), age)
 
 
 def publication_lag_days(series_id: str) -> int:
@@ -428,6 +486,7 @@ def enrich_with_macro(
             if raw.empty:
                 df[col_name] = np.nan
                 continue
+            _check_freshness(col_name, series_id)
             # Shift each observation from its FRED date to its PUBLICATION
             # date (see _PUBLICATION_LAG_DAYS), then forward-fill across the
             # OHLC day range and map onto the per-bar day index. A bar must

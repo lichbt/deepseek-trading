@@ -449,6 +449,18 @@ def inject_calendar_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def stale_feed() -> list:
+    """Freshness failures recorded so far in this process by the supplementary feeds.
+
+    Both feeds degrade silently by design (neutral columns beat a KeyError), so the
+    only way a stale input surfaces is if someone asks. Callers that make a decision
+    on a reconstruction — evaluate_strategy, in particular — must ask.
+    """
+    import fred_events
+    import macro_fetcher
+    return list(fred_events.STALE_FEED) + list(macro_fetcher.STALE_FEED)
+
+
 def inject_supplementary_data(
     df: pd.DataFrame,
     archetype: str,
