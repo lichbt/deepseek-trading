@@ -738,6 +738,12 @@ class Sleeve:
     closed_returns: list = field(default_factory=list)
     kelly: float = 0.5
     decay: float = 1.0
+    # The multiplier fix_runner actually applies, baked into portfolio_state.json by
+    # portfolio.py's decay scan. Distinct from `decay` above, which this simulator
+    # derives from its OWN closed trades (mean of the last 30) — a different rule
+    # that disagrees with the shipped vector in both directions. Only used under
+    # respect_state_decay; 1.0 for a state file that carries no decay block.
+    state_decay: float = 1.0
     last_decay_check: object = None
     pnl: float = 0.0
     # sleeve.pnl accumulates over the WARMUP too (only `equity` is gated by
@@ -766,12 +772,13 @@ def _state(path):
     for pair in raw.get("correlated_pairs", []):
         peers.setdefault(pair["a"], set()).add(pair["b"])
         peers.setdefault(pair["b"], set()).add(pair["a"])
-    return weights, n, peers
+    state_decay = raw.get("decay_kelly_scale") or {}
+    return weights, n, peers, state_decay
 
 
 def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
                  min_coverage_days=180):
-    weights, n, peer_map = _state(state_path)
+    weights, n, peer_map, state_decay = _state(state_path)
     rows = {r["id"]: r for r in portfolio.load_strategies()}
     missing = set(weights) - set(rows)
     if missing and not allow_partial:
@@ -812,7 +819,8 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
                 atr=atr(data, params.get("atr_window", 14)),
                 weight_scale=min(float(weight) * n, 3.0), peers=peer_map.get(sid, set()),
                 stop_mult=float(params.get("stop_mult", 2.0)),
-                quote_to_usd=data["quote_to_usd"]))
+                quote_to_usd=data["quote_to_usd"],
+                state_decay=float(state_decay.get(sid, 1.0))))
         except Exception as exc:
             if not allow_partial:
                 raise RuntimeError(f"{sid} reconstruction failed: {exc}") from exc
@@ -854,7 +862,7 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
 def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX_RISK,
              venue="oanda", skip_min_lot=False, charge_swap=False, weekend_flat="off",
              neutralise_decay=False, monday_reentry=False, charge_spread=False,
-             tee_swap_free=False, roll_flat="off"):
+             tee_swap_free=False, roll_flat="off", respect_state_decay=False):
     timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
     equity = float(initial_equity)
     daily = []
@@ -904,7 +912,13 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             if i % KELLY_RECOMPUTE == 0:
                 sleeve.kelly = kelly_multiplier(sleeve.active_returns)
                 sleeve.kelly_checks += 1
-            if neutralise_decay:
+            if respect_state_decay:
+                # THE DEPLOYED RULE: fix_runner multiplies a flat multiplier read
+                # from portfolio_state.json, refreshed only when a state is shipped.
+                # It does not move intra-run, which is the whole difference from
+                # decay_multiplier below.
+                sleeve.decay = sleeve.state_decay
+            elif neutralise_decay:
                 # decay_multiplier reads this simulator's OWN closed_returns, so a
                 # policy that changes which trades close feeds back into its own
                 # sizing — a loop that does NOT exist live, where decay reaches the
@@ -1257,7 +1271,8 @@ def main():
     result = simulate(sleeves, args.start, args.end, args.initial_equity, args.risk, args.max_risk,
                       args.venue, skip, args.charge_swap, args.weekend_flat,
                       args.neutralise_decay, args.monday_reentry, args.charge_spread,
-                      args.tee_swap_free, args.roll_flat)
+                      args.tee_swap_free, args.roll_flat,
+                      respect_state_decay=args.respect_state_decay)
     if result.empty:
         raise RuntimeError("no evaluation bars")
     report(result, sleeves, args.initial_equity, args.venue, skip,

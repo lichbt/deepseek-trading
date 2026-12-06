@@ -222,6 +222,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
         initial_equity=100000.0, venue="ctrader", skip_min_lot=True,
         guard=True, weight_scale_override=None, record_sleeve_pnl=False,
         charge_swap=False, weekend_flat="off", neutralise_decay=False,
+        respect_state_decay=False,
         monday_reentry=False, wf_carry_stop=False, wf_carry_size=False,
         rf_reanchor=False,
         charge_spread=False, tee_swap_free=False,
@@ -322,7 +323,12 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
             if i % S.KELLY_RECOMPUTE == 0:
                 sleeve.kelly = S.kelly_multiplier(sleeve.active_returns)
                 sleeve.kelly_checks += 1
-            if neutralise_decay:
+            if respect_state_decay:
+                # The deployed rule: a flat multiplier baked into the state file,
+                # exactly what fix_runner.size_units multiplies. It must NOT be
+                # recomputed from this run's closed trades — production does not.
+                sleeve.decay = getattr(sleeve, "state_decay", 1.0)
+            elif neutralise_decay:
                 # Pinned for overlay comparisons: decay reads this run's OWN
                 # closed trades, a feedback loop that does not exist live.
                 sleeve.decay = 1.0
@@ -793,6 +799,9 @@ def main():
                         "of re-sizing to Monday's ATR")
     p.add_argument("--neutralise-decay", action="store_true",
                    help="pin decay at 1.0 — required for overlay comparisons")
+    p.add_argument("--respect-state-decay", action="store_true",
+                   help="apply the state file's decay_kelly_scale multipliers (the "
+                        "deployed rule) instead of this run's own 30-trade decay")
     p.add_argument("--csv")
     p.add_argument("--json")
     p.add_argument("--halt-resume", choices=("reopen", "wait"), default="reopen",
@@ -823,6 +832,7 @@ def main():
                           charge_swap=args.charge_swap,
                           weekend_flat=args.weekend_flat,
                           neutralise_decay=args.neutralise_decay,
+                          respect_state_decay=args.respect_state_decay,
                           monday_reentry=args.monday_reentry,
                           wf_carry_stop=args.wf_carry_stop,
                           wf_carry_size=args.wf_carry_size,
