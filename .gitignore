@@ -130,6 +130,4 @@ jhj.env1
 .podwt/
 .exploit_rotation
 
-# dashboard review state (local, per-user)
-reports/passed_done.json
 reports/book_snapshot.db

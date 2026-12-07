@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 """Dashboard for passed sleeves: reports/passed_sleeves.html, three tabs.
 
-deploy  = paper_trading / incubating (in the book)
-recent  = passed, not yet marked done — the review queue
+deploy   = paper_trading / incubating (in the book)
+recent   = passed / passed_but_fragile, not yet reviewed
 archived = retired, or marked done from the recent tab
 
-Read-only by default: one SQL pull, one HTML file, no deps. The "done" button
-needs somewhere to persist one id, so it only works under --serve, which appends
-to reports/passed_done.json (a sidecar, not a status change: moving a row to
-strategies.status would also change the research loop's saturation divisor).
-Run: python scripts/passed_dashboard.py [--open] [--serve [--port N]]
+Marks live in the page's own localStorage (key `passed_done_v1`), never in the
+DB: moving strategies.status would also move the research loop's saturation
+divisor, and a review click must not do that. No server, no sidecar file — the
+static HTML is fully functional. Clear site data to un-review everything.
+Run: python scripts/passed_dashboard.py [--open] [--book-db PATH]
 """
 import argparse
 import json
 import os
 import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "pipeline.db"
 OUT = ROOT / "reports" / "passed_sleeves.html"
 STATE = ROOT / "portfolio_state.json"
-DONE = ROOT / "reports" / "passed_done.json"
 sys.path.insert(0, str(ROOT))
 import env_loader  # noqa: E402  .env -> OANDA creds, else uncached instruments can't be backtested
 
@@ -118,30 +116,14 @@ def live_weights():
         return {}
 
 
-def _done_ids():
-    """Ids marked done from the recent tab. Missing/corrupt file == none done."""
-    try:
-        return set(json.loads(DONE.read_text()).get("done") or [])
-    except (OSError, ValueError, AttributeError):
-        return set()
-
-def _mark_done(sid):
-    ids = sorted(_done_ids() | {sid})
-    DONE.parent.mkdir(exist_ok=True)
-    tmp = DONE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"done": ids,
-                               "updated": datetime.now().isoformat(timespec="seconds")},
-                              indent=1))
-    os.replace(tmp, DONE)          # atomic: a torn file would hide every mark
-
-def classify(data, done=None):
-    """Assign each row a tab. Recomputed in place so --serve can re-render
-    without paying for the backtests again."""
-    done = _done_ids() if done is None else done
+def classify(data):
+    """Assign each row its STATUS-based tab. The done marks are applied in the
+    browser (localStorage), so `recent` here means "not retired and not in the
+    book" — the page moves a marked row from recent to archived client-side."""
     for r in data:
         if r["status"] in ("paper_trading", "incubating"):
             r["tab"] = "deploy"
-        elif r["status"] == "retired" or r["id"] in done:
+        elif r["status"] == "retired":
             r["tab"] = "archived"
         else:
             r["tab"] = "recent"
@@ -262,14 +244,18 @@ footer{color:var(--mut);padding:0 22px 30px;font-size:11px}
 .tab{background:var(--panel);color:var(--mut);border:1px solid var(--line);border-radius:7px 7px 0 0;padding:7px 14px;font:inherit;cursor:pointer}
 .tab b{color:var(--fg);font-weight:600;margin-left:4px}
 .tab.on{color:var(--fg);border-bottom-color:var(--bg);background:#1b222c}
-button.done{margin-left:8px;background:transparent;color:var(--mut);border:1px solid var(--line);border-radius:5px;padding:0 6px;font:inherit;font-size:11px;cursor:pointer}
+button.done,button.undo{margin-left:8px;background:transparent;color:var(--mut);border:1px solid var(--line);border-radius:5px;padding:0 6px;font:inherit;font-size:11px;cursor:pointer}
 button.done:hover{color:var(--ok);border-color:var(--ok)}
-.note{margin:10px 22px 0;padding:8px 12px;border:1px solid var(--warn);border-radius:6px;background:#241d08;color:var(--warn);font-size:12px}
+button.undo:hover{color:var(--warn);border-color:var(--warn)}
 """
 
 JS = """
 const DATA = __DATA__;
-const SERVED = __SERVED__;
+const DONE_KEY = 'passed_done_v1';
+let DONE = (()=>{ try { return new Set(JSON.parse(localStorage.getItem(DONE_KEY)||'[]')); } catch(e){ return new Set(); } })();
+const saveDone = () => { try { localStorage.setItem(DONE_KEY, JSON.stringify([...DONE])); } catch(e){} };
+// archived = retired, or a recent row the reviewer marked done in this browser
+const tabOf = r => (r.tab==='recent' && DONE.has(r.id)) ? 'archived' : r.tab;
 const state = {tab:'recent', sort:'sharpe', dir:-1, q:'', status:'', tf:'', inst:'', deploy:''};
 const fmt = (v, k) => v==null ? '<span class=muted>—</span>'
   : (k==='inmkt'||k==='maxdd') ? (v*100).toFixed(1)+'%'
@@ -288,19 +274,19 @@ function match(r){
 function drawTabs(){
   const TABS=[['recent','recent'],['deploy','deploy'],['archived','archived']];
   document.getElementById('tabs').innerHTML = TABS.map(([k,l])=>{
-    const n = DATA.filter(r=>r.tab===k).length;
+    const n = DATA.filter(r=>tabOf(r)===k).length;
     return `<button class="tab${state.tab===k?' on':''}" data-tab="${k}">${l} <b>${n}</b></button>`;
   }).join('');
 }
 function draw(){
   drawTabs();
-  const rs = DATA.filter(r=>r.tab===state.tab && match(r)).sort((a,b)=>{
+  const rs = DATA.filter(r=>tabOf(r)===state.tab && match(r)).sort((a,b)=>{
     const x=a[state.sort], y=b[state.sort];
     if(x==null) return 1; if(y==null) return -1;
     return (typeof x==='number' ? x-y : String(x).localeCompare(String(y))) * state.dir;
   });
   document.getElementById('rows').innerHTML = rs.map(r=>`<tr class="row" data-id="${r.id}">
-    <td>${r.runtime?'<span class="dot" title="live in book"></span>':''}${r.id}${r.tab==='recent'?' <button class="done" data-id="'+r.id+'" title="mark reviewed and move to archived">done</button>':''}</td>
+    <td>${r.runtime?'<span class="dot" title="live in book"></span>':''}${r.id}${r.tab==='recent'?(DONE.has(r.id)?' <button class="undo" data-id="'+r.id+'" title="put back in the review queue">undo</button>':' <button class="done" data-id="'+r.id+'" title="mark reviewed and move to archived">done</button>'):''}</td>
     <td>${r.instrument}</td><td>${r.tf}</td>
     <td class="${r.status}">${r.status}</td>
     <td${sign(r.gt_is,'gt_is')}>${fmt(r.gt_is,'gt_is')}</td>
@@ -359,15 +345,12 @@ function toggle(el){
   const r = DATA.find(x=>x.id===el.dataset.id);
   el.insertAdjacentHTML('afterend', detail(r));
 }
-function markDone(sid){
-  if(!SERVED){ alert('Static copy: run ./scripts/sync_passed_dashboard.sh --serve and use the printed URL.'); return; }
-  fetch('/done/'+encodeURIComponent(sid), {method:'POST'})
-    .then(r=>{ if(!r.ok) throw new Error(r.status); location.reload(); })
-    .catch(e=>alert('mark failed: '+e.message));
-}
 document.getElementById('rows').addEventListener('click', e=>{
-  const b = e.target.closest('button.done');
-  if(b){ markDone(b.dataset.id); return; }
+  const b = e.target.closest('button.done, button.undo');
+  if(b){
+    if(b.classList.contains('done')) DONE.add(b.dataset.id); else DONE.delete(b.dataset.id);
+    saveDone(); draw(); return;      // re-tabs instantly; no reload, no server
+  }
   const tr = e.target.closest('tr.row');
   if(tr) toggle(tr);
 });
@@ -394,7 +377,7 @@ def fmt_pct(v, nd, scale):
     return "—" if v is None else f"{v * scale:.{nd}f}%"
 
 
-def render(data, served=False):
+def render(data):
     head = "".join(
         f'<th data-k="{k}" data-t="{t}">{label}</th>' for k, label, t in COLS
     )
@@ -418,8 +401,7 @@ def render(data, served=False):
         tile("med_r12", "median r12", fmt_pct(s["med_r12"], 1, 100)),
     ])
 
-    js = JS.replace("__DATA__", json.dumps(data)).replace(
-        "__SERVED__", "true" if served else "false")
+    js = JS.replace("__DATA__", json.dumps(data))
     html = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -428,7 +410,6 @@ def render(data, served=False):
 <header><h1>Passed sleeves</h1>
 <div class="sub">deepseek-oanda-trading · deploy = book · recent = passed, unreviewed · archived = retired or marked done · book membership from portfolio_state.json · <span id="count"></span></div></header>
 <div class="tiles">{tiles}</div>
-{'' if served else '<div class="note">static copy — the <b>done</b> button is inert here. Run <code>scripts/sync_passed_dashboard.sh --serve</code> (or <code>--open</code>) and use the URL it prints.</div>'}
 <div class="tabs" id="tabs"></div>
 <div class="bar">
 <input id="q" placeholder="filter id / instrument / status / anomaly">
@@ -438,7 +419,7 @@ def render(data, served=False):
 <select id="ft"><option value="">all TFs</option>{''.join(f'<option>{t}</option>' for t in tfs)}</select>
 </div>
 <div class="wrap"><table><thead><tr>{head}</tr></thead><tbody id="rows"></tbody></table></div>
-<footer>Read-only view of pipeline.db. Regenerate: <code>python scripts/passed_dashboard.py</code>. The <code>done</code> button needs <code>--serve</code> and writes only <code>reports/passed_done.json</code> — no DB status change. Not deployed to the pod.</footer>
+<footer>Read-only view of pipeline.db. Regenerate: <code>python scripts/passed_dashboard.py</code>. Reviews are stored in this browser (localStorage <code>passed_done_v1</code>) — no DB status change; <code>undo</code> returns a row. Not deployed to the pod.</footer>
 <script>{js}</script></body></html>"""
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(html)
@@ -466,76 +447,15 @@ def check(data, html):
     fake = classify([{"id": "x", "status": "passed"},
                      {"id": "y", "status": "paper_trading"},
                      {"id": "z", "status": "retired"},
-                     {"id": "n", "status": "passed_but_fragile"}], done={"x"})
-    assert [r["tab"] for r in fake] == ["archived", "deploy", "archived", "recent"]
+                     {"id": "n", "status": "passed_but_fragile"}])
+    assert [r["tab"] for r in fake] == ["recent", "deploy", "archived", "recent"]
     print(f"check ok ({len(data)} sleeves)")
 
-
-def serve(data, port, open_browser=False):
-    """Serve the page and accept POST /done/<id>.
-
-    The only writable surface is reports/passed_done.json; the DB stays read-only
-    so a click can never change what the research loop or the book sees.
-    """
-    import http.server
-    import socketserver
-    import urllib.parse
-
-    state = {"html": render(data, served=True).read_text()}
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def _send(self, code, body=b"", ctype="text/html; charset=utf-8"):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):
-            if self.path.split("?")[0] not in ("/", "/index.html", "/passed_sleeves.html"):
-                return self._send(404, b"not found", "text/plain")
-            self._send(200, state["html"].encode())
-
-        def do_POST(self):
-            if not self.path.startswith("/done/"):
-                return self._send(404, b"not found", "text/plain")
-            sid = urllib.parse.unquote(self.path[len("/done/"):])
-            if not any(r["id"] == sid for r in data):
-                return self._send(404, b"unknown sleeve", "text/plain")
-            try:
-                _mark_done(sid)
-            except OSError as exc:
-                return self._send(500, str(exc).encode(), "text/plain")
-            classify(data)                      # no backtest re-run; curves cached
-            state["html"] = render(data, served=True).read_text()
-            self._send(204)
-
-        def log_message(self, *a):
-            pass
-
-    class Server(socketserver.ThreadingTCPServer):
-        allow_reuse_address = True
-        daemon_threads = True
-
-    try:
-        srv = Server(("127.0.0.1", port), Handler)
-    except OSError:                     # port taken by a stale run: take any port
-        srv = Server(("127.0.0.1", 0), Handler)
-    url = f"http://127.0.0.1:{srv.server_address[1]}/"
-    print(f"serving {url} — ctrl-c to stop", flush=True)
-    if open_browser:
-        import webbrowser
-        webbrowser.open(url)
-    with srv:
-        srv.serve_forever()
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--open", action="store_true")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--serve", action="store_true",
-                    help="serve the page so the done button can write reports/passed_done.json")
-    ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-backtest", action="store_true",
                     help="skip per-sleeve reconstruction (fast, no click-through)")
     ap.add_argument("--book-db", metavar="PATH",
@@ -554,15 +474,15 @@ def main():
         finally:
             bcon.close()
         data = classify(data)     # book rows change the deploy/archived split
-    path = render(data, served=args.serve)
+    path = render(data)
     tabs = {t: sum(1 for r in data if r["tab"] == t) for t in ("deploy", "recent", "archived")}
     print(f"{len(data)} sleeves ({tabs['deploy']} deploy / {tabs['recent']} recent / "
           f"{tabs['archived']} archived) -> {path}")
     if args.check:
         check(data, path.read_text())
-    if args.serve or args.open:
-        serve(data, args.port, open_browser=args.open)
-        return
+    if args.open:
+        import webbrowser
+        webbrowser.open(path.as_uri())
 
 
 if __name__ == "__main__":

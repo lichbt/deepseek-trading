@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Refresh the read-only book snapshot from ds81, then rebuild the passed-sleeves
 # page with both sources: research DB (recent/archived) + book DB (deploy tab).
-# Usage: scripts/sync_passed_dashboard.sh [extra dashboard args, e.g. --serve]
+# The page needs no server: review marks live in the browser's localStorage.
+# Usage: scripts/sync_passed_dashboard.sh [extra dashboard args, e.g. --open]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SNAP=reports/book_snapshot.db
