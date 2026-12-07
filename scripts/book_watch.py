@@ -120,6 +120,15 @@ TRIGGER_POLL_SECONDS = 60
 # check: macro_data.db is shared by both books, so it fires regardless of which
 # sleeves this watcher can see.
 EVENT_CALENDAR_STALE = 'EVENT_CALENDAR_STALE'
+# Every LLM chain is single-provider (ninerouter, i.e. the local 9router on
+# 127.0.0.1:20128) — decision taken 2026-12-07, issue #5. There is no second leg
+# to fail over to: alibaba tokens are 401/403, the OpenRouter key is funded at
+# $0 (402), and byteplus/cline/deepseek keys are absent. So the router going
+# down takes thesis generation, codegen AND the self-critique gate with it, and
+# the critique gate fails OPEN (`auto_research.py:5440`) — theses pass unjudged
+# instead of failing loudly. That makes router liveness a research-health check,
+# not a nicety: without this probe the first symptom is a silent quality drop.
+PROVIDER_UNREACHABLE = 'PROVIDER_UNREACHABLE'
 CALENDAR_DB = os.path.join(ROOT, 'macro_data.db')
 # FRED projects only ~78-97 days ahead (measured 2026-09-17), so a cache ending
 # this soon is one missed refresh away from blinding the whole family.
@@ -737,6 +746,46 @@ def event_calendar_findings(min_horizon_days=CALENDAR_MIN_HORIZON_DAYS,
              % (where, min_horizon_days, err))]
 
 
+def provider_findings(timeout=10, urlopen=None):
+    """Is the LLM router answering? Alerts only when it is NOT.
+
+    The chains are single-provider by decision (2026-12-07, issue #5), so there
+    is nothing to fall back to: a dead router starves thesis + codegen and, worse,
+    the self-critique gate fails OPEN, letting unjudged theses through. Silence
+    from the router is therefore a research finding, and it has to be loud
+    because the failure itself is silent.
+
+    A reachable router returns []; a missing endpoint or a failed probe returns
+    one finding. Deduped like every other finding, so it pages once per outage.
+    """
+    from urllib.request import Request, urlopen as _urlopen
+    opener = urlopen or _urlopen
+    ep = os.environ.get('NINEROUTER_ENDPOINT', '')
+    key = os.environ.get('NINEROUTER_API_KEY', '')
+    if not ep:
+        return [(PROVIDER_UNREACHABLE, '', '',
+                 'NINEROUTER_ENDPOINT is unset, so every LLM chain is unusable: '
+                 'THESIS_MODELS/CODEGEN_MODELS/CRITIQUE_MODELS are all '
+                 'single-provider and the critique gate fails OPEN. Research is '
+                 'either stopped or unjudged — check how auto_research is invoked.')]
+    url = ep.rstrip('/') + '/models'
+    req = Request(url, headers={'Authorization': f'Bearer {key}'} if key else {})
+    try:
+        with opener(req, timeout=timeout) as resp:
+            code = getattr(resp, 'status', None) or resp.getcode()
+        if 200 <= code < 300:
+            return []
+        err = f'HTTP {code}'
+    except Exception as e:                                  # noqa: BLE001
+        err = f'{type(e).__name__}: {e}'
+    return [(PROVIDER_UNREACHABLE, '', '',
+             f'LLM router at {url} did not answer ({err}). The chains are '
+             f'single-provider by decision (#5), so there is NO failover: thesis '
+             f'and codegen stall, and the self-critique gate fails OPEN — new '
+             f'theses would reach the validator unjudged. Not a book breach; '
+             f'research quality is the exposure.')]
+
+
 def _print_calendar(findings, dry):
     """Announce the calendar finding on paths that return before the normal
     findings flow. Printed, not recorded: those paths are degenerate (no sleeves,
@@ -803,7 +852,7 @@ def main():
     conn = sqlite3.connect(a.db)
     # Computed before every early return below: a dead feed is exactly the kind of
     # failure that could otherwise hide behind a "nothing to check" message.
-    cal_findings = event_calendar_findings()
+    cal_findings = event_calendar_findings() + provider_findings()
     live = live_sleeves(conn)
     tfs = sleeve_timeframes(conn, live)
     rows, last_seen, pnl = equity_rows(conn, live)
@@ -928,15 +977,19 @@ def main():
     for code, sid, bar, detail in findings:
         icon = {BOOK_LOSS: '🩸', SLEEVE_STALE: '🕳', GUARD_UNARMED: '🛡',
                 GUARD_STALE: '🛡',
-                EVENT_CALENDAR_STALE: '📅'}.get(code, '🚫')
+                EVENT_CALENDAR_STALE: '📅',
+                PROVIDER_UNREACHABLE: '🔌'}.get(code, '🚫')
         what = {BOOK_LOSS: 'bad day', SLEEVE_STALE: 'stopped evaluating',
                 GUARD_UNARMED: 'DRAWDOWN BREAKER DISARMED',
                 GUARD_STALE: 'drawdown breaker stopped sampling',
                 EVENT_CALENDAR_STALE: 'event calendar ran dry - event sleeves '
-                                      'are blind and flat'}.get(
+                                      'are blind and flat',
+                PROVIDER_UNREACHABLE: 'LLM router down - research is single-provider, '
+                                      'no failover'}.get(
             code, 'never passed validation')
         label = 'prop guard' if code.startswith('GUARD_') else (
             'event calendar' if code == EVENT_CALENDAR_STALE else
+            'llm router' if code == PROVIDER_UNREACHABLE else
             'book' if not sid else sid.split('_auto_')[0])
         lines.append(f'{icon} {label} — {what}')
         print(f'  {code}: {detail}')

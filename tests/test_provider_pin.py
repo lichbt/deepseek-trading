@@ -46,21 +46,28 @@ class TestDirectProviderRoutes:
         assert ar._route_model("opencode:glm-5.2") == (
             "https://opencode.example/v1", "token", "glm-5.2", True)
 
-    def test_codegen_fallback_is_explicitly_routed_and_spans_two_providers(self):
-        """The head is explicitly routed; a SECOND provider must back it up.
+    def test_codegen_head_is_explicitly_routed_and_a_tail_would_have_to_differ(self):
+        """The head is explicitly routed; if a tail exists it must be a DIFFERENT
+        provider.
 
-        Pinning an exact index broke when ninerouter was dropped, and pinning the
-        LEAD PROVIDER broke the same way when the chains moved from opencode to
-        byteplus (2026-08) — which provider leads is deployment config, not code.
-        Two durable properties survive that: the head carries an explicit provider
-        prefix (generation is deliberately routed, never silently defaulted to
-        OpenRouter), and the chain spans more than one provider so it can survive
-        an outage.
+        DECISION 2026-12-07 (issue #5): the deployed chains are single-provider
+        and that is accepted, because no second leg is reachable — alibaba tokens
+        answer 401/403, the OpenRouter key is at $0 (402), and
+        byteplus/cline/deepseek keys are absent. A one-entry chain therefore
+        passes. The property still worth pinning is the one that catches a
+        half-added fallback: a second entry on the SAME provider buys nothing and
+        looks like redundancy, and the head must never be silently defaulted to
+        OpenRouter. Router liveness is watched by
+        `scripts/book_watch.py::provider_findings`, not by this test.
         """
-        head = ar.CODE_FALLBACK_MODELS[0]
+        chain = ar.CODE_FALLBACK_MODELS
+        head = chain[0]
         assert ar._provider_of(head).endswith(':'), f'head is not explicitly routed: {head}'
-        providers = {ar._provider_of(m) for m in ar.CODE_FALLBACK_MODELS}
-        assert len(providers) >= 2, ar.CODE_FALLBACK_MODELS
+        if len(chain) > 1:
+            providers = {ar._provider_of(m) for m in chain}
+            assert len(providers) >= 2, (
+                f'chain has {len(chain)} entries but only one provider '
+                f'{sorted(providers)} — a same-provider tail is not a fallback: {chain}')
 
 
 class TestParseModelChain:
@@ -142,25 +149,32 @@ class TestModelChainWiring:
             assert chain, f'{label} chain must never be empty'
 
     def test_live_env_chains_match_current_routing(self):
-        """Every chain is explicitly routed and spans two providers.
+        """Every chain is explicitly routed; a multi-entry chain must span providers.
 
-        The second provider is what makes the circuit breaker meaningful: with a
-        single-provider chain there is nothing to fail over TO, so an outage
-        takes the whole stage down.
+        DECISION 2026-12-07 (issue #5): single-provider chains are ACCEPTED. No
+        second leg is reachable — alibaba answers 401/403, OpenRouter is at $0
+        (402), byteplus/cline/deepseek keys are absent — so a one-entry chain is
+        the honest state, not a misconfiguration to fail on. What still fails is
+        the half-added fallback: two entries on the same provider look like
+        redundancy and buy nothing. Router liveness is covered by
+        `scripts/book_watch.py::provider_findings` (PROVIDER_UNREACHABLE), which
+        matters here because the critique gate fails OPEN.
 
-        This used to assert `opencode:` led every chain. That is DEPLOYMENT
-        config, not code — the chains moved to byteplus in 2026-08 and the
-        assertion went stale, exactly the failure commit 4a58d69 fixed elsewhere.
-        The multi-provider property is NOT stale and is kept: it is currently
-        failing for CODEGEN_MODELS, which is a real gap in the deployed .env
-        rather than a stale test.
+        This used to assert `opencode:` led every chain. Which provider leads is
+        DEPLOYMENT config, not code — the chains moved to byteplus in 2026-08 and
+        the assertion went stale, exactly the failure commit 4a58d69 fixed
+        elsewhere. That lesson is why the multi-provider assertion is now
+        conditional instead of absolute.
         """
         for name in ('THESIS_MODELS', 'CRITIQUE_MODELS', 'CODEGEN_MODELS'):
             chain = getattr(ar, name)
             assert ar._provider_of(chain[0]).endswith(':'), \
                 f'{name} head is not explicitly routed: {chain}'
-            providers = {ar._provider_of(m) for m in chain}
-            assert len(providers) >= 2, f'{name} is single-provider: {chain}'
+            if len(chain) > 1:
+                providers = {ar._provider_of(m) for m in chain}
+                assert len(providers) >= 2, (
+                    f'{name} has {len(chain)} entries but only one provider '
+                    f'{sorted(providers)} — that is not a fallback: {chain}')
 
 
 class TestNinerouterModelIds:

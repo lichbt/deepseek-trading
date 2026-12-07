@@ -335,3 +335,36 @@ def test_refresh_never_raises(monkeypatch):
     monkeypatch.setitem(sys.modules, 'fred_events',
                         types.SimpleNamespace(refresh_release_dates=dead))
     assert 'key revoked' in bw.refresh_event_calendar()
+
+
+# --------------------------------------------------------------------------
+# provider_findings — the single-provider exposure (issue #5)
+# --------------------------------------------------------------------------
+class _Resp:
+    def __init__(self, status=200):
+        self.status = status
+    def __enter__(self):
+        return self
+    def __exit__(self, *exc):
+        return False
+
+
+def test_router_reachable_is_silent(monkeypatch):
+    monkeypatch.setenv('NINEROUTER_ENDPOINT', 'http://127.0.0.1:20128/v1')
+    monkeypatch.setenv('NINEROUTER_API_KEY', 'k')
+    assert bw.provider_findings(urlopen=lambda req, timeout: _Resp(200)) == []
+
+
+def test_router_down_is_a_finding(monkeypatch):
+    monkeypatch.setenv('NINEROUTER_ENDPOINT', 'http://127.0.0.1:20128/v1')
+    def boom(req, timeout):
+        raise OSError('connection refused')
+    f = bw.provider_findings(urlopen=boom)
+    assert len(f) == 1 and f[0][0] == bw.PROVIDER_UNREACHABLE
+    assert 'single-provider' in f[0][3] and 'fail' in f[0][3].lower()
+
+
+def test_unset_endpoint_is_a_finding(monkeypatch):
+    monkeypatch.delenv('NINEROUTER_ENDPOINT', raising=False)
+    f = bw.provider_findings(urlopen=lambda req, timeout: _Resp(200))
+    assert len(f) == 1 and f[0][0] == bw.PROVIDER_UNREACHABLE
