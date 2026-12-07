@@ -6,21 +6,28 @@ the percent path does not move, fixed dollars do not drift with equity, and the
 per-trade MAXRISK cap stays equity-relative so a shrinking account can never risk
 more than its cap.
 """
-import importlib
-import os
-
 import oanda_book_simulator as sim
 
 ATR, STOP, Q = 100.0, 1.5, 1.0
 
 
 def _units(equity, fixed=None):
-    os.environ.pop("FIXED_RISK_USD", None)
-    if fixed is not None:
-        os.environ["FIXED_RISK_USD"] = str(fixed)
-    importlib.reload(sim)
-    return sim.risk_units(equity, ATR, STOP, 1.0, 1.0, 1.0, 1.0,
-                          risk=0.005, quote_to_usd=Q)
+    """Size one trade with FIXED_RISK_USD forced on or off.
+
+    Patch the module constant, never `importlib.reload`. Reloading swaps
+    `oanda_book_simulator.Sleeve` for a NEW class object while every other module
+    (and every already-built Sleeve) still holds the old one, so a later
+    `pickle.dumps(sleeve)` in the same xdist worker dies with
+    "Can't pickle <class Sleeve>: it's not the same object". That hit
+    test_risk_model_sim_roll_flat for 5 tests whenever this file ran first.
+    """
+    old = sim.FIXED_RISK_USD
+    sim.FIXED_RISK_USD = float(fixed) if fixed is not None else 0.0
+    try:
+        return sim.risk_units(equity, ATR, STOP, 1.0, 1.0, 1.0, 1.0,
+                              risk=0.005, quote_to_usd=Q)
+    finally:
+        sim.FIXED_RISK_USD = old
 
 
 def test_percent_path_unchanged():
