@@ -129,3 +129,6 @@ jhj.env1
 # research branch and the deployed branch stay separate and both visible.
 .podwt/
 .exploit_rotation
+
+# dashboard review state (local, per-user)
+reports/passed_done.json
