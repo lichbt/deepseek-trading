@@ -147,7 +147,7 @@ def classify(data, done=None):
             r["tab"] = "recent"
     return data
 
-def rows(con, with_bt=True):
+def rows(con, with_bt=True, src="research"):
     book = live_weights()
     out = []
     # Schema drift: the research DB never got strategies.refine_depth (only the
@@ -161,6 +161,7 @@ def rows(con, with_bt=True):
          start, signal, position, cur_gt) = r
         out.append({
             "id": sid,
+            "src": src,
             "instrument": instr or "—",
             "tf": tf or "—",
             "status": status,
@@ -330,7 +331,7 @@ function chart(c){
 }
 function detail(r){
   const b = r.bt;
-  if(!b) return `<tr class="detail"><td colspan="15" class="muted">no backtest for this sleeve</td></tr>`;
+  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — this row comes from the book DB, not the research DB':'no backtest for this sleeve'}</td></tr>`;
   if(b.error) return `<tr class="detail"><td colspan="15" class="neg">backtest failed: ${b.error}</td></tr>`;
   const years = Object.entries(b.years).map(([k,v])=>`${k} <i class="${v<0?'neg':''}">${pct(v)}</i>`).join(' ');
   return `<tr class="detail"><td colspan="15"><div class="dgrid">
@@ -523,11 +524,26 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-backtest", action="store_true",
                     help="skip per-sleeve reconstruction (fast, no click-through)")
+    ap.add_argument("--book-db", metavar="PATH",
+                    help="read-only DB that supplies the deploy tab (e.g. a copy of ds81's "
+                         "/srv/ctrader/data/pipeline.db); default: $BOOK_DB")
     args = ap.parse_args()
     con = sqlite3.connect(DB)
     data = rows(con, with_bt=not args.no_backtest)
+    book_path = args.book_db or os.getenv("BOOK_DB")
+    if book_path:
+        bcon = sqlite3.connect(f"file:{book_path}?mode=ro", uri=True)
+        try:
+            known = {r["id"] for r in data}
+            data += [r for r in rows(bcon, with_bt=False, src="book")
+                     if r["id"] not in known]
+        finally:
+            bcon.close()
+        data = classify(data)     # book rows change the deploy/archived split
     path = render(data, served=args.serve)
-    print(f"{len(data)} sleeves -> {path}")
+    tabs = {t: sum(1 for r in data if r["tab"] == t) for t in ("deploy", "recent", "archived")}
+    print(f"{len(data)} sleeves ({tabs['deploy']} deploy / {tabs['recent']} recent / "
+          f"{tabs['archived']} archived) -> {path}")
     if args.check:
         check(data, path.read_text())
     if args.serve:

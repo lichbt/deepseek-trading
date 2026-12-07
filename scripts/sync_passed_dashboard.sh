@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Refresh the read-only book snapshot from ds81, then rebuild the passed-sleeves
+# page with both sources: research DB (recent/archived) + book DB (deploy tab).
+# Usage: scripts/sync_passed_dashboard.sh [extra dashboard args, e.g. --serve]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+SNAP=reports/book_snapshot.db
+scp -q -o ClearAllForwardings=yes -o BatchMode=yes \
+  ds81:/srv/ctrader/data/pipeline.db "$SNAP"
+exec ./venv/bin/python scripts/passed_dashboard.py --book-db "$SNAP" "$@"

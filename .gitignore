@@ -132,3 +132,4 @@ jhj.env1
 
 # dashboard review state (local, per-user)
 reports/passed_done.json
+reports/book_snapshot.db
