@@ -1,0 +1,51 @@
+{
+  "generated": "2026-12-07",
+  "question": "add nas100usd_auto_20261206_193106_i28 and spx500usd_auto_20261206_173822_i28 to the 38-sleeve prop book, then MC",
+  "candidates": {
+    "nas100usd_auto_20261206_193106_i28": {"instrument": "NAS100_USD", "status_in_research_db": "passed", "is_gt_score": 0.865, "walk_forward_gt_score": 0.612, "weight": 0.025},
+    "spx500usd_auto_20261206_173822_i28": {"instrument": "SPX500_USD", "status_in_research_db": "passed", "is_gt_score": 0.814, "walk_forward_gt_score": 0.516, "weight": 0.025}
+  },
+  "method": "temp 40-sleeve DB = ds81 deployed DB + 2 strategies + 2 validation_results rows, status paper_trading; portfolio.py --write recomputes weights; oanda_book_simulator ctrader + charge_swap + charge_spread; prop_guarded_mc --total-mode underwater --paths 20000",
+  "weighting": {
+    "used_in_this_run": "equal — the repo .env sets WEIGHTING=equal, so portfolio.py wrote a flat 1/n vector and the simulator's weight_scale = min(w*n, 3) was 1.0 for every sleeve",
+    "decay": "runtime decay_multiplier ACTIVE (sizes every entry); the portfolio-level decay_conviction_trim is BYPASSED by the equal branch (portfolio.py:624), and --scheduled-decay was off",
+    "kelly": "OFF — kelly_policy.ENABLED=False, so kelly_multiplier returns NEUTRAL 1.0",
+    "invvol_contrast": {
+      "note": "same 4 curves rebuilt with WEIGHTING=invvol (decay conviction trim on, Kelly still off)",
+      "sim": {
+        "38_current": {"return_pct": 74.59, "worst_day_pct": -2.40, "max_dd_pct": -9.63},
+        "38_proposed": {"return_pct": 87.45, "worst_day_pct": -2.42, "max_dd_pct": -9.09},
+        "40_current": {"return_pct": 73.92, "worst_day_pct": -2.55, "max_dd_pct": -10.47},
+        "40_proposed": {"return_pct": 87.02, "worst_day_pct": -2.61, "max_dd_pct": -9.90}
+      },
+      "mc_guard_perfect": {
+        "38_current": {"pass": 0.8581, "dq_total": 0.1420, "maxdd_worst": -0.1177},
+        "38_proposed": {"pass": 0.9008, "dq_total": 0.0992, "maxdd_worst": -0.1188},
+        "40_current": {"pass": 0.8339, "dq_total": 0.1661, "maxdd_worst": -0.1225},
+        "40_proposed": {"pass": 0.8806, "dq_total": 0.1194, "maxdd_worst": -0.1230}
+      },
+      "verdict": "invvol is far worse for the prop rules than equal: pass 85.8%/90.1% vs 97.97%/98.17%, total DQ 14.2%/9.9% vs 2.03%/1.82%. The i28 pair is worse under invvol too (40 > 38 on DQ-total and pass), so the reject verdict is weighting-independent."
+    }
+  },
+  "caveat": "both candidates were selected on a window that includes 2024-01-01..2026-12-06, so their simulated history is in-sample; the real book would be worse than shown",
+  "sim": {
+    "base_38_current": {"end_equity": 178143, "return_pct": 78.14, "worst_day_pct": -2.89, "max_dd_pct": -6.26},
+    "base_38_proposed": {"end_equity": 192339, "return_pct": 92.34, "worst_day_pct": -2.95, "max_dd_pct": -7.07},
+    "i28_40_current": {"end_equity": 174413, "return_pct": 74.41, "worst_day_pct": -3.25, "max_dd_pct": -7.77},
+    "i28_40_proposed": {"end_equity": 188224, "return_pct": 88.22, "worst_day_pct": -3.32, "max_dd_pct": -8.49}
+  },
+  "monte_carlo_guard_perfect": {
+    "base_38_current": {"pass": 0.9797, "dq_daily": 0.0, "dq_total": 0.0203, "days_med": 171, "maxdd_p95": -0.0858, "maxdd_worst": -0.1153},
+    "base_38_proposed": {"pass": 0.9817, "dq_daily": 0.0, "dq_total": 0.0182, "days_med": 153, "maxdd_p95": -0.0836, "maxdd_worst": -0.1213},
+    "i28_40_current": {"pass": 0.9614, "dq_daily": 0.0, "dq_total": 0.0387, "days_med": 173, "maxdd_p95": -0.0953, "maxdd_worst": -0.1205},
+    "i28_40_proposed": {"pass": 0.9673, "dq_daily": 0.0, "dq_total": 0.0327, "days_med": 155, "maxdd_p95": -0.0927, "maxdd_worst": -0.1203}
+  },
+  "monte_carlo_guard_none": {
+    "base_38_current": {"pass": 0.9781, "dq_daily": 0.0, "dq_total": 0.0219},
+    "base_38_proposed": {"pass": 0.9811, "dq_daily": 0.0, "dq_total": 0.0190},
+    "i28_40_current": {"pass": 0.7878, "dq_daily": 0.1811, "dq_total": 0.0312},
+    "i28_40_proposed": {"pass": 0.8123, "dq_daily": 0.1599, "dq_total": 0.0277}
+  },
+  "verdict": "REJECT the i28 pair. Worst day goes -2.89% -> -3.25%, i.e. past the 3% daily limit; with the guard off that is an 18% daily-DQ rate. Pass drops ~1.3pp, total DQ nearly doubles (2.03% -> 3.87%), maxDD p95 worsens 0.95pp. Both are index sleeves correlated with existing NAS100/SPX500 and invvol re-weighting gives the index cluster more notional.",
+  "recommendation": "deploy the proposed carry scope on the existing 38 sleeves; leave the i28 pair in paper trading until they have live-track (out-of-sample) history."
+}

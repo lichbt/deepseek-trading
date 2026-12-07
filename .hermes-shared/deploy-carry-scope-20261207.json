@@ -1,0 +1,27 @@
+{
+  "deployed": "2026-12-07T06:01Z",
+  "host": "ds81",
+  "reason": "trim carry scope: roll-flat off the six sub-1.0x sleeves, weekend-flat down to SPX500",
+  "env_backup": "/srv/ctrader/env.bak-scope-20261207",
+  "before": {
+    "ROLL_FLAT_INSTRUMENTS": "NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,BTC_USD,ETH_USD,EUR_USD,AUD_USD,GBP_USD,GBP_JPY,AU200_AUD,SPX500_USD,WTICO_USD",
+    "WEEKEND_FLAT_INSTRUMENTS": "SPX500_USD,XAG_USD,XCU_USD,BTC_USD,ETH_USD"
+  },
+  "after": {
+    "ROLL_FLAT_INSTRUMENTS": "NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,SPX500_USD,WTICO_USD",
+    "WEEKEND_FLAT_INSTRUMENTS": "SPX500_USD"
+  },
+  "verify": {
+    "sleeves_loaded": 38,
+    "roll_flat_covers": 7,
+    "weekend_flat_covers": 1,
+    "fix_runner_procs": 1,
+    "guard": "ARMED",
+    "last_pass": "2026-12-07T01:15:15Z -> 01:17:25Z ok",
+    "nav": 104384.45,
+    "first_pass_under_new_scope": "2026-12-08T01:15Z"
+  },
+  "note": "deploy_book_local.sh printed 'VERIFY FAILED: expected exactly 1 fix_runner, got 2' during the recreate; re-check seconds later showed one process (docker top PID 259103) and prop_health reports 1 — the second was the old process still exiting",
+  "mc_evidence": "equal weight, decay on, Kelly off, 2024-01-01..2026-12-06, 20k paths: pass 97.97% -> 98.17%, DQ-total 2.03% -> 1.82%, maxDD p95 -8.58% -> -8.36%, worst path -11.53% -> -12.13%",
+  "rollback": "restore /srv/ctrader/env.bak-scope-20261207 and run ./scripts/deploy_book_local.sh --reason rollback (code-only restart)"
+}

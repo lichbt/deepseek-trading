@@ -1,0 +1,64 @@
+LONG  runs   96  mean   6.5  p95   18  max   37  >40bars 0
+SHORT runs  106  mean   8.1  p95   26  max   36  >40bars 0
+
+incumbents (DE30_EUR):
+  ['de30eur_auto_20260623_163152_i1', 'de30eur_auto_20260711_193840_i19', 'de30eur_auto_20260730_192353_i5']
+CAND {'inmkt': np.float64(0.49), 'longpct': 0.421, 'longs': 625, 'shorts': 861, 'sharpe': np.float64(0.646), 'tot': np.float64(1.197), 'conc': np.float64(0.475), 'posyr': 8, 'nyr': 12, 'r12': np.float64(0.154), 'rytd': np.float64(0.129), 'ytd_year': 2026, 'maxdd': -0.258, 'vol': np.float64(0.111), 'yr': date
+2015    0.047826
+2016    0.057424
+2017   -0.044705
+2018    0.099893
+2019    0.275281
+2020   -0.102138
+2021   -0.130276
+2022    0.293375
+2023    0.118514
+2024   -0.078836
+2025    0.259410
+2026    0.129008
+dtype: float64}
+de30eur_auto_20260623_163152_i1 {'inmkt': np.float64(0.179), 'longpct': 1.0, 'longs': 542, 'shorts': 0, 'sharpe': np.float64(1.277), 'tot': np.float64(1.815), 'conc': np.float64(0.219), 'posyr': 11, 'nyr': 12, 'r12': np.float64(0.114), 'rytd': np.float64(0.089), 'ytd_year': 2026, 'maxdd': -0.114, 'vol': np.float64(0.069), 'yr': date
+2015    0.020443
+2016    0.143708
+2017    0.065540
+2018    0.066970
+2019    0.146326
+2020    0.237166
+2021    0.068236
+2022   -0.027244
+2023    0.067968
+2024    0.066154
+2025    0.160493
+2026    0.089409
+dtype: float64}
+   corr full 0.01 both 0.01 same-dir 61%
+de30eur_auto_20260711_193840_i19 {'inmkt': np.float64(0.268), 'longpct': 0.806, 'longs': 656, 'shorts': 158, 'sharpe': np.float64(0.972), 'tot': np.float64(1.451), 'conc': np.float64(0.274), 'posyr': 11, 'nyr': 12, 'r12': np.float64(0.104), 'rytd': np.float64(0.074), 'ytd_year': 2026, 'maxdd': -0.148, 'vol': np.float64(0.08), 'yr': date
+2015    0.000000
+2016    0.107579
+2017    0.037719
+2018    0.012325
+2019    0.197193
+2020    0.199835
+2021    0.144801
+2022    0.043100
+2023    0.016531
+2024    0.011747
+2025    0.111582
+2026    0.074016
+dtype: float64}
+   corr full 0.04 both 0.10 same-dir 58%
+de30eur_auto_20260730_192353_i5 {'inmkt': np.float64(0.024), 'longpct': 0.397, 'longs': 29, 'shorts': 44, 'sharpe': np.float64(0.886), 'tot': np.float64(0.358), 'conc': np.float64(0.546), 'posyr': 12, 'nyr': 12, 'r12': np.float64(0.012), 'rytd': np.float64(0.012), 'ytd_year': 2026, 'maxdd': -0.023, 'vol': np.float64(0.029), 'yr': date
+2015    0.004310
+2016    0.057377
+2017    0.015349
+2018    0.007501
+2019    0.012278
+2020    0.138188
+2021    0.006856
+2022    0.004354
+2023    0.009157
+2024    0.027031
+2025    0.022877
+2026    0.012115
+dtype: float64}
+   corr full -0.01 both nan same-dir 53%

@@ -1,0 +1,60 @@
+/Users/lich/deepseek-oanda-trading/venv/lib/python3.9/site-packages/urllib3/__init__.py:35: NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020
+  warnings.warn(
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+COVERAGE WARNING — sleeve has less pre-start history than the warmup
+  sim start 2024-01-01, warmup 1825 days -> wanted data from 2019-01-02
+  ethusd_auto_20260717_195112_i23              ETH_USD      first bar 2020-01-02  coverage +1459 days
+  A sleeve in this list trades its early bars with UNWARMED indicators.
+  Shorten the window to the latest first-bar above, or accept it knowingly.
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+COVERAGE WARNING — sleeve has less pre-start history than the warmup
+  sim start 2024-01-01, warmup 1825 days -> wanted data from 2019-01-02
+  ethusd_auto_20260717_195112_i23              ETH_USD      first bar 2020-01-02  coverage +1459 days
+  A sleeve in this list trades its early bars with UNWARMED indicators.
+  Shorten the window to the latest first-bar above, or accept it knowingly.
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+instrument    pnl d(wf-hold)  extra costs  entries d
+BTC_USD             -216,938          331        210
+XAG_USD               -4,555          978        133
+XCU_USD               -3,349          -64         55
+ETH_USD               -1,338          130         35
+EUR_USD                 -235           85          0
+HK33_HKD                -175           16          0
+NAS100_USD              -150           13          0
+EUR_GBP                  -78           85          0
+XAU_USD                  -59            3          0
+NZD_USD                  -53           10          0
+AUD_USD                  -48          117          0
+AU200_AUD                -43           42          0
+DE30_EUR                 -10           21          0
+USD_JPY                   -9           16          0
+GBP_JPY                   -4           25          0
+GBP_USD                   10           18          0
+WTICO_USD                 35           49          0
+SPX500_USD             5,327           32        125
+TOTAL               -221,672

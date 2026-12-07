@@ -82,6 +82,12 @@ book_equity*.html
 macro_data.db
 strategies.db
 strategy_results.db
+
+# Deploy-time snapshots of pipeline.db. The tracked name is the DB itself; these
+# are 500 MB each and blew the GitHub 100 MB limit on 2026-12-07, rejecting the
+# whole push. Never commit them — ship via build_deploy_db.py instead.
+pipeline.db.bak*
+pipeline.db.prev
 trials.db
 
 # Per-host runtime state, same reasoning as fix_runner_state.json above.

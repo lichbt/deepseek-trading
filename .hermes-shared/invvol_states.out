@@ -1,0 +1,409 @@
+/Users/lich/deepseek-oanda-trading/venv/lib/python3.9/site-packages/urllib3/__init__.py:35: NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020
+  warnings.warn(
+
+================================================================================
+  Portfolio Combiner
+  Period: 2024-01-01 → 2026-12-06  |  Corr threshold: 0.5  |  Equity: $100,000
+================================================================================
+
+Found 38 strategies:
+  nas100usd_auto_20260707_232455_i9                    [ D]  WF=1.361  ✓ params
+  nas100usd_auto_20261114_153208_i4                    [ D]  WF=1.017  ✓ params
+  eurusd_auto_20261116_215728_i1                       [ D]  WF=0.950  ✓ params
+  wticousd_auto_20260821_192825_i13                    [ D]  WF=0.888  ✓ params
+  usdjpy_auto_20261117_205111_i16                      [ D]  WF=0.843  ✓ params
+  eurusd_auto_20261113_193513_i18                      [ D]  WF=0.836  ✓ params
+  ethusd_auto_20260717_195112_i23                      [ D]  WF=0.805  ✓ params
+  xagusd_auto_20260719_072203_i16                      [ D]  WF=0.762  ✓ params
+  hk33hkd_auto_20260920_175023_i15                     [ D]  WF=0.756  ✓ params
+  xauusd_auto_20260611_211801_i9                       [ D]  WF=0.742  ✓ params
+  eurusd_auto_20260911_173623_i9                       [ D]  WF=0.728  ✓ params
+  nas100usd_auto_20260608_043231_i25                   [ D]  WF=0.722  ✓ params
+  nas100usd_auto_20261005_201338_i29                   [ D]  WF=0.716  ✓ params
+  gbpjpy_auto_20261030_165551_i6                       [ D]  WF=0.705  ✓ params
+  gbpusd_auto_20261006_105308_i6                       [ D]  WF=0.694  ✓ params
+  xcuusd_auto_20260606_222204_i27                      [ D]  WF=0.683  ✓ params
+  nas100usd_auto_20260914_213856_i6                    [ D]  WF=0.679  ✓ params
+  spx500usd_auto_20260817_190519_i1                    [ D]  WF=0.665  ✓ params
+  spx500usd_auto_20261122_160237_i25                   [ D]  WF=0.664  ✓ params
+  gbpjpy_auto_20260622_173325_i5                       [ D]  WF=0.659  ✓ params
+  eurusd_auto_20260920_214552_i10                      [ D]  WF=0.639  ✓ params
+  de30eur_auto_20260623_163152_i1                      [ D]  WF=0.639  ✓ params
+  au200aud_auto_20260817_153231_i10                    [ D]  WF=0.630  ✓ params
+  audusd_auto_20260821_174731_i6                       [ D]  WF=0.613  ✓ params
+  btcusd_auto_20260708_115225_i9                       [ D]  WF=0.604  ✓ params
+  de30eur_auto_20260730_192353_i5                      [ D]  WF=0.592  ✓ params
+  nzdusd_auto_20260916_220457_i25                      [ D]  WF=0.583  ✓ params
+  de30eur_auto_20260711_193840_i19                     [ D]  WF=0.577  ✓ params
+  gbpusd_auto_20260912_161156_i25                      [ D]  WF=0.545  ✓ params
+  gbpusd_auto_20260731_000523_i5                       [ D]  WF=0.544  ✓ params
+  xcuusd_auto_20260920_201747_i5                       [ D]  WF=0.544  ✓ params
+  audusd_auto_20261011_220000_i3                       [ D]  WF=0.538  ✓ params
+  eurgbp_auto_20261115_210806_i22                      [ D]  WF=0.532  ✓ params
+  eurusd_auto_20260602_190013_i1                       [ D]  WF=0.530  ✓ params
+  audusd_auto_20260806_110126_i15                      [ D]  WF=0.527  ✓ params
+  nas100usd_auto_20260615_164540_i1                    [ D]  WF=0.519  ✓ params
+  hk33hkd_auto_20260907_173717_i12                     [ D]  WF=0.518  ✓ params
+  gbpusd_auto_20261121_160815_i3                       [ D]  WF=0.504  ✓ params
+
+Reconstructing historical returns (2024-01-01 → 2026-12-06)...
+  nas100usd_auto_20260707_232455_i9                  …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  348 active days  ann-ret=8.9%
+  nas100usd_auto_20261114_153208_i4                  …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  419 active days  ann-ret=5.4%
+  eurusd_auto_20261116_215728_i1                     … 759 daily bars  122 active days  ann-ret=3.3%
+  wticousd_auto_20260821_192825_i13                  … 756 daily bars  181 active days  ann-ret=9.2%
+  usdjpy_auto_20261117_205111_i16                    … 759 daily bars  195 active days  ann-ret=2.5%
+  eurusd_auto_20261113_193513_i18                    … 759 daily bars  306 active days  ann-ret=4.2%
+  ethusd_auto_20260717_195112_i23                    … 760 daily bars  153 active days  ann-ret=28.5%
+  xagusd_auto_20260719_072203_i16                    … 756 daily bars  391 active days  ann-ret=20.5%
+  hk33hkd_auto_20260920_175023_i15                   … 720 daily bars  270 active days  ann-ret=12.2%
+  xauusd_auto_20260611_211801_i9                     …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+756 daily bars  196 active days  ann-ret=3.2%
+  eurusd_auto_20260911_173623_i9                     …   [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+759 daily bars  377 active days  ann-ret=2.2%
+  nas100usd_auto_20260608_043231_i25                 … 757 daily bars  308 active days  ann-ret=6.7%
+  nas100usd_auto_20261005_201338_i29                 … 757 daily bars  263 active days  ann-ret=12.6%
+  gbpjpy_auto_20261030_165551_i6                     … 759 daily bars  241 active days  ann-ret=2.7%
+  gbpusd_auto_20261006_105308_i6                     … 759 daily bars  357 active days  ann-ret=4.2%
+  xcuusd_auto_20260606_222204_i27                    …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+756 daily bars  118 active days  ann-ret=13.0%
+  nas100usd_auto_20260914_213856_i6                  …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  115 active days  ann-ret=1.9%
+  spx500usd_auto_20260817_190519_i1                  … 757 daily bars  176 active days  ann-ret=9.3%
+  spx500usd_auto_20261122_160237_i25                 …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  263 active days  ann-ret=4.5%
+  gbpjpy_auto_20260622_173325_i5                     … 759 daily bars  124 active days  ann-ret=0.9%
+  eurusd_auto_20260920_214552_i10                    … 759 daily bars  198 active days  ann-ret=2.2%
+  de30eur_auto_20260623_163152_i1                    … 744 daily bars  155 active days  ann-ret=9.7%
+  au200aud_auto_20260817_153231_i10                  … 751 daily bars  150 active days  ann-ret=3.9%
+  audusd_auto_20260821_174731_i6                     …   [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+759 daily bars  288 active days  ann-ret=4.5%
+  btcusd_auto_20260708_115225_i9                     …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+760 daily bars  382 active days  ann-ret=29.7%
+  de30eur_auto_20260730_192353_i5                    … 744 daily bars  30 active days  ann-ret=2.1%
+  nzdusd_auto_20260916_220457_i25                    … 760 daily bars  94 active days  ann-ret=3.1%
+  de30eur_auto_20260711_193840_i19                   … 744 daily bars  294 active days  ann-ret=6.7%
+  gbpusd_auto_20260912_161156_i25                    … 759 daily bars  71 active days  ann-ret=1.4%
+  gbpusd_auto_20260731_000523_i5                     … 759 daily bars  99 active days  ann-ret=1.7%
+  xcuusd_auto_20260920_201747_i5                     … 756 daily bars  152 active days  ann-ret=8.9%
+  audusd_auto_20261011_220000_i3                     … 759 daily bars  172 active days  ann-ret=2.9%
+  eurgbp_auto_20261115_210806_i22                    … 759 daily bars  206 active days  ann-ret=1.8%
+  eurusd_auto_20260602_190013_i1                     … 759 daily bars  273 active days  ann-ret=3.6%
+  audusd_auto_20260806_110126_i15                    … 759 daily bars  324 active days  ann-ret=4.3%
+  nas100usd_auto_20260615_164540_i1                  … 757 daily bars  377 active days  ann-ret=14.8%
+  hk33hkd_auto_20260907_173717_i12                   …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+720 daily bars  323 active days  ann-ret=13.6%
+  gbpusd_auto_20261121_160815_i3                     … 759 daily bars  83 active days  ann-ret=0.8%
+
+                                                                                                                                                                                                        Correlation Matrix                                                                                                                                                                                                        
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                       nas100us… nas100us… eurusd_a… wticousd… usdjpy_a… eurusd_a… ethusd_a… xagusd_a… hk33hkd_… xauusd_a… eurusd_a… nas100us… nas100us… gbpjpy_a… gbpusd_a… xcuusd_a… nas100us… spx500us… spx500us… gbpjpy_a… eurusd_a… de30eur_… au200aud… audusd_a… btcusd_a… de30eur_… nzdusd_a… de30eur_… gbpusd_a… gbpusd_a… xcuusd_a… audusd_a… eurgbp_a… eurusd_a… audusd_a… nas100us… hk33hkd_… gbpusd_a…
+nas100usd_auto_20260707_232455_i9           1.00      0.09      0.05      0.05      0.06      0.04     -0.00      0.00     -0.03      0.02      0.04      0.10     -0.02     -0.07      0.05      0.04      0.33     -0.09      0.04      0.06     -0.08      0.12      0.08     -0.01     -0.05      0.04     -0.05      0.03     -0.02      0.01      0.09     -0.03      0.05      0.04     -0.02      0.09      0.17      0.03
+nas100usd_auto_20261114_153208_i4           0.09      1.00      0.04      0.04      0.08     -0.03      0.02     -0.02      0.02     -0.00      0.09     -0.12     -0.18     -0.03      0.16     -0.01      0.09      0.04      0.15      0.00     -0.06     -0.07     -0.02      0.03      0.07     -0.00     -0.06      0.06     -0.02     -0.03     -0.01     -0.00      0.04      0.04     -0.01     -0.28      0.14     -0.05
+eurusd_auto_20261116_215728_i1              0.05      0.04      1.00      0.00      0.04      0.21      0.05      0.04     -0.02      0.05      0.09      0.04     -0.01      0.08     -0.08     -0.05      0.06     -0.01      0.08     -0.00     -0.10      0.04      0.00     -0.05     -0.05      0.01     -0.02      0.01     -0.08     -0.05      0.01     -0.13      0.03     -0.05      0.08     -0.01      0.02     -0.02
+wticousd_auto_20260821_192825_i13           0.05      0.04      0.00      1.00     -0.02     -0.01      0.01      0.04      0.08      0.01     -0.00     -0.03     -0.00      0.05      0.03      0.05      0.04     -0.05     -0.07     -0.00      0.03     -0.05     -0.06      0.09     -0.04      0.02      0.00     -0.06      0.01      0.01      0.06     -0.02     -0.01     -0.08      0.02     -0.00     -0.01     -0.00
+usdjpy_auto_20261117_205111_i16             0.06      0.08      0.04     -0.02      1.00      0.08      0.06     -0.02     -0.03      0.01      0.16     -0.02     -0.08     -0.05      0.05      0.03     -0.05     -0.05     -0.01     -0.07     -0.07     -0.10     -0.01     -0.03     -0.03      0.01      0.02     -0.06      0.03      0.02     -0.06     -0.03     -0.05     -0.05     -0.02     -0.10     -0.01     -0.01
+eurusd_auto_20261113_193513_i18             0.04     -0.03      0.21     -0.01      0.08      1.00     -0.07     -0.04      0.10     -0.06     -0.00      0.02      0.03     -0.02     -0.16     -0.06      0.01     -0.01      0.06     -0.11      0.36     -0.01      0.04     -0.13     -0.04     -0.01      0.09     -0.01      0.05      0.10      0.00     -0.03      0.07      0.01      0.12     -0.01     -0.08      0.11
+ethusd_auto_20260717_195112_i23            -0.00      0.02      0.05      0.01      0.06     -0.07      1.00      0.02      0.02      0.05     -0.02     -0.04     -0.17     -0.02      0.03     -0.00      0.02     -0.01      0.00      0.09     -0.01     -0.06     -0.16     -0.09     -0.04     -0.03      0.02     -0.06      0.01     -0.02     -0.10      0.02     -0.03     -0.05      0.01     -0.04      0.05      0.00
+xagusd_auto_20260719_072203_i16             0.00     -0.02      0.04      0.04     -0.02     -0.04      0.02      1.00     -0.02      0.14     -0.00      0.02     -0.04     -0.03     -0.02      0.08      0.01      0.02     -0.03     -0.03     -0.01      0.03      0.06     -0.05     -0.07     -0.02     -0.00     -0.05     -0.00      0.02      0.02     -0.01     -0.01     -0.03     -0.05      0.01     -0.06      0.01
+hk33hkd_auto_20260920_175023_i15           -0.03      0.02     -0.02      0.08     -0.03      0.10      0.02     -0.02      1.00     -0.04     -0.02      0.01      0.05     -0.04     -0.06     -0.11     -0.01      0.05      0.03      0.08      0.10     -0.05     -0.09      0.01     -0.00     -0.06      0.01     -0.08      0.03      0.03      0.01      0.06     -0.02     -0.03      0.11      0.01     -0.11      0.03
+xauusd_auto_20260611_211801_i9              0.02     -0.00      0.05      0.01      0.01     -0.06      0.05      0.14     -0.04      1.00     -0.00      0.02     -0.02     -0.02     -0.06      0.10     -0.00     -0.01     -0.03      0.01     -0.02     -0.05     -0.00      0.03     -0.02     -0.00      0.03      0.03      0.00      0.00     -0.03      0.05     -0.03     -0.05     -0.02     -0.02      0.03      0.01
+eurusd_auto_20260911_173623_i9              0.04      0.09      0.09     -0.00      0.16     -0.00     -0.02     -0.00     -0.02     -0.00      1.00     -0.08     -0.06     -0.01      0.17     -0.01      0.09     -0.01     -0.00     -0.08     -0.25     -0.03      0.06      0.20      0.06      0.03     -0.15      0.05     -0.10     -0.17     -0.10     -0.11     -0.06      0.30     -0.05     -0.10      0.17     -0.17
+nas100usd_auto_20260608_043231_i25          0.10     -0.12      0.04     -0.03     -0.02      0.02     -0.04      0.02      0.01      0.02     -0.08      1.00      0.14     -0.10     -0.15      0.05      0.38     -0.05      0.26      0.08     -0.03      0.22     -0.07      0.02      0.07      0.12      0.12      0.17     -0.01     -0.01      0.09      0.01     -0.08     -0.12      0.01      0.43      0.01      0.00
+nas100usd_auto_20261005_201338_i29         -0.02     -0.18     -0.01     -0.00     -0.08      0.03     -0.17     -0.04      0.05     -0.02     -0.06      0.14      1.00      0.03     -0.02     -0.03      0.05     -0.05      0.07      0.00      0.02      0.06      0.05      0.09     -0.07     -0.02      0.00     -0.04     -0.00      0.02      0.03      0.01      0.00      0.04      0.08      0.13     -0.06     -0.07
+gbpjpy_auto_20261030_165551_i6             -0.07     -0.03      0.08      0.05     -0.05     -0.02     -0.02     -0.03     -0.04     -0.02     -0.01     -0.10      0.03      1.00      0.19     -0.04     -0.08      0.01      0.03     -0.02      0.02      0.04      0.10      0.01     -0.04     -0.00     -0.02      0.01     -0.07     -0.05      0.02      0.05      0.10      0.02      0.01      0.08     -0.11     -0.10
+gbpusd_auto_20261006_105308_i6              0.05      0.16     -0.08      0.03      0.05     -0.16      0.03     -0.02     -0.06     -0.06      0.17     -0.15     -0.02      0.19      1.00     -0.02     -0.04     -0.00     -0.02     -0.06     -0.15     -0.07      0.05     -0.00     -0.05     -0.03     -0.11      0.02     -0.12     -0.02     -0.12     -0.11      0.15      0.29     -0.06     -0.05      0.09     -0.24
+xcuusd_auto_20260606_222204_i27             0.04     -0.01     -0.05      0.05      0.03     -0.06     -0.00      0.08     -0.11      0.10     -0.01      0.05     -0.03     -0.04     -0.02      1.00      0.09      0.16     -0.02      0.01     -0.11      0.09     -0.02      0.13      0.03     -0.04     -0.00      0.08     -0.05     -0.03      0.22     -0.00     -0.02     -0.06     -0.08      0.06      0.14     -0.08
+nas100usd_auto_20260914_213856_i6           0.33      0.09      0.06      0.04     -0.05      0.01      0.02      0.01     -0.01     -0.00      0.09      0.38      0.05     -0.08     -0.04      0.09      1.00     -0.06      0.17      0.09     -0.11      0.11     -0.02      0.03      0.04      0.01     -0.04      0.12     -0.02     -0.04     -0.00     -0.04     -0.03     -0.02     -0.01      0.16      0.08     -0.01
+spx500usd_auto_20260817_190519_i1          -0.09      0.04     -0.01     -0.05     -0.05     -0.01     -0.01      0.02      0.05     -0.01     -0.01     -0.05     -0.05      0.01     -0.00      0.16     -0.06      1.00     -0.01      0.00      0.01      0.11     -0.07      0.03      0.01      0.14      0.02      0.03     -0.01      0.01      0.04      0.02     -0.01     -0.01      0.02      0.00     -0.03     -0.01
+spx500usd_auto_20261122_160237_i25          0.04      0.15      0.08     -0.07     -0.01      0.06      0.00     -0.03      0.03     -0.03     -0.00      0.26      0.07      0.03     -0.02     -0.02      0.17     -0.01      1.00     -0.01     -0.05      0.07     -0.18      0.12      0.02      0.01      0.03      0.07     -0.08     -0.08     -0.01     -0.04      0.05     -0.09      0.10      0.14      0.04      0.01
+gbpjpy_auto_20260622_173325_i5              0.06      0.00     -0.00     -0.00     -0.07     -0.11      0.09     -0.03      0.08      0.01     -0.08      0.08      0.00     -0.02     -0.06      0.01      0.09      0.00     -0.01      1.00     -0.00      0.10     -0.05      0.01     -0.02      0.00      0.03      0.05     -0.00      0.00      0.02      0.07     -0.07     -0.06      0.02      0.11      0.00     -0.09
+eurusd_auto_20260920_214552_i10            -0.08     -0.06     -0.10      0.03     -0.07      0.36     -0.01     -0.01      0.10     -0.02     -0.25     -0.03      0.02      0.02     -0.15     -0.11     -0.11      0.01     -0.05     -0.00      1.00     -0.06      0.03     -0.07      0.01     -0.02      0.18     -0.07      0.20      0.30      0.04      0.12      0.03     -0.23      0.20     -0.06     -0.15      0.20
+de30eur_auto_20260623_163152_i1             0.12     -0.07      0.04     -0.05     -0.10     -0.01     -0.06      0.03     -0.05     -0.05     -0.03      0.22      0.06      0.04     -0.07      0.09      0.11      0.11      0.07      0.10     -0.06      1.00      0.02     -0.12     -0.01      0.08      0.01      0.42      0.00     -0.00      0.14     -0.02      0.04     -0.11      0.01      0.23      0.09     -0.04
+au200aud_auto_20260817_153231_i10           0.08     -0.02      0.00     -0.06     -0.01      0.04     -0.16      0.06     -0.09     -0.00      0.06     -0.07      0.05      0.10      0.05     -0.02     -0.02     -0.07     -0.18     -0.05      0.03      0.02      1.00     -0.05     -0.01     -0.06      0.05     -0.01      0.01      0.03      0.06      0.00     -0.05      0.03      0.01     -0.11     -0.02     -0.09
+audusd_auto_20260821_174731_i6             -0.01      0.03     -0.05      0.09     -0.03     -0.13     -0.09     -0.05      0.01      0.03      0.20      0.02      0.09      0.01     -0.00      0.13      0.03      0.03      0.12      0.01     -0.07     -0.12     -0.05      1.00      0.07     -0.04      0.09      0.03     -0.06     -0.11     -0.08      0.15     -0.03      0.07      0.14      0.14      0.12     -0.05
+btcusd_auto_20260708_115225_i9             -0.05      0.07     -0.05     -0.04     -0.03     -0.04     -0.04     -0.07     -0.00     -0.02      0.06      0.07     -0.07     -0.04     -0.05      0.03      0.04      0.01      0.02     -0.02      0.01     -0.01     -0.01      0.07      1.00     -0.07      0.05      0.07      0.07     -0.01     -0.00     -0.06     -0.09      0.08     -0.02      0.02      0.10     -0.02
+de30eur_auto_20260730_192353_i5             0.04     -0.00      0.01      0.02      0.01     -0.01     -0.03     -0.02     -0.06     -0.00      0.03      0.12     -0.02     -0.00     -0.03     -0.04      0.01      0.14      0.01      0.00     -0.02      0.08     -0.06     -0.04     -0.07      1.00     -0.01      0.01      0.03      0.09     -0.00      0.05     -0.06      0.01     -0.02      0.05      0.08      0.04
+nzdusd_auto_20260916_220457_i25            -0.05     -0.06     -0.02      0.00      0.02      0.09      0.02     -0.00      0.01      0.03     -0.15      0.12      0.00     -0.02     -0.11     -0.00     -0.04      0.02      0.03      0.03      0.18      0.01      0.05      0.09      0.05     -0.01      1.00      0.03      0.02      0.10      0.06      0.10     -0.09     -0.11      0.12      0.01      0.02      0.02
+de30eur_auto_20260711_193840_i19            0.03      0.06      0.01     -0.06     -0.06     -0.01     -0.06     -0.05     -0.08      0.03      0.05      0.17     -0.04      0.01      0.02      0.08      0.12      0.03      0.07      0.05     -0.07      0.42     -0.01      0.03      0.07      0.01      0.03      1.00     -0.02     -0.01      0.08     -0.05     -0.00      0.01     -0.01      0.08      0.09     -0.03
+gbpusd_auto_20260912_161156_i25            -0.02     -0.02     -0.08      0.01      0.03      0.05      0.01     -0.00      0.03      0.00     -0.10     -0.01     -0.00     -0.07     -0.12     -0.05     -0.02     -0.01     -0.08     -0.00      0.20      0.00      0.01     -0.06      0.07      0.03      0.02     -0.02      1.00      0.46     -0.10      0.14     -0.03     -0.02      0.07     -0.03     -0.03      0.07
+gbpusd_auto_20260731_000523_i5              0.01     -0.03     -0.05      0.01      0.02      0.10     -0.02      0.02      0.03      0.00     -0.17     -0.01      0.02     -0.05     -0.02     -0.03     -0.04      0.01     -0.08      0.00      0.30     -0.00      0.03     -0.11     -0.01      0.09      0.10     -0.01      0.46      1.00     -0.04      0.15     -0.05     -0.04      0.04     -0.04     -0.05      0.08
+xcuusd_auto_20260920_201747_i5              0.09     -0.01      0.01      0.06     -0.06      0.00     -0.10      0.02      0.01     -0.03     -0.10      0.09      0.03      0.02     -0.12      0.22     -0.00      0.04     -0.01      0.02      0.04      0.14      0.06     -0.08     -0.00     -0.00      0.06      0.08     -0.10     -0.04      1.00      0.01     -0.04     -0.09      0.01      0.03     -0.07      0.03
+audusd_auto_20261011_220000_i3             -0.03     -0.00     -0.13     -0.02     -0.03     -0.03      0.02     -0.01      0.06      0.05     -0.11      0.01      0.01      0.05     -0.11     -0.00     -0.04      0.02     -0.04      0.07      0.12     -0.02      0.00      0.15     -0.06      0.05      0.10     -0.05      0.14      0.15      0.01      1.00     -0.06     -0.06      0.33      0.30      0.05      0.15
+eurgbp_auto_20261115_210806_i22             0.05      0.04      0.03     -0.01     -0.05      0.07     -0.03     -0.01     -0.02     -0.03     -0.06     -0.08      0.00      0.10      0.15     -0.02     -0.03     -0.01      0.05     -0.07      0.03      0.04     -0.05     -0.03     -0.09     -0.06     -0.09     -0.00     -0.03     -0.05     -0.04     -0.06      1.00     -0.12      0.04     -0.07     -0.02      0.01
+eurusd_auto_20260602_190013_i1              0.04      0.04     -0.05     -0.08     -0.05      0.01     -0.05     -0.03     -0.03     -0.05      0.30     -0.12      0.04      0.02      0.29     -0.06     -0.02     -0.01     -0.09     -0.06     -0.23     -0.11      0.03      0.07      0.08      0.01     -0.11      0.01     -0.02     -0.04     -0.09     -0.06     -0.12      1.00     -0.12     -0.08      0.18     -0.03
+audusd_auto_20260806_110126_i15            -0.02     -0.01      0.08      0.02     -0.02      0.12      0.01     -0.05      0.11     -0.02     -0.05      0.01      0.08      0.01     -0.06     -0.08     -0.01      0.02      0.10      0.02      0.20      0.01      0.01      0.14     -0.02     -0.02      0.12     -0.01      0.07      0.04      0.01      0.33      0.04     -0.12      1.00      0.14     -0.08      0.06
+nas100usd_auto_20260615_164540_i1           0.09     -0.28     -0.01     -0.00     -0.10     -0.01     -0.04      0.01      0.01     -0.02     -0.10      0.43      0.13      0.08     -0.05      0.06      0.16      0.00      0.14      0.11     -0.06      0.23     -0.11      0.14      0.02      0.05      0.01      0.08     -0.03     -0.04      0.03      0.30     -0.07     -0.08      0.14      1.00     -0.00      0.02
+hk33hkd_auto_20260907_173717_i12            0.17      0.14      0.02     -0.01     -0.01     -0.08      0.05     -0.06     -0.11      0.03      0.17      0.01     -0.06     -0.11      0.09      0.14      0.08     -0.03      0.04      0.00     -0.15      0.09     -0.02      0.12      0.10      0.08      0.02      0.09     -0.03     -0.05     -0.07      0.05     -0.02      0.18     -0.08     -0.00      1.00     -0.10
+gbpusd_auto_20261121_160815_i3              0.03     -0.05     -0.02     -0.00     -0.01      0.11      0.00      0.01      0.03      0.01     -0.17      0.00     -0.07     -0.10     -0.24     -0.08     -0.01     -0.01      0.01     -0.09      0.20     -0.04     -0.09     -0.05     -0.02      0.04      0.02     -0.03      0.07      0.08      0.03      0.15      0.01     -0.03      0.06      0.02     -0.10      1.00
+
+✓ No high-correlation pairs found (threshold: 0.5)
+
+──────────────────────────────────────────────────────────────────────────────────────────────────
+Strategy                               Status                   WF    Vol%    Wt% Decay         $Alloc Flags
+──────────────────────────────────────────────────────────────────────────────────────────────────
+nas100usd_auto_20260707_232455_i9      paper_trading         1.361    17.2   1.7% INSUFFICIENT $   1,699
+nas100usd_auto_20261114_153208_i4      paper_trading         1.017    20.1   0.7% DECAYED    $     729
+eurusd_auto_20261116_215728_i1         paper_trading         0.950     6.3   4.6% INSUFFICIENT $   4,621 [fragile]
+wticousd_auto_20260821_192825_i13      paper_trading         0.888    33.7   0.9% INSUFFICIENT $     869 [fragile]
+usdjpy_auto_20261117_205111_i16        paper_trading         0.843     9.1   1.6% DECAYED    $   1,607 [fragile]
+eurusd_auto_20261113_193513_i18        paper_trading         0.836     6.1   4.8% OK         $   4,802 [fragile]
+ethusd_auto_20260717_195112_i23        paper_trading         0.805    55.9   0.3% OK         $     314
+xagusd_auto_20260719_072203_i16        paper_trading         0.762    33.2   0.6% OK         $     616
+hk33hkd_auto_20260920_175023_i15       paper_trading         0.756    18.5   0.8% OK         $     789
+xauusd_auto_20260611_211801_i9         paper_trading         0.742    16.2   0.5% DECAYED    $     452
+eurusd_auto_20260911_173623_i9         paper_trading         0.728     7.0   4.2% OK         $   4,169
+nas100usd_auto_20260608_043231_i25     paper_trading         0.722    16.4   1.8% INSUFFICIENT $   1,782 [fragile]
+nas100usd_auto_20261005_201338_i29     paper_trading         0.716    17.6   1.7% OK         $   1,656
+gbpjpy_auto_20261030_165551_i6         paper_trading         0.705     8.6   3.4% INSUFFICIENT $   3,401
+gbpusd_auto_20261006_105308_i6         paper_trading         0.694     6.3   4.6% OK         $   4,618
+xcuusd_auto_20260606_222204_i27        paper_trading         0.683    33.0   0.2% INSUFFICIENT $     177
+nas100usd_auto_20260914_213856_i6      paper_trading         0.679    11.4   2.6% INSUFFICIENT $   2,559
+spx500usd_auto_20260817_190519_i1      paper_trading         0.665    11.3   2.6% OK         $   2,584
+spx500usd_auto_20261122_160237_i25     paper_trading         0.664    10.3   2.8% OK         $   2,839
+gbpjpy_auto_20260622_173325_i5         paper_trading         0.659     7.3   1.0% INSUFFICIENT $     999
+eurusd_auto_20260920_214552_i10        paper_trading         0.639     5.9   4.9% OK         $   4,930
+de30eur_auto_20260623_163152_i1        paper_trading         0.639    14.8   0.8% INSUFFICIENT $     792
+au200aud_auto_20260817_153231_i10      paper_trading         0.630    12.9   1.1% DECAYED    $   1,133
+audusd_auto_20260821_174731_i6         paper_trading         0.613     8.3   3.5% OK         $   3,515
+btcusd_auto_20260708_115225_i9         paper_trading         0.604    43.3   0.5% INSUFFICIENT $     506
+de30eur_auto_20260730_192353_i5        paper_trading         0.592     6.9   4.2% INSUFFICIENT $   4,224
+nzdusd_auto_20260916_220457_i25        paper_trading         0.583     8.0   3.7% INSUFFICIENT $   3,657 [fragile]
+de30eur_auto_20260711_193840_i19       paper_trading         0.577    12.8   1.6% OK         $   1,601
+gbpusd_auto_20260912_161156_i25        paper_trading         0.545     5.3   5.5% INSUFFICIENT $   5,505
+gbpusd_auto_20260731_000523_i5         paper_trading         0.544     5.6   5.2% INSUFFICIENT $   5,243
+xcuusd_auto_20260920_201747_i5         paper_trading         0.544    23.9   1.2% INSUFFICIENT $   1,225
+audusd_auto_20261011_220000_i3         paper_trading         0.538     7.4   2.0% DECAYED    $   1,974
+eurgbp_auto_20261115_210806_i22        paper_trading         0.532     3.6   8.2% OK         $   8,204
+eurusd_auto_20260602_190013_i1         paper_trading         0.530     5.8   5.0% INSUFFICIENT $   5,005
+audusd_auto_20260806_110126_i15        paper_trading         0.527     7.6   3.9% OK         $   3,857 [fragile]
+nas100usd_auto_20260615_164540_i1      paper_trading         0.519    20.8   1.4% INSUFFICIENT $   1,408
+hk33hkd_auto_20260907_173717_i12       paper_trading         0.518    21.8   1.3% OK         $   1,343
+gbpusd_auto_20261121_160815_i3         paper_trading         0.504     6.4   4.6% INSUFFICIENT $   4,595
+──────────────────────────────────────────────────────────────────────────────────────────────────
+TOTAL                                                                      100.0%            $ 100,000
+
+──────────────────────────────────────────────────
+  Portfolio Summary  (2024-01-01 → 2026-12-06)
+──────────────────────────────────────────────────
+  Annualised return : +4.29%
+  Annualised vol    : 1.04%
+  Portfolio Sharpe  : 4.143
+  Max drawdown      : -0.43%
+──────────────────────────────────────────────────
+
+✓ Wrote /tmp/state38_invvol.json
+  live_test.py picks these up on its next evaluated bar.
+
+STATE /tmp/state38_invvol.json n=38 weighting=invvol min=0.0018 max=0.0820 sum=1.000
+
+================================================================================
+  Portfolio Combiner
+  Period: 2024-01-01 → 2026-12-06  |  Corr threshold: 0.5  |  Equity: $100,000
+================================================================================
+
+Found 40 strategies:
+  nas100usd_auto_20260707_232455_i9                    [ D]  WF=1.361  ✓ params
+  nas100usd_auto_20261114_153208_i4                    [ D]  WF=1.017  ✓ params
+  eurusd_auto_20261116_215728_i1                       [ D]  WF=0.950  ✓ params
+  wticousd_auto_20260821_192825_i13                    [ D]  WF=0.888  ✓ params
+  usdjpy_auto_20261117_205111_i16                      [ D]  WF=0.843  ✓ params
+  eurusd_auto_20261113_193513_i18                      [ D]  WF=0.836  ✓ params
+  ethusd_auto_20260717_195112_i23                      [ D]  WF=0.805  ✓ params
+  xagusd_auto_20260719_072203_i16                      [ D]  WF=0.762  ✓ params
+  hk33hkd_auto_20260920_175023_i15                     [ D]  WF=0.756  ✓ params
+  xauusd_auto_20260611_211801_i9                       [ D]  WF=0.742  ✓ params
+  eurusd_auto_20260911_173623_i9                       [ D]  WF=0.728  ✓ params
+  nas100usd_auto_20260608_043231_i25                   [ D]  WF=0.722  ✓ params
+  nas100usd_auto_20261005_201338_i29                   [ D]  WF=0.716  ✓ params
+  gbpjpy_auto_20261030_165551_i6                       [ D]  WF=0.705  ✓ params
+  gbpusd_auto_20261006_105308_i6                       [ D]  WF=0.694  ✓ params
+  xcuusd_auto_20260606_222204_i27                      [ D]  WF=0.683  ✓ params
+  nas100usd_auto_20260914_213856_i6                    [ D]  WF=0.679  ✓ params
+  spx500usd_auto_20260817_190519_i1                    [ D]  WF=0.665  ✓ params
+  spx500usd_auto_20261122_160237_i25                   [ D]  WF=0.664  ✓ params
+  gbpjpy_auto_20260622_173325_i5                       [ D]  WF=0.659  ✓ params
+  eurusd_auto_20260920_214552_i10                      [ D]  WF=0.639  ✓ params
+  de30eur_auto_20260623_163152_i1                      [ D]  WF=0.639  ✓ params
+  au200aud_auto_20260817_153231_i10                    [ D]  WF=0.630  ✓ params
+  audusd_auto_20260821_174731_i6                       [ D]  WF=0.613  ✓ params
+  nas100usd_auto_20261206_193106_i28                   [ D]  WF=0.612  ✓ params
+  btcusd_auto_20260708_115225_i9                       [ D]  WF=0.604  ✓ params
+  de30eur_auto_20260730_192353_i5                      [ D]  WF=0.592  ✓ params
+  nzdusd_auto_20260916_220457_i25                      [ D]  WF=0.583  ✓ params
+  de30eur_auto_20260711_193840_i19                     [ D]  WF=0.577  ✓ params
+  gbpusd_auto_20260912_161156_i25                      [ D]  WF=0.545  ✓ params
+  gbpusd_auto_20260731_000523_i5                       [ D]  WF=0.544  ✓ params
+  xcuusd_auto_20260920_201747_i5                       [ D]  WF=0.544  ✓ params
+  audusd_auto_20261011_220000_i3                       [ D]  WF=0.538  ✓ params
+  eurgbp_auto_20261115_210806_i22                      [ D]  WF=0.532  ✓ params
+  eurusd_auto_20260602_190013_i1                       [ D]  WF=0.530  ✓ params
+  audusd_auto_20260806_110126_i15                      [ D]  WF=0.527  ✓ params
+  nas100usd_auto_20260615_164540_i1                    [ D]  WF=0.519  ✓ params
+  hk33hkd_auto_20260907_173717_i12                     [ D]  WF=0.518  ✓ params
+  spx500usd_auto_20261206_173822_i28                   [ D]  WF=0.516  ✓ params
+  gbpusd_auto_20261121_160815_i3                       [ D]  WF=0.504  ✓ params
+
+Reconstructing historical returns (2024-01-01 → 2026-12-06)...
+  nas100usd_auto_20260707_232455_i9                  …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  348 active days  ann-ret=8.9%
+  nas100usd_auto_20261114_153208_i4                  …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  419 active days  ann-ret=5.4%
+  eurusd_auto_20261116_215728_i1                     … 759 daily bars  122 active days  ann-ret=3.3%
+  wticousd_auto_20260821_192825_i13                  … 756 daily bars  181 active days  ann-ret=9.2%
+  usdjpy_auto_20261117_205111_i16                    … 759 daily bars  195 active days  ann-ret=2.5%
+  eurusd_auto_20261113_193513_i18                    … 759 daily bars  306 active days  ann-ret=4.2%
+  ethusd_auto_20260717_195112_i23                    … 760 daily bars  153 active days  ann-ret=28.5%
+  xagusd_auto_20260719_072203_i16                    … 756 daily bars  391 active days  ann-ret=20.5%
+  hk33hkd_auto_20260920_175023_i15                   … 720 daily bars  270 active days  ann-ret=12.2%
+  xauusd_auto_20260611_211801_i9                     …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+756 daily bars  196 active days  ann-ret=3.2%
+  eurusd_auto_20260911_173623_i9                     …   [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+759 daily bars  377 active days  ann-ret=2.2%
+  nas100usd_auto_20260608_043231_i25                 … 757 daily bars  308 active days  ann-ret=6.7%
+  nas100usd_auto_20261005_201338_i29                 … 757 daily bars  263 active days  ann-ret=12.6%
+  gbpjpy_auto_20261030_165551_i6                     … 759 daily bars  241 active days  ann-ret=2.7%
+  gbpusd_auto_20261006_105308_i6                     … 759 daily bars  357 active days  ann-ret=4.2%
+  xcuusd_auto_20260606_222204_i27                    …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+756 daily bars  118 active days  ann-ret=13.0%
+  nas100usd_auto_20260914_213856_i6                  …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  115 active days  ann-ret=1.9%
+  spx500usd_auto_20260817_190519_i1                  … 757 daily bars  176 active days  ann-ret=9.3%
+  spx500usd_auto_20261122_160237_i25                 …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  263 active days  ann-ret=4.5%
+  gbpjpy_auto_20260622_173325_i5                     … 759 daily bars  124 active days  ann-ret=0.9%
+  eurusd_auto_20260920_214552_i10                    … 759 daily bars  198 active days  ann-ret=2.2%
+  de30eur_auto_20260623_163152_i1                    … 744 daily bars  155 active days  ann-ret=9.7%
+  au200aud_auto_20260817_153231_i10                  … 751 daily bars  150 active days  ann-ret=3.9%
+  audusd_auto_20260821_174731_i6                     …   [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+759 daily bars  288 active days  ann-ret=4.5%
+  nas100usd_auto_20261206_193106_i28                 …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  408 active days  ann-ret=5.4%
+  btcusd_auto_20260708_115225_i9                     …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+760 daily bars  382 active days  ann-ret=29.7%
+  de30eur_auto_20260730_192353_i5                    … 744 daily bars  30 active days  ann-ret=2.1%
+  nzdusd_auto_20260916_220457_i25                    … 760 daily bars  94 active days  ann-ret=3.1%
+  de30eur_auto_20260711_193840_i19                   … 744 daily bars  294 active days  ann-ret=6.7%
+  gbpusd_auto_20260912_161156_i25                    … 759 daily bars  71 active days  ann-ret=1.4%
+  gbpusd_auto_20260731_000523_i5                     … 759 daily bars  99 active days  ann-ret=1.7%
+  xcuusd_auto_20260920_201747_i5                     … 756 daily bars  152 active days  ann-ret=8.9%
+  audusd_auto_20261011_220000_i3                     … 759 daily bars  172 active days  ann-ret=2.9%
+  eurgbp_auto_20261115_210806_i22                    … 759 daily bars  206 active days  ann-ret=1.8%
+  eurusd_auto_20260602_190013_i1                     … 759 daily bars  273 active days  ann-ret=3.6%
+  audusd_auto_20260806_110126_i15                    … 759 daily bars  324 active days  ann-ret=4.3%
+  nas100usd_auto_20260615_164540_i1                  … 757 daily bars  377 active days  ann-ret=14.8%
+  hk33hkd_auto_20260907_173717_i12                   …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+720 daily bars  323 active days  ann-ret=13.6%
+  spx500usd_auto_20261206_173822_i28                 …   [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+757 daily bars  167 active days  ann-ret=3.1%
+  gbpusd_auto_20261121_160815_i3                     … 759 daily bars  83 active days  ann-ret=0.8%
+
+                                                                                                                                                                                                                  Correlation Matrix                                                                                                                                                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                       nas100us… nas100us… eurusd_a… wticousd… usdjpy_a… eurusd_a… ethusd_a… xagusd_a… hk33hkd_… xauusd_a… eurusd_a… nas100us… nas100us… gbpjpy_a… gbpusd_a… xcuusd_a… nas100us… spx500us… spx500us… gbpjpy_a… eurusd_a… de30eur_… au200aud… audusd_a… nas100us… btcusd_a… de30eur_… nzdusd_a… de30eur_… gbpusd_a… gbpusd_a… xcuusd_a… audusd_a… eurgbp_a… eurusd_a… audusd_a… nas100us… hk33hkd_… spx500us… gbpusd_a…
+nas100usd_auto_20260707_232455_i9           1.00      0.09      0.05      0.05      0.06      0.04     -0.00      0.00     -0.03      0.02      0.04      0.10     -0.02     -0.07      0.05      0.04      0.33     -0.09      0.04      0.06     -0.08      0.12      0.08     -0.01      0.10     -0.05      0.04     -0.05      0.03     -0.02      0.01      0.09     -0.03      0.05      0.04     -0.02      0.09      0.17     -0.07      0.03
+nas100usd_auto_20261114_153208_i4           0.09      1.00      0.04      0.04      0.08     -0.03      0.02     -0.02      0.02     -0.00      0.09     -0.12     -0.18     -0.03      0.16     -0.01      0.09      0.04      0.15      0.00     -0.06     -0.07     -0.02      0.03    0.75 !      0.07     -0.00     -0.06      0.06     -0.02     -0.03     -0.01     -0.00      0.04      0.04     -0.01     -0.28      0.14      0.27     -0.05
+eurusd_auto_20261116_215728_i1              0.05      0.04      1.00      0.00      0.04      0.21      0.05      0.04     -0.02      0.05      0.09      0.04     -0.01      0.08     -0.08     -0.05      0.06     -0.01      0.08     -0.00     -0.10      0.04      0.00     -0.05      0.05     -0.05      0.01     -0.02      0.01     -0.08     -0.05      0.01     -0.13      0.03     -0.05      0.08     -0.01      0.02     -0.01     -0.02
+wticousd_auto_20260821_192825_i13           0.05      0.04      0.00      1.00     -0.02     -0.01      0.01      0.04      0.08      0.01     -0.00     -0.03     -0.00      0.05      0.03      0.05      0.04     -0.05     -0.07     -0.00      0.03     -0.05     -0.06      0.09     -0.01     -0.04      0.02      0.00     -0.06      0.01      0.01      0.06     -0.02     -0.01     -0.08      0.02     -0.00     -0.01     -0.04     -0.00
+usdjpy_auto_20261117_205111_i16             0.06      0.08      0.04     -0.02      1.00      0.08      0.06     -0.02     -0.03      0.01      0.16     -0.02     -0.08     -0.05      0.05      0.03     -0.05     -0.05     -0.01     -0.07     -0.07     -0.10     -0.01     -0.03      0.08     -0.03      0.01      0.02     -0.06      0.03      0.02     -0.06     -0.03     -0.05     -0.05     -0.02     -0.10     -0.01     -0.00     -0.01
+eurusd_auto_20261113_193513_i18             0.04     -0.03      0.21     -0.01      0.08      1.00     -0.07     -0.04      0.10     -0.06     -0.00      0.02      0.03     -0.02     -0.16     -0.06      0.01     -0.01      0.06     -0.11      0.36     -0.01      0.04     -0.13     -0.05     -0.04     -0.01      0.09     -0.01      0.05      0.10      0.00     -0.03      0.07      0.01      0.12     -0.01     -0.08     -0.04      0.11
+ethusd_auto_20260717_195112_i23            -0.00      0.02      0.05      0.01      0.06     -0.07      1.00      0.02      0.02      0.05     -0.02     -0.04     -0.17     -0.02      0.03     -0.00      0.02     -0.01      0.00      0.09     -0.01     -0.06     -0.16     -0.09      0.03     -0.04     -0.03      0.02     -0.06      0.01     -0.02     -0.10      0.02     -0.03     -0.05      0.01     -0.04      0.05      0.07      0.00
+xagusd_auto_20260719_072203_i16             0.00     -0.02      0.04      0.04     -0.02     -0.04      0.02      1.00     -0.02      0.14     -0.00      0.02     -0.04     -0.03     -0.02      0.08      0.01      0.02     -0.03     -0.03     -0.01      0.03      0.06     -0.05      0.03     -0.07     -0.02     -0.00     -0.05     -0.00      0.02      0.02     -0.01     -0.01     -0.03     -0.05      0.01     -0.06     -0.08      0.01
+hk33hkd_auto_20260920_175023_i15           -0.03      0.02     -0.02      0.08     -0.03      0.10      0.02     -0.02      1.00     -0.04     -0.02      0.01      0.05     -0.04     -0.06     -0.11     -0.01      0.05      0.03      0.08      0.10     -0.05     -0.09      0.01      0.04     -0.00     -0.06      0.01     -0.08      0.03      0.03      0.01      0.06     -0.02     -0.03      0.11      0.01     -0.11     -0.01      0.03
+xauusd_auto_20260611_211801_i9              0.02     -0.00      0.05      0.01      0.01     -0.06      0.05      0.14     -0.04      1.00     -0.00      0.02     -0.02     -0.02     -0.06      0.10     -0.00     -0.01     -0.03      0.01     -0.02     -0.05     -0.00      0.03      0.02     -0.02     -0.00      0.03      0.03      0.00      0.00     -0.03      0.05     -0.03     -0.05     -0.02     -0.02      0.03      0.02      0.01
+eurusd_auto_20260911_173623_i9              0.04      0.09      0.09     -0.00      0.16     -0.00     -0.02     -0.00     -0.02     -0.00      1.00     -0.08     -0.06     -0.01      0.17     -0.01      0.09     -0.01     -0.00     -0.08     -0.25     -0.03      0.06      0.20      0.04      0.06      0.03     -0.15      0.05     -0.10     -0.17     -0.10     -0.11     -0.06      0.30     -0.05     -0.10      0.17     -0.09     -0.17
+nas100usd_auto_20260608_043231_i25          0.10     -0.12      0.04     -0.03     -0.02      0.02     -0.04      0.02      0.01      0.02     -0.08      1.00      0.14     -0.10     -0.15      0.05      0.38     -0.05      0.26      0.08     -0.03      0.22     -0.07      0.02     -0.01      0.07      0.12      0.12      0.17     -0.01     -0.01      0.09      0.01     -0.08     -0.12      0.01      0.43      0.01      0.05      0.00
+nas100usd_auto_20261005_201338_i29         -0.02     -0.18     -0.01     -0.00     -0.08      0.03     -0.17     -0.04      0.05     -0.02     -0.06      0.14      1.00      0.03     -0.02     -0.03      0.05     -0.05      0.07      0.00      0.02      0.06      0.05      0.09     -0.15     -0.07     -0.02      0.00     -0.04     -0.00      0.02      0.03      0.01      0.00      0.04      0.08      0.13     -0.06     -0.15     -0.07
+gbpjpy_auto_20261030_165551_i6             -0.07     -0.03      0.08      0.05     -0.05     -0.02     -0.02     -0.03     -0.04     -0.02     -0.01     -0.10      0.03      1.00      0.19     -0.04     -0.08      0.01      0.03     -0.02      0.02      0.04      0.10      0.01      0.00     -0.04     -0.00     -0.02      0.01     -0.07     -0.05      0.02      0.05      0.10      0.02      0.01      0.08     -0.11      0.01     -0.10
+gbpusd_auto_20261006_105308_i6              0.05      0.16     -0.08      0.03      0.05     -0.16      0.03     -0.02     -0.06     -0.06      0.17     -0.15     -0.02      0.19      1.00     -0.02     -0.04     -0.00     -0.02     -0.06     -0.15     -0.07      0.05     -0.00      0.12     -0.05     -0.03     -0.11      0.02     -0.12     -0.02     -0.12     -0.11      0.15      0.29     -0.06     -0.05      0.09     -0.01     -0.24
+xcuusd_auto_20260606_222204_i27             0.04     -0.01     -0.05      0.05      0.03     -0.06     -0.00      0.08     -0.11      0.10     -0.01      0.05     -0.03     -0.04     -0.02      1.00      0.09      0.16     -0.02      0.01     -0.11      0.09     -0.02      0.13     -0.05      0.03     -0.04     -0.00      0.08     -0.05     -0.03      0.22     -0.00     -0.02     -0.06     -0.08      0.06      0.14     -0.07     -0.08
+nas100usd_auto_20260914_213856_i6           0.33      0.09      0.06      0.04     -0.05      0.01      0.02      0.01     -0.01     -0.00      0.09      0.38      0.05     -0.08     -0.04      0.09      1.00     -0.06      0.17      0.09     -0.11      0.11     -0.02      0.03      0.09      0.04      0.01     -0.04      0.12     -0.02     -0.04     -0.00     -0.04     -0.03     -0.02     -0.01      0.16      0.08      0.01     -0.01
+spx500usd_auto_20260817_190519_i1          -0.09      0.04     -0.01     -0.05     -0.05     -0.01     -0.01      0.02      0.05     -0.01     -0.01     -0.05     -0.05      0.01     -0.00      0.16     -0.06      1.00     -0.01      0.00      0.01      0.11     -0.07      0.03     -0.11      0.01      0.14      0.02      0.03     -0.01      0.01      0.04      0.02     -0.01     -0.01      0.02      0.00     -0.03     -0.18     -0.01
+spx500usd_auto_20261122_160237_i25          0.04      0.15      0.08     -0.07     -0.01      0.06      0.00     -0.03      0.03     -0.03     -0.00      0.26      0.07      0.03     -0.02     -0.02      0.17     -0.01      1.00     -0.01     -0.05      0.07     -0.18      0.12      0.11      0.02      0.01      0.03      0.07     -0.08     -0.08     -0.01     -0.04      0.05     -0.09      0.10      0.14      0.04      0.16      0.01
+gbpjpy_auto_20260622_173325_i5              0.06      0.00     -0.00     -0.00     -0.07     -0.11      0.09     -0.03      0.08      0.01     -0.08      0.08      0.00     -0.02     -0.06      0.01      0.09      0.00     -0.01      1.00     -0.00      0.10     -0.05      0.01     -0.01     -0.02      0.00      0.03      0.05     -0.00      0.00      0.02      0.07     -0.07     -0.06      0.02      0.11      0.00      0.07     -0.09
+eurusd_auto_20260920_214552_i10            -0.08     -0.06     -0.10      0.03     -0.07      0.36     -0.01     -0.01      0.10     -0.02     -0.25     -0.03      0.02      0.02     -0.15     -0.11     -0.11      0.01     -0.05     -0.00      1.00     -0.06      0.03     -0.07     -0.07      0.01     -0.02      0.18     -0.07      0.20      0.30      0.04      0.12      0.03     -0.23      0.20     -0.06     -0.15      0.04      0.20
+de30eur_auto_20260623_163152_i1             0.12     -0.07      0.04     -0.05     -0.10     -0.01     -0.06      0.03     -0.05     -0.05     -0.03      0.22      0.06      0.04     -0.07      0.09      0.11      0.11      0.07      0.10     -0.06      1.00      0.02     -0.12     -0.01     -0.01      0.08      0.01      0.42      0.00     -0.00      0.14     -0.02      0.04     -0.11      0.01      0.23      0.09      0.01     -0.04
+au200aud_auto_20260817_153231_i10           0.08     -0.02      0.00     -0.06     -0.01      0.04     -0.16      0.06     -0.09     -0.00      0.06     -0.07      0.05      0.10      0.05     -0.02     -0.02     -0.07     -0.18     -0.05      0.03      0.02      1.00     -0.05      0.02     -0.01     -0.06      0.05     -0.01      0.01      0.03      0.06      0.00     -0.05      0.03      0.01     -0.11     -0.02     -0.05     -0.09
+audusd_auto_20260821_174731_i6             -0.01      0.03     -0.05      0.09     -0.03     -0.13     -0.09     -0.05      0.01      0.03      0.20      0.02      0.09      0.01     -0.00      0.13      0.03      0.03      0.12      0.01     -0.07     -0.12     -0.05      1.00      0.01      0.07     -0.04      0.09      0.03     -0.06     -0.11     -0.08      0.15     -0.03      0.07      0.14      0.14      0.12      0.04     -0.05
+nas100usd_auto_20261206_193106_i28          0.10    0.75 !      0.05     -0.01      0.08     -0.05      0.03      0.03      0.04      0.02      0.04     -0.01     -0.15      0.00      0.12     -0.05      0.09     -0.11      0.11     -0.01     -0.07     -0.01      0.02      0.01      1.00      0.03     -0.01     -0.09      0.09     -0.03     -0.02     -0.00     -0.01      0.00      0.04      0.01     -0.18      0.13      0.27     -0.05
+btcusd_auto_20260708_115225_i9             -0.05      0.07     -0.05     -0.04     -0.03     -0.04     -0.04     -0.07     -0.00     -0.02      0.06      0.07     -0.07     -0.04     -0.05      0.03      0.04      0.01      0.02     -0.02      0.01     -0.01     -0.01      0.07      0.03      1.00     -0.07      0.05      0.07      0.07     -0.01     -0.00     -0.06     -0.09      0.08     -0.02      0.02      0.10      0.11     -0.02
+de30eur_auto_20260730_192353_i5             0.04     -0.00      0.01      0.02      0.01     -0.01     -0.03     -0.02     -0.06     -0.00      0.03      0.12     -0.02     -0.00     -0.03     -0.04      0.01      0.14      0.01      0.00     -0.02      0.08     -0.06     -0.04     -0.01     -0.07      1.00     -0.01      0.01      0.03      0.09     -0.00      0.05     -0.06      0.01     -0.02      0.05      0.08     -0.02      0.04
+nzdusd_auto_20260916_220457_i25            -0.05     -0.06     -0.02      0.00      0.02      0.09      0.02     -0.00      0.01      0.03     -0.15      0.12      0.00     -0.02     -0.11     -0.00     -0.04      0.02      0.03      0.03      0.18      0.01      0.05      0.09     -0.09      0.05     -0.01      1.00      0.03      0.02      0.10      0.06      0.10     -0.09     -0.11      0.12      0.01      0.02      0.05      0.02
+de30eur_auto_20260711_193840_i19            0.03      0.06      0.01     -0.06     -0.06     -0.01     -0.06     -0.05     -0.08      0.03      0.05      0.17     -0.04      0.01      0.02      0.08      0.12      0.03      0.07      0.05     -0.07      0.42     -0.01      0.03      0.09      0.07      0.01      0.03      1.00     -0.02     -0.01      0.08     -0.05     -0.00      0.01     -0.01      0.08      0.09      0.03     -0.03
+gbpusd_auto_20260912_161156_i25            -0.02     -0.02     -0.08      0.01      0.03      0.05      0.01     -0.00      0.03      0.00     -0.10     -0.01     -0.00     -0.07     -0.12     -0.05     -0.02     -0.01     -0.08     -0.00      0.20      0.00      0.01     -0.06     -0.03      0.07      0.03      0.02     -0.02      1.00      0.46     -0.10      0.14     -0.03     -0.02      0.07     -0.03     -0.03      0.03      0.07
+gbpusd_auto_20260731_000523_i5              0.01     -0.03     -0.05      0.01      0.02      0.10     -0.02      0.02      0.03      0.00     -0.17     -0.01      0.02     -0.05     -0.02     -0.03     -0.04      0.01     -0.08      0.00      0.30     -0.00      0.03     -0.11     -0.02     -0.01      0.09      0.10     -0.01      0.46      1.00     -0.04      0.15     -0.05     -0.04      0.04     -0.04     -0.05      0.01      0.08
+xcuusd_auto_20260920_201747_i5              0.09     -0.01      0.01      0.06     -0.06      0.00     -0.10      0.02      0.01     -0.03     -0.10      0.09      0.03      0.02     -0.12      0.22     -0.00      0.04     -0.01      0.02      0.04      0.14      0.06     -0.08     -0.00     -0.00     -0.00      0.06      0.08     -0.10     -0.04      1.00      0.01     -0.04     -0.09      0.01      0.03     -0.07     -0.02      0.03
+audusd_auto_20261011_220000_i3             -0.03     -0.00     -0.13     -0.02     -0.03     -0.03      0.02     -0.01      0.06      0.05     -0.11      0.01      0.01      0.05     -0.11     -0.00     -0.04      0.02     -0.04      0.07      0.12     -0.02      0.00      0.15     -0.01     -0.06      0.05      0.10     -0.05      0.14      0.15      0.01      1.00     -0.06     -0.06      0.33      0.30      0.05     -0.02      0.15
+eurgbp_auto_20261115_210806_i22             0.05      0.04      0.03     -0.01     -0.05      0.07     -0.03     -0.01     -0.02     -0.03     -0.06     -0.08      0.00      0.10      0.15     -0.02     -0.03     -0.01      0.05     -0.07      0.03      0.04     -0.05     -0.03      0.00     -0.09     -0.06     -0.09     -0.00     -0.03     -0.05     -0.04     -0.06      1.00     -0.12      0.04     -0.07     -0.02      0.01      0.01
+eurusd_auto_20260602_190013_i1              0.04      0.04     -0.05     -0.08     -0.05      0.01     -0.05     -0.03     -0.03     -0.05      0.30     -0.12      0.04      0.02      0.29     -0.06     -0.02     -0.01     -0.09     -0.06     -0.23     -0.11      0.03      0.07      0.04      0.08      0.01     -0.11      0.01     -0.02     -0.04     -0.09     -0.06     -0.12      1.00     -0.12     -0.08      0.18     -0.01     -0.03
+audusd_auto_20260806_110126_i15            -0.02     -0.01      0.08      0.02     -0.02      0.12      0.01     -0.05      0.11     -0.02     -0.05      0.01      0.08      0.01     -0.06     -0.08     -0.01      0.02      0.10      0.02      0.20      0.01      0.01      0.14      0.01     -0.02     -0.02      0.12     -0.01      0.07      0.04      0.01      0.33      0.04     -0.12      1.00      0.14     -0.08      0.06      0.06
+nas100usd_auto_20260615_164540_i1           0.09     -0.28     -0.01     -0.00     -0.10     -0.01     -0.04      0.01      0.01     -0.02     -0.10      0.43      0.13      0.08     -0.05      0.06      0.16      0.00      0.14      0.11     -0.06      0.23     -0.11      0.14     -0.18      0.02      0.05      0.01      0.08     -0.03     -0.04      0.03      0.30     -0.07     -0.08      0.14      1.00     -0.00     -0.08      0.02
+hk33hkd_auto_20260907_173717_i12            0.17      0.14      0.02     -0.01     -0.01     -0.08      0.05     -0.06     -0.11      0.03      0.17      0.01     -0.06     -0.11      0.09      0.14      0.08     -0.03      0.04      0.00     -0.15      0.09     -0.02      0.12      0.13      0.10      0.08      0.02      0.09     -0.03     -0.05     -0.07      0.05     -0.02      0.18     -0.08     -0.00      1.00      0.10     -0.10
+spx500usd_auto_20261206_173822_i28         -0.07      0.27     -0.01     -0.04     -0.00     -0.04      0.07     -0.08     -0.01      0.02     -0.09      0.05     -0.15      0.01     -0.01     -0.07      0.01     -0.18      0.16      0.07      0.04      0.01     -0.05      0.04      0.27      0.11     -0.02      0.05      0.03      0.03      0.01     -0.02     -0.02      0.01     -0.01      0.06     -0.08      0.10      1.00      0.00
+gbpusd_auto_20261121_160815_i3              0.03     -0.05     -0.02     -0.00     -0.01      0.11      0.00      0.01      0.03      0.01     -0.17      0.00     -0.07     -0.10     -0.24     -0.08     -0.01     -0.01      0.01     -0.09      0.20     -0.04     -0.09     -0.05     -0.05     -0.02      0.04      0.02     -0.03      0.07      0.08      0.03      0.15      0.01     -0.03      0.06      0.02     -0.10      0.00      1.00
+
+⚠  High-correlation pairs (|corr| > 0.5):
+  nas100usd_auto_20261114_153208_i4  ↔  nas100usd_auto_20261206_193106_i28
+    corr=+0.750 (positively correlated)
+    → Consider halving allocation to 'nas100usd_auto_20261206_193106_i28' (lower WF score)
+
+──────────────────────────────────────────────────────────────────────────────────────────────────
+Strategy                               Status                   WF    Vol%    Wt% Decay         $Alloc Flags
+──────────────────────────────────────────────────────────────────────────────────────────────────
+nas100usd_auto_20260707_232455_i9      paper_trading         1.361    17.2   1.6% INSUFFICIENT $   1,638
+nas100usd_auto_20261114_153208_i4      paper_trading         1.017    20.1   0.7% DECAYED    $     703 [corr!]
+eurusd_auto_20261116_215728_i1         paper_trading         0.950     6.3   4.5% INSUFFICIENT $   4,457 [fragile]
+wticousd_auto_20260821_192825_i13      paper_trading         0.888    33.7   0.8% INSUFFICIENT $     838 [fragile]
+usdjpy_auto_20261117_205111_i16        paper_trading         0.843     9.1   1.5% DECAYED    $   1,550 [fragile]
+eurusd_auto_20261113_193513_i18        paper_trading         0.836     6.1   4.6% OK         $   4,632 [fragile]
+ethusd_auto_20260717_195112_i23        paper_trading         0.805    55.9   0.3% OK         $     303
+xagusd_auto_20260719_072203_i16        paper_trading         0.762    33.2   0.6% OK         $     594
+hk33hkd_auto_20260920_175023_i15       paper_trading         0.756    18.5   0.8% OK         $     761
+xauusd_auto_20260611_211801_i9         paper_trading         0.742    16.2   0.4% DECAYED    $     436
+eurusd_auto_20260911_173623_i9         paper_trading         0.728     7.0   4.0% OK         $   4,021
+nas100usd_auto_20260608_043231_i25     paper_trading         0.722    16.4   1.7% INSUFFICIENT $   1,719 [fragile]
+nas100usd_auto_20261005_201338_i29     paper_trading         0.716    17.6   1.6% OK         $   1,598
+gbpjpy_auto_20261030_165551_i6         paper_trading         0.705     8.6   3.3% INSUFFICIENT $   3,280
+gbpusd_auto_20261006_105308_i6         paper_trading         0.694     6.3   4.5% OK         $   4,454
+xcuusd_auto_20260606_222204_i27        paper_trading         0.683    33.0   0.2% INSUFFICIENT $     171
+nas100usd_auto_20260914_213856_i6      paper_trading         0.679    11.4   2.5% INSUFFICIENT $   2,468
+spx500usd_auto_20260817_190519_i1      paper_trading         0.665    11.3   2.5% OK         $   2,493
+spx500usd_auto_20261122_160237_i25     paper_trading         0.664    10.3   2.7% OK         $   2,738
+gbpjpy_auto_20260622_173325_i5         paper_trading         0.659     7.3   1.0% INSUFFICIENT $     964
+eurusd_auto_20260920_214552_i10        paper_trading         0.639     5.9   4.8% OK         $   4,756
+de30eur_auto_20260623_163152_i1        paper_trading         0.639    14.8   0.8% INSUFFICIENT $     764
+au200aud_auto_20260817_153231_i10      paper_trading         0.630    12.9   1.1% DECAYED    $   1,093
+audusd_auto_20260821_174731_i6         paper_trading         0.613     8.3   3.4% OK         $   3,391
+nas100usd_auto_20261206_193106_i28     paper_trading         0.612    19.1   1.5% OK         $   1,473 [corr!]
+btcusd_auto_20260708_115225_i9         paper_trading         0.604    43.3   0.5% INSUFFICIENT $     488
+de30eur_auto_20260730_192353_i5        paper_trading         0.592     6.9   4.1% INSUFFICIENT $   4,075
+nzdusd_auto_20260916_220457_i25        paper_trading         0.583     8.0   3.5% INSUFFICIENT $   3,527 [fragile]
+de30eur_auto_20260711_193840_i19       paper_trading         0.577    12.8   1.5% OK         $   1,545
+gbpusd_auto_20260912_161156_i25        paper_trading         0.545     5.3   5.3% INSUFFICIENT $   5,310
+gbpusd_auto_20260731_000523_i5         paper_trading         0.544     5.6   5.1% INSUFFICIENT $   5,058
+xcuusd_auto_20260920_201747_i5         paper_trading         0.544    23.9   1.2% INSUFFICIENT $   1,181
+audusd_auto_20261011_220000_i3         paper_trading         0.538     7.4   1.9% DECAYED    $   1,904
+eurgbp_auto_20261115_210806_i22        paper_trading         0.532     3.6   7.9% OK         $   7,913
+eurusd_auto_20260602_190013_i1         paper_trading         0.530     5.8   4.8% INSUFFICIENT $   4,828
+audusd_auto_20260806_110126_i15        paper_trading         0.527     7.6   3.7% OK         $   3,720 [fragile]
+nas100usd_auto_20260615_164540_i1      paper_trading         0.519    20.8   1.4% INSUFFICIENT $   1,358
+hk33hkd_auto_20260907_173717_i12       paper_trading         0.518    21.8   1.3% OK         $   1,295
+spx500usd_auto_20261206_173822_i28     paper_trading         0.516    13.6   2.1% INSUFFICIENT $   2,072
+gbpusd_auto_20261121_160815_i3         paper_trading         0.504     6.4   4.4% INSUFFICIENT $   4,432
+──────────────────────────────────────────────────────────────────────────────────────────────────
+TOTAL                                                                      100.0%            $ 100,000
+
+──────────────────────────────────────────────────
+  Portfolio Summary  (2024-01-01 → 2026-12-06)
+──────────────────────────────────────────────────
+  Annualised return : +4.28%
+  Annualised vol    : 1.06%
+  Portfolio Sharpe  : 4.028
+  Max drawdown      : -0.46%
+──────────────────────────────────────────────────
+
+✓ Wrote /tmp/state40_invvol.json
+  live_test.py picks these up on its next evaluated bar.
+
+STATE /tmp/state40_invvol.json n=40 weighting=invvol min=0.0017 max=0.0791 sum=1.000

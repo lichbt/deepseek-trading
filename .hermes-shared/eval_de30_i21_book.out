@@ -1,0 +1,24 @@
+=== de30eur_auto_20261128_165228_i21 ===
+status=paper_trading  tf=D  archetype=macro
+rationale: When the US curve steepens (us10y2y rising) while US real yields fall, the Fed is easing into a steeper term premium — this compresses the euro-area risk premium relative to Bunds and mechanically lifts DAX bank/cyclical earnings expectations; the reverse (flattening + rising real yields) drains DAX.
+IS/WF/HO: 0.79/0.55/0.83   PASS (D) | DSR=0.02(desc) | conc=64%
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  49%  long  42%  Sharpe  0.65  totRet    120%  conc  48%  +yrs  8/12  12mo ret +15.4%  26ytd ret +12.9%  maxDD  -26%
+RECENT30/36mo OK entries=30/202 since=2025-06-08 [entries] bars=382 ret=+20.8% GT=1.25 minGT=0.27
+per-year: {2015: 5, 2016: 6, 2017: -4, 2018: 10, 2019: 28, 2020: -10, 2021: -13, 2022: 29, 2023: 12, 2024: -8, 2025: 26, 2026: 13}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/3033)
+
+-- long/short split --
+LONG   in-mkt  21%  long 100%  Sharpe  0.33  totRet     28%  conc 163%  +yrs  6/12  12mo ret  +5.9%  26ytd ret  +3.6%  maxDD  -14%
+SHORT  in-mkt  28%  long   0%  Sharpe  0.56  totRet     72%  conc  71%  +yrs  8/12  12mo ret  +9.0%  26ytd ret  +9.0%  maxDD  -20%
+
+-- CURATION: new instrument — correlation vs whole book --
+  top |corr| both-in-mkt: [(0.28, 'HK33_HKD'), (0.26, 'NAS100_USD'), (-0.21, 'EUR_USD'), (-0.2, 'NAS100_USD'), (0.17, 'NAS100_USD')]
+  max |corr|: full 0.15  both-in-mkt 0.28
+       HK33_HKD/i12 full=+0.15 both-in-mkt=+0.28 same-dir=78% n=636  RECENT30/36mo OK entries=30/138 since=2024-08-11 [entries] bars=571 ret=+50.8% GT=1.37 minGT=0.26
+       NAS100_USD/_i6 full=+0.06 both-in-mkt=+0.26 same-dir=68% n=300  RECENT30/36mo INSUFFICIENT in-window=16/30 (of 75 lifetime)
+       EUR_USD/_i1 full=-0.07 both-in-mkt=-0.21 same-dir=43% n=266  RECENT30/36mo INSUFFICIENT in-window=25/30 (of 113 lifetime)
+       NAS100_USD/i29 full=-0.07 both-in-mkt=-0.20 same-dir=43% n=378  RECENT30/36mo OK entries=30/461 since=2026-04-01 [entries] bars=177 ret=+19.3% GT=2.00 minGT=0.36
+       NAS100_USD/_i1 full=+0.06 both-in-mkt=+0.17 same-dir=47% n=652  RECENT30/36mo INSUFFICIENT in-window=15/30 (of 60 lifetime)

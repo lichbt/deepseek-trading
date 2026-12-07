@@ -1,0 +1,68 @@
+rules       daily -3.0%  total -10.0% (underwater)  consistency 50%  targets [0.1, 0.05]
+guard       halt -2.40%  slip 0.40%  p_miss 10%  post-halt flat 0d
+paths       20000  block 10
+input       b38_current: 759 daily returns, worst -2.89%
+input       b38_proposed: 759 daily returns, worst -2.95%
+input       i21_39_current: 759 daily returns, worst -2.30%
+input       i21_39_proposed: 759 daily returns, worst -2.35%
+
+--- guard: none ---
+  b38_current | pass  97.81%  DQ-daily  0.00%  DQ-total  2.19%  timeout  0.00%  | days med  173  p75  240  p95  369
+           | maxDD  med  -4.42%  p95  -8.65%  p99 -10.24%  WORST -11.98%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.57  p5  1.22  p95  2.62  MAX 14.16
+  b38_proposed | pass  98.11%  DQ-daily  0.00%  DQ-total  1.90%  timeout  0.00%  | days med  154  p75  211  p95  322
+           | maxDD  med  -4.14%  p95  -8.42%  p99 -10.23%  WORST -12.63%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.64  p5  1.25  p95  2.77  MAX 11.16
+  i21_39_current | pass  96.77%  DQ-daily  0.00%  DQ-total  3.23%  timeout  0.00%  | days med  170  p75  237  p95  367
+           | maxDD  med  -4.41%  p95  -9.20%  p99 -10.37%  WORST -11.79%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.55  p5  1.20  p95  2.60  MAX 13.25
+  i21_39_proposed | pass  97.27%  DQ-daily  0.00%  DQ-total  2.73%  timeout  0.00%  | days med  153  p75  209  p95  321
+           | maxDD  med  -4.17%  p95  -8.97%  p99 -10.36%  WORST -11.63%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.61  p5  1.23  p95  2.73  MAX 10.05
+
+--- guard: perfect ---
+  b38_current | pass  97.97%  DQ-daily  0.00%  DQ-total  2.03%  timeout  0.00%  | days med  171  p75  239  p95  367
+           | maxDD  med  -4.14%  p95  -8.58%  p99 -10.21%  WORST -11.53%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.58  p5  1.22  p95  2.63  MAX 14.16
+  b38_proposed | pass  98.17%  DQ-daily  0.00%  DQ-total  1.82%  timeout  0.00%  | days med  153  p75  209  p95  320
+           | maxDD  med  -4.09%  p95  -8.36%  p99 -10.22%  WORST -12.13%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.64  p5  1.26  p95  2.77  MAX 11.16
+  i21_39_current | pass  96.77%  DQ-daily  0.00%  DQ-total  3.23%  timeout  0.00%  | days med  170  p75  237  p95  367
+           | maxDD  med  -4.41%  p95  -9.20%  p99 -10.37%  WORST -11.79%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.55  p5  1.20  p95  2.60  MAX 13.25
+  i21_39_proposed | pass  97.27%  DQ-daily  0.00%  DQ-total  2.73%  timeout  0.00%  | days med  153  p75  209  p95  321
+           | maxDD  med  -4.17%  p95  -8.97%  p99 -10.36%  WORST -11.63%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.61  p5  1.23  p95  2.73  MAX 10.05
+
+--- guard: slipped ---
+  b38_current | pass  97.83%  DQ-daily  0.00%  DQ-total  2.17%  timeout  0.00%  | days med  172  p75  240  p95  370
+           | maxDD  med  -4.42%  p95  -8.64%  p99 -10.22%  WORST -11.90%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.57  p5  1.22  p95  2.63  MAX 14.16
+  b38_proposed | pass  98.11%  DQ-daily  0.00%  DQ-total  1.89%  timeout  0.00%  | days med  154  p75  211  p95  321
+           | maxDD  med  -4.13%  p95  -8.39%  p99 -10.22%  WORST -12.49%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.64  p5  1.25  p95  2.77  MAX 11.16
+  i21_39_current | pass  96.77%  DQ-daily  0.00%  DQ-total  3.23%  timeout  0.00%  | days med  170  p75  237  p95  367
+           | maxDD  med  -4.41%  p95  -9.20%  p99 -10.37%  WORST -11.79%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.55  p5  1.20  p95  2.60  MAX 13.25
+  i21_39_proposed | pass  97.27%  DQ-daily  0.00%  DQ-total  2.73%  timeout  0.00%  | days med  153  p75  209  p95  321
+           | maxDD  med  -4.17%  p95  -8.97%  p99 -10.36%  WORST -11.63%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.61  p5  1.23  p95  2.73  MAX 10.05
+
+--- guard: leaky (p_miss 10%) ---
+  b38_current | pass  97.82%  DQ-daily  0.00%  DQ-total  2.18%  timeout  0.00%  | days med  172  p75  239  p95  370
+           | maxDD  med  -4.41%  p95  -8.64%  p99 -10.22%  WORST -11.97%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.57  p5  1.22  p95  2.64  MAX 14.16
+  b38_proposed | pass  98.11%  DQ-daily  0.00%  DQ-total  1.89%  timeout  0.00%  | days med  154  p75  209  p95  320
+           | maxDD  med  -4.15%  p95  -8.37%  p99 -10.23%  WORST -12.49%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.64  p5  1.26  p95  2.77  MAX 11.16
+  i21_39_current | pass  96.77%  DQ-daily  0.00%  DQ-total  3.23%  timeout  0.00%  | days med  170  p75  237  p95  367
+           | maxDD  med  -4.41%  p95  -9.20%  p99 -10.37%  WORST -11.79%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.55  p5  1.20  p95  2.60  MAX 13.25
+  i21_39_proposed | pass  97.27%  DQ-daily  0.00%  DQ-total  2.73%  timeout  0.00%  | days med  153  p75  209  p95  321
+           | maxDD  med  -4.17%  p95  -8.97%  p99 -10.36%  WORST -11.63%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.61  p5  1.23  p95  2.73  MAX 10.05
+
+  NOTE truncation only ever HELPS here. The real breaker also fires on
+  days that dip past the halt intraday and would have closed green,
+  locking the loss and paying a full set of re-entries. Not modelled —
+  every guarded figure above is better than reality.

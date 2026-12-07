@@ -1,0 +1,76 @@
+{
+  "generated": "2026-12-07",
+  "book": "ds81 deployed pipeline.db copy (38 sleeves), portfolio_state.json",
+  "window": "2024-01-01..2026-12-06",
+  "venue": "ctrader",
+  "risk": 0.005,
+  "max_risk": 0.02,
+  "cluster_cap": 99,
+  "method": "oanda_book_simulator.simulate, charge_swap + charge_spread, monday_reentry=1; delta = policy ON minus policy OFF",
+  "caveats": [
+    "roll-flat is modelled cost-only: the position is left on the books through the roll, so the live 21:40->01:15 flat window is unpriced",
+    "weekend-flat re-entry fills at the Sunday-stamped bar open; live fills at the 01:15 UTC pass, 3h15 later, so the live figure is worse",
+    "2024-2026 is a bull tape; weekend exposure sign is regime-dependent"
+  ],
+  "roll_flat": {
+    "live_scope": "NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,BTC_USD,ETH_USD,EUR_USD,AUD_USD,GBP_USD,GBP_JPY,AU200_AUD,SPX500_USD,WTICO_USD",
+    "total_net_usd": 20794,
+    "note": "entire gain is WTICO (+21428); the 12 default-scope sleeves are net -634 without it",
+    "per_instrument_net_usd": {
+      "WTICO_USD": 21428,
+      "DE30_EUR": 1239,
+      "AU200_AUD": 712,
+      "XAG_USD": 675,
+      "NAS100_USD": 536,
+      "XAU_USD": 535,
+      "SPX500_USD": 251,
+      "GBP_JPY": 55,
+      "GBP_USD": -156,
+      "ETH_USD": -285,
+      "BTC_USD": -972,
+      "EUR_USD": -1029,
+      "AUD_USD": -1460
+    },
+    "ratio_below_1": {
+      "GBP_JPY": 0.88, "ETH_USD": 0.85, "BTC_USD": 0.66,
+      "EUR_USD": 0.61, "AUD_USD": 0.46, "GBP_USD": 0.42
+    },
+    "ratio_source": "scripts/rollflat_screen.py, 2026-12-07"
+  },
+  "weekend_flat": {
+    "live_scope": "SPX500_USD,XAG_USD,XCU_USD,BTC_USD,ETH_USD",
+    "total_pnl_delta_usd": -221672,
+    "note": "fees are rounding error (~+1400); the loss is foregone weekend exposure",
+    "per_instrument_pnl_delta_usd": {
+      "BTC_USD": -216938,
+      "XAG_USD": -4555,
+      "XCU_USD": -3349,
+      "ETH_USD": -1338,
+      "SPX500_USD": 5327,
+      "other_33_sizing_cascade": -719
+    }
+  },
+  "proposed_scope": {
+    "roll_flat": "NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,SPX500_USD,WTICO_USD",
+    "weekend_flat": "SPX500_USD",
+    "removed_roll_flat": ["AUD_USD", "EUR_USD", "GBP_USD", "GBP_JPY", "BTC_USD", "ETH_USD"],
+    "removed_weekend_flat": ["BTC_USD", "ETH_USD", "XAG_USD", "XCU_USD"]
+  },
+  "monte_carlo": {
+    "tool": "scripts/prop_guarded_mc.py --total-mode underwater --paths 20000 --risk-stats",
+    "curves": {"current": "/tmp/curve_current.csv", "proposed": "/tmp/curve_proposed.csv"},
+    "sim": {
+      "current": {"end_equity": 178143, "return_pct": 78.14, "worst_day_pct": -2.89, "max_dd_pct": -6.26},
+      "proposed": {"end_equity": 192339, "return_pct": 92.34, "worst_day_pct": -2.95, "max_dd_pct": -7.07}
+    },
+    "guard_perfect": {
+      "current": {"pass": 0.9797, "dq_total": 0.0203, "days_med": 171, "maxdd_p95": -0.0858, "maxdd_worst": -0.1153},
+      "proposed": {"pass": 0.9817, "dq_total": 0.0182, "days_med": 153, "maxdd_p95": -0.0836, "maxdd_worst": -0.1213}
+    },
+    "guard_none": {
+      "current": {"pass": 0.9781, "dq_total": 0.0219, "days_med": 173, "maxdd_p99": -0.1024, "maxdd_worst": -0.1198},
+      "proposed": {"pass": 0.9811, "dq_total": 0.0190, "days_med": 154, "maxdd_p99": -0.1023, "maxdd_worst": -0.1263}
+    },
+    "verdict": "proposed is better on pass (98.1 vs 97.9%), total DQ (1.82 vs 2.03%), and median days (153 vs 171); worse only on the 1-in-100 worst path (-12.1% vs -11.5%). Acceptable, not a free lunch."
+  }
+}

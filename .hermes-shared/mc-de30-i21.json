@@ -1,0 +1,35 @@
+{
+  "generated": "2026-12-07",
+  "sleeve": "de30eur_auto_20261128_165228_i21",
+  "instrument": "DE30_EUR",
+  "setup": {
+    "weighting": "equal (repo .env WEIGHTING=equal), 39 sleeves at 0.025641 each",
+    "decay": "runtime decay_multiplier ON (sizes every entry); Kelly OFF (kelly_policy.ENABLED=False); portfolio decay_conviction trim bypassed by the equal branch",
+    "venue": "ctrader, charge_swap + charge_spread, monday_reentry=1, risk 0.005, max_risk 0.02, CLUSTER_CAP 99",
+    "window": "2024-01-01..2026-12-06",
+    "db": "/tmp/ds81_39.db = 38 deployed sleeves + candidate as paper_trading"
+  },
+  "sim": {
+    "b38_current": {"return_pct": 78.14, "worst_day_pct": -2.89, "max_dd_pct": -6.26},
+    "b38_proposed": {"return_pct": 92.34, "worst_day_pct": -2.95, "max_dd_pct": -7.07},
+    "i21_39_current": {"return_pct": 78.08, "worst_day_pct": -2.30, "max_dd_pct": -6.87},
+    "i21_39_proposed": {"return_pct": 92.35, "worst_day_pct": -2.35, "max_dd_pct": -7.72}
+  },
+  "mc_guard_perfect": {
+    "b38_current": {"pass": 0.9797, "dq_total": 0.0203, "days_med": 171, "maxdd_p95": -0.0858, "maxdd_p99": -0.1021, "worst": -0.1153},
+    "b38_proposed": {"pass": 0.9817, "dq_total": 0.0182, "days_med": 153, "maxdd_p95": -0.0836, "maxdd_p99": -0.1022, "worst": -0.1213},
+    "i21_39_current": {"pass": 0.9677, "dq_total": 0.0323, "days_med": 170, "maxdd_p95": -0.0920, "maxdd_p99": -0.1037, "worst": -0.1179},
+    "i21_39_proposed": {"pass": 0.9727, "dq_total": 0.0273, "days_med": 153, "maxdd_p95": -0.0897, "maxdd_p99": -0.1036, "worst": -0.1163}
+  },
+  "delta_vs_38_proposed": {
+    "pass_pp": -0.90,
+    "dq_total_pp": 0.91,
+    "maxdd_p95_pp": -0.61,
+    "worst_path_pp": 0.50,
+    "worst_day_pp": 0.60,
+    "return_pp": 0.01,
+    "note": "return flat, daily tail and single worst path improve, but pass down ~1pp and total-DQ paths up ~50% relative"
+  },
+  "verdict": "REJECT on prop economics, despite the daily-wall improvement. Pass 98.17% -> 97.27%, total-DQ 1.82% -> 2.73%. It helps the instant-DQ wall (worst day -2.95% -> -2.35%) and the 1-in-100 path (-12.13% -> -11.63%), which is why it is closer than the i28 pair, but it is not a keeper under the evaluate-mode curation rule: it still does not dominate any of the three DE30 incumbents.",
+  "if_overruled": "run it on the proposed carry scope only, expect ~1pp pass cost; it lowers worst-day margin which is the constraint that actually binds live"
+}
