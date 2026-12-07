@@ -110,7 +110,11 @@ def live_weights():
 def rows(con, with_bt=True):
     book = live_weights()
     out = []
-    for r in con.execute(SQL):
+    # Schema drift: the research DB never got strategies.refine_depth (only the
+    # full book DB has it). Select a NULL placeholder rather than crashing.
+    cols = {c[1] for c in con.execute("PRAGMA table_info(strategies)")}
+    sql = SQL if 'refine_depth' in cols else SQL.replace('s.refine_depth,', 'NULL AS refine_depth,')
+    for r in con.execute(sql):
         (sid, instr, tf, status, archetype, created, anomaly, slot, depth,
          gt_is, gt_wf, gt_ho, final_status, torture, tested,
          r12, sharpe, maxdd, inmkt, tot_ret, decay, entries, near_miss,
