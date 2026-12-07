@@ -71,11 +71,17 @@ def _f(v, nd=3):
     return None if v is None or not math.isfinite(v) else round(float(v), nd)
 
 
-def backtest(sid):
-    """Full-sample backtest of one sleeve, reusing evaluate_strategy's reconstruction."""
+def backtest(sid, con=None):
+    """Full-sample backtest of one sleeve, reusing evaluate_strategy's reconstruction.
+
+    `con` lets a row be replayed from ANOTHER DB: the 38 deployed sleeves live in
+    the book DB only and their code is not in the current research DB, so the code
+    comes from a full-history snapshot (`--code-db`). Same reconstruction, so the
+    curve is comparable to a research row's.
+    """
     import evaluate_strategy as E
 
-    con = E._conn()
+    con = con or E._conn()
     st = E.load(sid, con)
     if not st:
         return None
@@ -318,7 +324,7 @@ function chart(c){
 }
 function detail(r){
   const b = r.bt;
-  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — this row comes from the book DB, not the research DB':'no backtest for this sleeve'}</td></tr>`;
+  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — this row comes from the book DB and its code is not in the research DB (pass --code-db)':'no backtest for this sleeve'}</td></tr>`;
   if(b.error) return `<tr class="detail"><td colspan="15" class="neg">backtest failed: ${b.error}</td></tr>`;
   const years = Object.entries(b.years).map(([k,v])=>`${k} <i class="${v<0?'neg':''}">${pct(v)}</i>`).join(' ');
   return `<tr class="detail"><td colspan="15"><div class="dgrid">
@@ -461,6 +467,9 @@ def main():
     ap.add_argument("--book-db", metavar="PATH",
                     help="read-only DB that supplies the deploy tab (e.g. a copy of ds81's "
                          "/srv/ctrader/data/pipeline.db); default: $BOOK_DB")
+    ap.add_argument("--code-db", metavar="PATH",
+                    help="full-history DB that supplies the code for sleeves missing from "
+                         "the research DB, so the deploy tab has curves; default: $CODE_DB")
     args = ap.parse_args()
     con = sqlite3.connect(DB)
     data = rows(con, with_bt=not args.no_backtest)
@@ -474,6 +483,26 @@ def main():
         finally:
             bcon.close()
         data = classify(data)     # book rows change the deploy/archived split
+
+    # The book's code is not in the research DB, so replay it from the snapshot.
+    # One connection for all rows; failures stay per-row and never kill the page.
+    code_db = args.code_db or os.getenv("CODE_DB")
+    if code_db and not args.no_backtest:
+        if not os.path.exists(code_db):
+            print(f"  [code-db] {code_db} not found — deploy rows get no curve")
+        else:
+            ccon = sqlite3.connect(f"file:{code_db}?mode=ro", uri=True)
+            ccon.row_factory = sqlite3.Row
+            try:
+                for r in data:
+                    if r["bt"] is not None:
+                        continue
+                    try:
+                        r["bt"] = backtest(r["id"], ccon)
+                    except Exception as exc:
+                        r["bt"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+            finally:
+                ccon.close()
     path = render(data)
     tabs = {t: sum(1 for r in data if r["tab"] == t) for t in ("deploy", "recent", "archived")}
     print(f"{len(data)} sleeves ({tabs['deploy']} deploy / {tabs['recent']} recent / "
