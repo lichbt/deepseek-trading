@@ -264,6 +264,7 @@ footer{color:var(--mut);padding:0 22px 30px;font-size:11px}
 .tab.on{color:var(--fg);border-bottom-color:var(--bg);background:#1b222c}
 button.done{margin-left:8px;background:transparent;color:var(--mut);border:1px solid var(--line);border-radius:5px;padding:0 6px;font:inherit;font-size:11px;cursor:pointer}
 button.done:hover{color:var(--ok);border-color:var(--ok)}
+.note{margin:10px 22px 0;padding:8px 12px;border:1px solid var(--warn);border-radius:6px;background:#241d08;color:var(--warn);font-size:12px}
 """
 
 JS = """
@@ -359,7 +360,7 @@ function toggle(el){
   el.insertAdjacentHTML('afterend', detail(r));
 }
 function markDone(sid){
-  if(!SERVED){ alert('This page is static — run: python scripts/passed_dashboard.py --serve'); return; }
+  if(!SERVED){ alert('Static copy: run ./scripts/sync_passed_dashboard.sh --serve and use the printed URL.'); return; }
   fetch('/done/'+encodeURIComponent(sid), {method:'POST'})
     .then(r=>{ if(!r.ok) throw new Error(r.status); location.reload(); })
     .catch(e=>alert('mark failed: '+e.message));
@@ -427,6 +428,7 @@ def render(data, served=False):
 <header><h1>Passed sleeves</h1>
 <div class="sub">deepseek-oanda-trading · deploy = book · recent = passed, unreviewed · archived = retired or marked done · book membership from portfolio_state.json · <span id="count"></span></div></header>
 <div class="tiles">{tiles}</div>
+{'' if served else '<div class="note">static copy — the <b>done</b> button is inert here. Run <code>scripts/sync_passed_dashboard.sh --serve</code> (or <code>--open</code>) and use the URL it prints.</div>'}
 <div class="tabs" id="tabs"></div>
 <div class="bar">
 <input id="q" placeholder="filter id / instrument / status / anomaly">
@@ -469,7 +471,7 @@ def check(data, html):
     print(f"check ok ({len(data)} sleeves)")
 
 
-def serve(data, port):
+def serve(data, port, open_browser=False):
     """Serve the page and accept POST /done/<id>.
 
     The only writable surface is reports/passed_done.json; the DB stays read-only
@@ -511,8 +513,20 @@ def serve(data, port):
         def log_message(self, *a):
             pass
 
-    with socketserver.TCPServer(("127.0.0.1", port), Handler) as srv:
-        print(f"serving http://127.0.0.1:{port}/ — ctrl-c to stop")
+    class Server(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    try:
+        srv = Server(("127.0.0.1", port), Handler)
+    except OSError:                     # port taken by a stale run: take any port
+        srv = Server(("127.0.0.1", 0), Handler)
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    print(f"serving {url} — ctrl-c to stop", flush=True)
+    if open_browser:
+        import webbrowser
+        webbrowser.open(url)
+    with srv:
         srv.serve_forever()
 
 def main():
@@ -546,12 +560,9 @@ def main():
           f"{tabs['archived']} archived) -> {path}")
     if args.check:
         check(data, path.read_text())
-    if args.serve:
-        serve(data, args.port)
+    if args.serve or args.open:
+        serve(data, args.port, open_browser=args.open)
         return
-    if args.open:
-        import webbrowser
-        webbrowser.open(path.as_uri())
 
 
 if __name__ == "__main__":
