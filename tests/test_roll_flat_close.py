@@ -98,6 +98,14 @@ class TestTheClosePass:
 
             def close_position(self, pos_id, units, side):
                 return {'ord_status': '2'} if ok else {'ord_status': '8'}
+
+            def place_stop(self, pos_id, units, side, stop_px):
+                # flatten_all re-attaches the stop it cancelled when a close is
+                # rejected. Without this the reject path died on AttributeError
+                # and the test still passed, so the reason it reported was the
+                # exception instead of the broker's refusal — and alert_flat_failure
+                # sent that fixture text to Telegram.
+                return {'ord_status': '0', 'ref': pos_id}
         return {'fix': {i: _Ad() for i in ('NAS100_USD', 'XAG_USD')},
                 'price': {}, 'equity': lambda: 100_000.0}
 
@@ -154,6 +162,9 @@ class TestTheClosePass:
         closed, failed = fr.roll_flat_close(book, self._adapters(ok=False), True,
                                             now=utc('2026-08-11T20:52:00'))
         assert closed == [] and [s for s, _ in failed] == ['nas100_x']
+        why = failed[0][1]
+        assert 'close rejected' in why and 'stop re-attached' in why, why
+        assert 'AttributeError' not in why, why
         assert book['nas100_x']['pos_id'] == 'P1'
         assert book['nas100_x']['signal'] == 1        # NOT FLAT(0): still owned
         assert fr._read_roll_flat_latch() is None

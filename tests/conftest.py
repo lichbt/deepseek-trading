@@ -30,6 +30,30 @@ def _reset_token_owner_flag(monkeypatch):
     monkeypatch.delenv('CTRADER_NO_REFRESH', raising=False)
 
 @pytest.fixture(autouse=True)
+def _no_telegram_from_tests(monkeypatch):
+    """A test run must never page a human.
+
+    `fix_runner.flatten_all` reports a rejected pre-roll close through
+    `_alert_flat_failure`, which imports and calls `telegram_bot.notify` — and
+    `test_roll_flat_close` drives that path with fixtures. A plain pytest run
+    therefore delivered a real "1 close(s) REJECTED on 2026-08-11" alert built
+    entirely from test data (`nas100_x: AttributeError(...)`). The day in the
+    message comes from the fixture clock, so every run re-sent that same alert.
+
+    Tests that assert on notify/notify_html monkeypatch them themselves and
+    still win, because their setattr runs after this fixture.
+    """
+    try:
+        import telegram_bot
+    except Exception:
+        yield
+        return
+    monkeypatch.setattr(telegram_bot, 'notify', lambda *a, **k: True)
+    monkeypatch.setattr(telegram_bot, 'notify_html', lambda *a, **k: True)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_provider_breaker():
     try:
         import auto_research as ar
