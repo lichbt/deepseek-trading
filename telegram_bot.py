@@ -56,6 +56,14 @@ def _load_researcher_prompt() -> str:
 
 def _send_raw(text: str, parse_mode: str = 'HTML') -> bool:
     """Send a message to the configured chat. Returns True on success."""
+    if os.getenv('PYTEST_CURRENT_TEST'):
+        # A test run must never page a human. 2026-12-08: the suite sent a real
+        # '[roll-flat] 1 close(s) REJECTED on 2026-08-11 ... nas100_x:
+        # AttributeError(...)' from a fixture-driven test, on every run — and
+        # again from any checkout that had not pulled the test-side stub.
+        # Guard the SEND, not each caller: a module that binds notify_html at
+        # import time never sees a monkeypatched telegram_bot attribute.
+        return False
     if not _enabled:
         return False
     try:

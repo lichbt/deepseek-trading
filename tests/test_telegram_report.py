@@ -46,3 +46,25 @@ def test_early_stop_is_flagged_not_hidden(monkeypatch):
     # target-reached early stop leaves iterations > accounted; say so
     body = _render(monkeypatch, iterations=31)
     assert 'unaccounted' in body
+
+
+def test_a_test_run_never_reaches_the_telegram_api(monkeypatch):
+    """2026-12-08: the suite sent a REAL alert from fixtures.
+
+    `test_roll_flat_close` drives fix_runner's rejected-close path, which calls
+    `_alert_flat_failure` → telegram_bot.notify. Every suite run delivered
+    '1 close(s) REJECTED on 2026-08-11 ... nas100_x: ...' to the real chat, and
+    kept doing it from checkouts that had not pulled the test-side fix.
+
+    Pytest sets PYTEST_CURRENT_TEST for the duration of every test, so the send
+    itself must refuse — even with live credentials loaded, and even for a
+    module that bound `notify_html` at import time before any monkeypatch.
+    """
+    calls = []
+    monkeypatch.setattr(tb, '_enabled', True)
+    monkeypatch.setattr(
+        tb.requests, 'post',
+        lambda *a, **k: calls.append(a) or type('R', (), {'status_code': 200})())
+    assert tb.notify('ping') is False
+    assert tb.notify_html('<b>ping</b>') is False
+    assert calls == [], 'a test run touched the Telegram API'
