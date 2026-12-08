@@ -144,3 +144,22 @@ def _isolate_rotation_counters(tmp_path_factory):
     for n, v in saved.items():
         if v is not None:
             setattr(ar, n, v)
+
+@pytest.fixture(autouse=True)
+def _no_live_saturation(monkeypatch, tmp_path):
+    """Point `steering._read_saturation` at a file that cannot exist.
+
+    `steering.load()` ends with `_apply_saturation()`, which divides bucket and
+    instrument weights by meta_review's LIVE `.auto-research-logs/saturation.json`.
+    That file is machine state, not code: on 2026-12-07 it held
+    `bucket_divisor.macro = 8`, which turned a parsed `macro: 6` into 1 and made
+    `test_steering.py::TestBucketWeights::test_unknown_bucket_and_bad_value_are_dropped`
+    fail only in the working repo — a clean worktree passed. The same leak drove
+    `test_auto_research.py::...distinct_pair_mechanisms` (damped buckets reshape
+    the slot deal, so PAIR slots outnumbered the mechanism pool).
+
+    The path is read at CALL time (`steering._saturation_path`), so the env var is
+    enough — no reload. A test that actually wants damping sets `SATURATION_PATH`
+    itself and writes the file; this fixture only removes the accidental input.
+    """
+    monkeypatch.setenv('SATURATION_PATH', str(tmp_path / 'no-saturation.json'))
