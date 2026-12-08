@@ -122,3 +122,37 @@ class TestReportTargetsTheFundedAccount:
         old = _t.time() - (hourly_report.FIX_STATE_MAX_AGE_H + 1) * 3600
         _os.utime(f, (old, old))
         assert hourly_report.build_fix_section() == ''
+
+
+class TestStandbyPodGuardIsNotTheFundedAccount:
+    """The pod is scaled to 0, so its guard file cannot be the live account.
+
+    Measured 2026-12-08: the report showed $103,615 / -0.20% day / -2.53% total,
+    which is exactly the pod's snapshot from 2026-12-01T05:57Z (cutover), while
+    ds81 was at -0.96% day / -3.36% total. Stale by 6 days and presented as live.
+    """
+
+    NOW = None  # set per test; module import must not freeze a clock
+
+    def _now(self):
+        from datetime import datetime, timezone
+        return datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
+
+    def test_fresh_snapshot_counts_as_live(self):
+        st = {'last_updated': '2026-12-08T16:59:00+00:00', 'last_nav': 103000}
+        assert not hourly_report._pod_guard_stale(st, self._now())
+
+    def test_cutover_snapshot_is_stale(self):
+        st = {'last_updated': '2026-12-01T05:57:36.158690+00:00',
+              'last_nav': 103615.42}
+        assert hourly_report._pod_guard_stale(st, self._now())
+
+    def test_missing_timestamp_cannot_prove_liveness(self):
+        assert hourly_report._pod_guard_stale({}, self._now())
+        assert hourly_report._pod_guard_stale(None, self._now())
+
+    def test_frozen_section_prints_no_account_figures(self):
+        st = {'last_updated': '2026-12-01T05:57:36+00:00'}
+        out = hourly_report._frozen_prop_section(st)
+        assert 'frozen at 2026-12-01T05:57:36+00:00' in out
+        assert '$' not in out, 'a stale NAV must not read as the funded account'

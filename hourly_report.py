@@ -67,6 +67,33 @@ def _age_str(dt) -> str:
     return f'{secs / 86400:.1f}d ago'
 
 
+POD_GUARD_MAX_AGE_H = 6   # the runner samples guard every 60s; older = not running
+
+
+def _pod_guard_stale(state, now=None) -> bool:
+    """Is this guard snapshot still the funded account?
+
+    After the 2026-12-01 ds81 cutover the standby pod's file stopped at
+    2026-12-01T05:57Z, and the 4h report kept printing its NAV under a
+    "Prop (ctrader)" heading — -0.20% day / -2.53% total while ds81 was at
+    -0.96% / -3.36%. A snapshot without a timestamp proves nothing, so it is
+    stale too. The pod writes every 60s, so an hour would already be generous;
+    6h leaves room for a report that runs while the pod is restarting.
+    """
+    dt = _parse_dt((state or {}).get('last_updated'))
+    if dt is None:
+        return True
+    ref = now or datetime.now(timezone.utc)
+    return (ref - dt).total_seconds() > POD_GUARD_MAX_AGE_H * 3600
+
+
+def _frozen_prop_section(state, venue='ctrader') -> str:
+    ts = (state or {}).get('last_updated')
+    return (f'🛡 <b>Prop</b> ({venue}) — no live account read\n'
+            f'  guard snapshot frozen at {ts or "unknown timestamp"} '
+            f'({_age_str(_parse_dt(ts))})')
+
+
 def _instrument_from_id(sid: str) -> str:
     """Best-effort instrument label from a strategy id like 'nzdusd_auto_...'."""
     base = sid.split('_auto_')[0] if '_auto_' in sid else sid.split('_')[0]
@@ -340,6 +367,14 @@ def build_report() -> str:
             # Render the funded account from the POD's guard snapshot; never call
             # the broker, because an hourly refresh here revokes the pod's pair.
             state, err = _pod_guard_state()
+            if _pod_guard_stale(state):
+                # The pod is scaled to 0 behind the interlock; its guard file
+                # froze at cutover. Say so instead of printing a dead account.
+                print(f'[hourly_report] pod guard frozen at '
+                      f'{(state or {}).get("last_updated")} — not a live read',
+                      file=sys.stderr)
+                prop = _frozen_prop_section(state, prop_guard.VENUE)
+                raise _PropDone
             metrics = getattr(prop_guard, 'metrics_from_state', None)
             m = metrics(state or {}) if callable(metrics) else None
             if not m:
