@@ -12,7 +12,7 @@ import os
 import json
 import math
 import requests
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
@@ -1639,6 +1639,7 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
         return {}
     import steering
     bucket_gen, bucket_pass = Counter(), Counter()
+    bucket_mech_pass = defaultdict(Counter)
     mech_gen, mech_pass = Counter(), Counter()
     inst_gen, inst_pass = Counter(), Counter()
     total_rows = total_passes = 0
@@ -1647,11 +1648,12 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
         passed = status in _PASSED_STATUSES
         total_passes += 1 if passed else 0
         bucket = _bucket_of_slot(label)
+        mech = _mechanism_of(rationale)
         if bucket in steering.KNOWN_BUCKETS:
             bucket_gen[bucket] += 1
             if passed:
                 bucket_pass[bucket] += 1
-        mech = _mechanism_of(rationale)
+                bucket_mech_pass[bucket][mech] += 1
         mech_gen[mech] += 1
         if passed:
             mech_pass[mech] += 1
@@ -1661,6 +1663,34 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
             if passed:
                 inst_pass[key] += 1
     base_rate = (total_passes / total_rows) if total_rows else 0.0
+
+    def _mech_div(m):
+        return _saturation_divisor(mech_pass[m], mech_gen[m], base_rate)
+
+    # PHASE 2 (issue #2): a bucket is damped by its own rate AND by the mechanism
+    # that dominates ITS passes. No mechanism->bucket table: the co-occurrence in
+    # the window IS the mapping, which is why it needs a majority, not a keyword
+    # match. Take the MAX, never the product — the same passes would otherwise be
+    # charged twice for one concentration.
+    #
+    # Today's data is the reason for the majority gate: the 7 macro-slot passes
+    # split volatility 3 / carry-macro 3 / cross-market 1, so macro keeps its own
+    # rate divisor (2x) and inherits nothing from the mechanisms.
+    slot_only = {b: _saturation_divisor(bucket_pass[b], bucket_gen[b], base_rate)
+                 for b in bucket_gen}
+    effective, dominant = {}, {}
+    for b in bucket_gen:
+        n = bucket_pass.get(b, 0)
+        eff = slot_only[b]
+        if n >= SATURATION_MIN_PASSES:
+            mech, cnt = bucket_mech_pass[b].most_common(1)[0]
+            share = cnt / n
+            if share >= 0.5:
+                eff = max(eff, _mech_div(mech))
+                dominant[b] = {'mechanism': mech, 'share': round(share, 3),
+                               'divisor': _mech_div(mech)}
+        effective[b] = eff
+
     return {
         'window_days': days,
         'rows_in_window': total_rows,
@@ -1668,14 +1698,14 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
         'base_rate': base_rate,
         'bucket_passes': dict(bucket_pass),
         'bucket_generated': dict(bucket_gen),
-        'bucket_divisor': {b: _saturation_divisor(bucket_pass[b], bucket_gen[b],
-                                                  base_rate)
-                           for b in bucket_gen},
+        # 'bucket_divisor' is what steering.load() applies: slot rate + dominant
+        # mechanism, strongest evidence wins.
+        'bucket_divisor': effective,
+        'bucket_divisor_slot_only': slot_only,
+        'bucket_dominant_mechanism': dominant,
         'mechanism_passes': dict(mech_pass),
         'mechanism_generated': dict(mech_gen),
-        'mechanism_divisor': {m: _saturation_divisor(mech_pass[m], mech_gen[m],
-                                                     base_rate)
-                              for m in mech_gen},
+        'mechanism_divisor': {m: _mech_div(m) for m in mech_gen},
         'instrument_passes': dict(inst_pass),
         'instrument_generated': dict(inst_gen),
         'instrument_divisor': {i: _saturation_divisor(inst_pass[i], inst_gen[i],

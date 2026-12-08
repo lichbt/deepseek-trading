@@ -3564,29 +3564,49 @@ def _weighted_deal(n: int, weights: dict) -> list:
     return deal
 
 
-def _pick_instrument(instruments: list, idx: int, divisors: dict) -> str:
-    """Rotation pick with saturation damping.
+def _pick_instrument(instruments: list, idx: int, divisors: dict,
+                     used: dict = None) -> str:
+    """Rotation pick with saturation damping, as a weighted quota.
 
-    `divisors` maps a recently-passing INSTRUMENT to d: keep its normal slot only
-    1-in-d times and hand the rest to the next instrument. Dropping it outright
-    (avoid) would zero its generation and destroy the pass-rate evidence, the
-    same reason bucket weights have a floor. Empty divisors keeps the plain
-    round-robin byte-identical.
+    `divisors` maps a recently-passing INSTRUMENT to d: its fair share becomes
+    1/d of an undamped instrument's. The pick is the candidate furthest BELOW its
+    own quota so far (`(idx+1)/d - used`), which distributes the damped share
+    across the batch instead of dumping every skipped slot on the instrument that
+    happens to come next.
+
+    v1 walked forward to the next candidate with div==1 and handed it the slot.
+    That is not a rotation: with `{NAS100: 4}` every one of NAS100's three skipped
+    slots went to its follower, so the follower's generation share rose with no
+    evidence behind it (NATGAS was the book's top generator at 115 on 2026-12-08).
+    Coverage is preserved either way — nothing is dropped outright, because zero
+    generation would destroy the pass-rate evidence that justified the damping.
+
+    `used` is a per-batch counter owned by the caller; omit it and the function
+    behaves as before for a single call. Empty divisors keeps the plain
+    round-robin byte-identical, which the scheduler tests pin.
     """
     n = len(instruments)
     if not divisors:
         return instruments[idx % n]
-    for k in range(n):
-        cand = instruments[(idx + k) % n]
+    used = used if used is not None else {}
+    weights = {}
+    for cand in instruments:
         try:
-            div = max(1, int(divisors.get(cand, 1)))
+            weights[cand] = 1.0 / max(1, int(divisors.get(cand, 1)))
         except (TypeError, ValueError):
-            div = 1
-        # Deterministic 1-in-div keep pattern; the next candidate normally has
-        # div=1 and is accepted, so a damped slot never shortens the batch.
-        if div == 1 or (idx * 2654435761 + k * 97) % div == 0:
-            return cand
-    return instruments[idx % n]
+            weights[cand] = 1.0
+    total = sum(weights.values())
+    # Deficit against the candidate's PROPORTIONAL quota: with five candidates and
+    # one at 1/4 weight the undamped four owe (idx+1)*4/4.25 between them, not
+    # (idx+1) each — using the unnormalised (idx+1)/d starved the damped one to
+    # ZERO slots, which is the failure this test caught.
+    best, best_score = None, None
+    for cand in instruments:
+        score = (idx + 1) * weights[cand] / total - used.get(cand, 0)
+        if best_score is None or score > best_score:
+            best, best_score = cand, score
+    used[best] = used.get(best, 0) + 1
+    return best
 
 
 def _build_batch_schedule(instruments: list, max_iterations: int,
@@ -3718,9 +3738,14 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
     # add exploration, never another family's share of a non-renewable resource.
     deal = _weighted_deal(max_iterations, steer.bucket_weights)
     deal += ['wild'] * (max_iterations - len(deal))
+    # Per-batch quota counter for the damping pick. Local, so the schedule stays
+    # a pure function of its arguments; passed in so a damped instrument cannot
+    # be skipped into its follower's lap every time (issue #2 item 3).
+    _inst_used = {}
     for i in range(1, max_iterations + 1):
         inst = _pick_instrument(instruments, i - 1 + pool_offset,
-                                getattr(steer, 'instrument_divisors', None) or {})
+                                getattr(steer, 'instrument_divisors', None) or {},
+                                _inst_used)
         bucket = deal[i - 1]
         # The deal OWNS the family; these flags only say which constraint text that
         # family renders. `wild` is still never exploit and never focus, so the

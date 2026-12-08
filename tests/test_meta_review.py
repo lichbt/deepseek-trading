@@ -718,6 +718,7 @@ class TestSaturation:
     """
 
     def _seed(self, n, instrument, slot_label, status='passed', rationale='r'):
+        tag = f'{instrument}_{slot_label}_{status}_{abs(hash(rationale))}'
         with pu.get_db_connection() as conn:
             for i in range(n):
                 conn.execute(
@@ -725,8 +726,7 @@ class TestSaturation:
                     "(id, fingerprint, code, param_grid, rationale, timeframe, "
                     " status, created_at, instrument, slot_label) "
                     "VALUES (?, ?, 'c', '{}', ?, 'D', ?, datetime('now'), ?, ?)",
-                    (f'{instrument}_{slot_label}_{status}_{i}',
-                     f'fp_{instrument}_{slot_label}_{status}_{i}',
+                    (f'{tag}_{i}', f'fp_{tag}_{i}',
                      rationale, status, instrument, slot_label))
 
     def _book(self, background=2000, background_passes=1):
@@ -769,17 +769,40 @@ class TestSaturation:
         self._seed(30, 'NAS100_USD', 'MACRO', status='passed')
         assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 4
 
-    def test_mechanism_divisor_is_recorded_but_not_applied(self, temp_db):
+    def test_dominant_mechanism_raises_the_bucket_divisor(self, temp_db):
+        """Phase 2: a bucket whose passes are mostly ONE mechanism inherits it.
+
+        No mechanism->bucket table — the co-occurrence in the window is the
+        mapping. Here all 8 standard-slot passes are order-flow, so STANDARD is
+        damped by the flow rate even though its own slot rate is unremarkable.
+        """
         self._book()
-        self._seed(300, 'NAS100_USD', 'STANDARD', status='research_failed',
-                   rationale='order flow imbalance at the liquidity pocket')
-        self._seed(8, 'NAS100_USD', 'STANDARD', status='passed',
-                   rationale='order flow imbalance at the liquidity pocket')
+        flow = 'order flow imbalance at the liquidity pocket'
+        self._seed(300, 'NAS100_USD', 'STANDARD', status='research_failed', rationale=flow)
+        self._seed(8, 'NAS100_USD', 'STANDARD', status='passed', rationale=flow)
         sat = mr.compute_saturation(30)
         assert sat['mechanism_passes']['flow'] == 8
         assert sat['mechanism_divisor']['flow'] >= 2
-        # the scheduling bucket is not what was passing here
-        assert sat['bucket_divisor'].get('standard', 1) == 1
+        assert sat['bucket_divisor_slot_only']['standard'] == 1
+        assert sat['bucket_divisor']['standard'] == sat['mechanism_divisor']['flow']
+        assert sat['bucket_dominant_mechanism']['standard']['mechanism'] == 'flow'
+
+    def test_split_mechanisms_do_not_damp_the_bucket(self, temp_db):
+        """The live 2026-12-08 shape: 7 macro passes split across three
+        mechanisms. No majority => the bucket keeps only its own rate divisor,
+        so a volatility thesis under a macro slot cannot damp macro.
+        """
+        self._book()
+        vol = 'volatility squeeze before an atr expansion'
+        carry = 'real yield and rate differential carry'
+        cross = 'lead-lag divergence versus the related instrument'
+        self._seed(300, 'NAS100_USD', 'MACRO', status='research_failed', rationale=vol)
+        self._seed(3, 'NAS100_USD', 'MACRO', status='passed', rationale=vol)
+        self._seed(3, 'NAS100_USD', 'MACRO', status='passed', rationale=carry)
+        self._seed(1, 'NAS100_USD', 'MACRO', status='passed', rationale=cross)
+        sat = mr.compute_saturation(30)
+        assert sat['bucket_divisor']['macro'] == sat['bucket_divisor_slot_only']['macro']
+        assert 'macro' not in sat['bucket_dominant_mechanism']
 
     def test_creative_slot_label_maps_to_standard_bucket(self, temp_db):
         self._seed(2, 'NAS100_USD', 'CREATIVE[2]')

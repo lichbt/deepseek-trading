@@ -2289,3 +2289,47 @@ class TestAcademicRecallCategory:
         # would silently relabel it. This is the guard on that.
         for name in ar._ACADEMIC_ANOMALIES:
             assert ar._canonical_anomaly(name) == name
+
+
+class TestInstrumentDampingQuota:
+    """Saturation damping must be a weighted quota, not a shove to the follower.
+
+    v1 walked to the next instrument with div==1 and handed it every skipped slot,
+    so `{NAS100: 4}` inflated its follower with no evidence — NATGAS was the top
+    generator (115) on 2026-12-08 while the damped instrument was the one passing.
+    """
+
+    INSTR = ['A', 'B', 'C', 'D', 'E']
+
+    def _run(self, divisors, slots=50):
+        used = {}
+        return [ar._pick_instrument(self.INSTR, i, divisors, used)
+                for i in range(slots)]
+
+    def test_no_divisors_is_plain_round_robin(self):
+        assert self._run({}) == [self.INSTR[i % 5] for i in range(50)]
+
+    def test_all_ones_is_still_plain_round_robin(self):
+        assert self._run({i: 1 for i in self.INSTR}) == \
+               [self.INSTR[i % 5] for i in range(50)]
+
+    def test_damped_instrument_keeps_its_quota_and_names_nobody(self):
+        got = self._run({'A': 4})
+        counts = {i: got.count(i) for i in self.INSTR}
+        # weight 1/4 vs four instruments at 1 => A ~2.9 of 50, the rest ~11.8
+        assert 2 <= counts['A'] <= 4, counts
+        assert all(counts[i] >= 10 for i in 'BCDE'), counts
+        assert sum(counts.values()) == 50
+        # and no single follower absorbs it
+        assert max(counts[i] for i in 'BCDE') - min(counts[i] for i in 'BCDE') <= 2
+
+    def test_every_instrument_still_gets_slots(self):
+        # zero generation would destroy the pass-rate evidence for the damping
+        got = self._run({i: 4 for i in self.INSTR})
+        assert len(set(got)) == 5
+
+    def test_is_deterministic(self):
+        assert self._run({'A': 3, 'C': 2}) == self._run({'A': 3, 'C': 2})
+
+    def test_single_call_without_a_counter_still_works(self):
+        assert ar._pick_instrument(self.INSTR, 7, {'A': 2}) in self.INSTR
