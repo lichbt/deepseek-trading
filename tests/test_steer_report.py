@@ -125,10 +125,66 @@ def test_it_never_writes_to_the_db(tmp_path):
     assert Path(db).stat().st_mtime_ns == before
 
 
-def test_reproduces_the_published_baseline_on_the_real_db():
-    """The checkpoint: this instrument must reproduce the figures the DIRECTED
-    slot was justified against — cross-market 6.2 / 5.5 / 0.8 over 8 baseline
-    nights. If this drifts, before/after is no longer a comparison."""
+def test_published_baseline_arithmetic_on_a_fixed_night_series(tmp_path):
+    """The checkpoint arithmetic, on data that cannot move.
+
+    This replaces a test that re-derived 6.2 / 5.5 / 0.8 from the REAL research
+    DB with `--nights 9`. That baseline is unreproducible now: pipeline.db only
+    retains research nights from 2026-11-26 (5 distinct dates), so the 8 baseline
+    nights it was measured on no longer exist — the test was failing on data
+    history, not on a regression (issue #6, 2026-12-08).
+
+    What still has to hold is the arithmetic that makes before/after meaningful:
+    recent = that night's share, baseline_mean = mean of the prior nights'
+    shares, baseline_sd = their sample sd. Pinned on a synthetic series, so a
+    real change in the instrument breaks it and a DB reset cannot.
+    """
+    rows = []
+    for d in ('2026-09-01', '2026-09-02', '2026-09-03'):
+        rows += _night(d, 'trend', 60) + _night(d, 'flow', 40)
+    rows += _night('2026-09-04', 'trend', 80) + _night('2026-09-04', 'flow', 20)
+    per = sr.load_nights(_db(tmp_path, rows), 10, 16, 19)
+    got = {r['family']: r for r in sr.score(per, 1, 30)[0]}
+    assert got['trend']['recent'] == pytest.approx(80.0)
+    assert got['trend']['baseline_mean'] == pytest.approx(60.0)
+    assert got['trend']['baseline_sd'] == pytest.approx(0.0)
+    assert got['flow']['recent'] == pytest.approx(20.0)
+    assert got['flow']['baseline_mean'] == pytest.approx(40.0)
+
+
+def test_as_of_freezes_the_window_so_a_baseline_stays_reproducible(tmp_path):
+    """--as-of clips the right edge; without it every new night slides the window.
+
+    That slide is exactly how the published checkpoint went stale: the same
+    command scored 6.2 on one week's data and 7.6 on the next with no code change.
+    """
+    rows = []
+    for d in ('2026-09-01', '2026-09-02', '2026-09-03'):
+        rows += _night(d, 'trend', 30) + _night(d, 'flow', 10)
+    rows += _night('2026-09-04', 'trend', 10) + _night('2026-09-04', 'flow', 30)
+    db = _db(tmp_path, rows)
+
+    out = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts' / 'steer_report.py'), '--db', db,
+         '--nights', '10', '--recent', '1', '--json', '--as-of', '2026-09-03'],
+        capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    payload = json.loads(out.stdout)
+    assert payload['meta']['recent_nights'] == ['2026-09-03']
+    assert all(d <= '2026-09-03' for d in payload['meta']['baseline_nights'])
+    fam = {f['family']: f for f in payload['families']}
+    assert fam['trend']['recent'] == pytest.approx(75.0)
+
+    # same command twice, same numbers — the property the old test wanted
+    again = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts' / 'steer_report.py'), '--db', db,
+         '--nights', '10', '--recent', '1', '--json', '--as-of', '2026-09-03'],
+        capture_output=True, text=True)
+    assert again.stdout == out.stdout
+
+
+def test_real_db_still_scores_without_error():
+    """Integration smoke on the research DB: no pinned figures, no drift failure."""
     db = ROOT / 'pipeline.db'
     if not db.exists():
         pytest.skip('research pipeline.db not present')
@@ -137,11 +193,9 @@ def test_reproduces_the_published_baseline_on_the_real_db():
          '--db', str(db), '--nights', '9', '--recent', '1', '--json'],
         capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    fam = {f['family']: f for f in json.loads(out.stdout)['families']}
-    for name, recent, mu, sd in (('cross-market', 6.2, 5.5, 0.8),
-                                 ('event', 1.7, 1.1, 0.6),
-                                 ('volatility', 23.3, 23.4, 1.8),
-                                 ('carry/macro', 17.6, 19.1, 1.6)):
-        assert fam[name]['recent'] == pytest.approx(recent, abs=0.15), name
-        assert fam[name]['baseline_mean'] == pytest.approx(mu, abs=0.15), name
-        assert fam[name]['baseline_sd'] == pytest.approx(sd, abs=0.15), name
+    fams = json.loads(out.stdout)['families']
+    assert fams, 'no families scored'
+    for f in fams:
+        assert 0 <= f['recent'] <= 100, f
+        assert 0 <= f['baseline_mean'] <= 100, f
+        assert f['baseline_sd'] >= 0, f

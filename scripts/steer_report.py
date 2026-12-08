@@ -42,8 +42,13 @@ from meta_review import _mechanism_of, _MECH_FAMILIES   # noqa: E402
 FAMILIES = list(_MECH_FAMILIES) + ['other']
 
 
-def load_nights(db, nights, lo_h, hi_h, limit_dates=None):
-    """{date: {family: count}} over the fixed UTC hour window, newest `nights` dates."""
+def load_nights(db, nights, lo_h, hi_h, limit_dates=None, as_of=None):
+    """{date: {family: count}} over the fixed UTC hour window, newest `nights` dates.
+
+    `as_of` (YYYY-MM-DD) clips the right edge before the newest-N selection. A
+    pinned baseline needs it: without a cut, every new research night slides the
+    window and a published figure stops reproducing through no code change.
+    """
     conn = sqlite3.connect('file:%s?mode=ro' % db, uri=True)
     try:
         rows = conn.execute(
@@ -54,6 +59,8 @@ def load_nights(db, nights, lo_h, hi_h, limit_dates=None):
         conn.close()
     per = defaultdict(lambda: defaultdict(int))
     for d, h, rat in rows:
+        if as_of and d > as_of:
+            continue
         try:
             hh = int(h)
         except (TypeError, ValueError):
@@ -119,12 +126,16 @@ def main(argv=None):
     ap.add_argument('--recent', type=int, default=1)
     ap.add_argument('--hours', default='16-19', help='UTC window, e.g. 16-19')
     ap.add_argument('--min-n', type=int, default=30)
+    ap.add_argument('--as-of', default=None, metavar='YYYY-MM-DD',
+                    help='clip the window to nights on or before this date. Use it '
+                         'to reproduce a published baseline: without a cut the newest '
+                         'night slides ahead every batch and the figures drift.')
     ap.add_argument('--family', action='append', default=None)
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
 
     lo_h, hi_h = (int(x) for x in a.hours.split('-'))
-    per_night = load_nights(a.db, a.nights, lo_h, hi_h)
+    per_night = load_nights(a.db, a.nights, lo_h, hi_h, as_of=a.as_of)
     rows, meta = score(per_night, a.recent, a.min_n)
     if a.family:
         rows = [r for r in rows if r['family'] in a.family]
