@@ -1558,10 +1558,42 @@ def _mechanism_mix_block(limit: int = 250) -> str:
     return '\n'.join(lines)
 
 
-def _saturation_divisor(passes: int) -> int:
-    """Halve per two recent passes: 2 -> 2x, 4 -> 4x, 6 -> 8x (then floored in
-    steering). Only called for passes >= 2."""
-    return 2 ** (int(passes) // 2)
+# Saturation v2 (2026-12-08, issue #2 phase 1): the divisor is a PASS RATE with
+# a denominator, not a raw count. The v1 curve `2 ** (passes // 2)` damped on
+# passes alone, so a bucket generated 640 times that passed 7 times (1.1%) got the
+# same treatment as one generated 20 times that passed 2 (10%) — and with 4-6
+# passes it reached 8x, which is how `macro` lost 87% of its generation share on
+# 7 events while `wild` (292 attempts, 1 pass) was untouched. See the 2026-12-08
+# analysis in issue #2.
+SATURATION_ALPHA = 25        # pseudo-count: a 2/2 bucket must not look saturated
+SATURATION_MIN_GEN = 50      # below this many attempts there is no evidence
+SATURATION_MIN_PASSES = 2    # one pass is never a signal
+SATURATION_RATIO_FLOOR = 2.0 # must be >=2x the book's base pass rate
+SATURATION_CAP = 4           # v1 allowed 8x; 4x is the most 7 events can justify
+
+
+def _saturation_divisor(passed: int, generated: int = 0,
+                        base_rate: float = 0.0) -> int:
+    """Rate-based damping divisor for one bucket/instrument, 1 (no damping) .. 4.
+
+    `passed`/`generated` are within the window; `base_rate` is the book-wide pass
+    rate over the same window. Shrinkage (alpha) keeps small samples honest, and
+    `base_rate <= 0` means there is nothing to compare against — never damp.
+
+    Returns the integer divisor directly (1 = untouched). v1's separate
+    `if n >= 2` filter at the call site is gone: the gates live here so both
+    callers cannot drift apart.
+    """
+    passed, generated = int(passed), int(generated)
+    if (generated < SATURATION_MIN_GEN or passed < SATURATION_MIN_PASSES
+            or base_rate <= 0):
+        return 1
+    p_hat = (passed + SATURATION_ALPHA * base_rate) / (generated + SATURATION_ALPHA)
+    ratio = p_hat / base_rate
+    if ratio < SATURATION_RATIO_FLOOR:
+        return 1
+    d = 2 ** int(math.floor(math.log2(ratio)))
+    return max(1, min(SATURATION_CAP, d))
 
 
 def _bucket_of_slot(label: str) -> str:
@@ -1579,12 +1611,21 @@ def _bucket_of_slot(label: str) -> str:
 
 
 def compute_saturation(window_days: int = None) -> Dict[str, Any]:
-    """Recent PASSES by bucket and instrument, with the damping divisors.
+    """Recent pass RATES by bucket, mechanism and instrument, with divisors.
 
-    HARD-EDITED from the pass rate steerer on purpose: the goal here is to stop
-    the next batch piling into a category/instrument that already has enough
-    book weight, so a pass COUNTS AGAINST future generation share, not for it.
-    Window keeps it from being an all-time ratchet. Fail-soft to {}.
+    A pass counts AGAINST future generation share (diversity), the opposite of
+    the pass-rate steerer. The unit of damping is a rate, not a count — see
+    `_saturation_divisor`. Window keeps it from being an all-time ratchet.
+
+    `bucket_divisor` / `instrument_divisor` keep the v1 key names and are applied
+    by `steering.load()`. `mechanism_divisor` is COMPUTED BUT NOT APPLIED (phase 1
+    of issue #2): the slot label is a scheduling bucket, and today's data shows
+    the same bucket merging different mechanisms (7 macro-slot passes were
+    volatility 3 / carry-macro 3 / cross-market 1). Applying a mechanism divisor
+    needs a mechanism->bucket mapping and a batch of evidence; until then it is
+    recorded so the mapping can be judged on real numbers.
+
+    Fail-soft to {} — generation keeps the previous weights.
     """
     if not DB_PATH.exists():
         return {}
@@ -1592,29 +1633,55 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
     try:
         with sqlite3.connect(str(DB_PATH)) as conn:
             rows = conn.execute(
-                "SELECT instrument, slot_label FROM strategies "
-                "WHERE created_at >= date('now', ?) AND status IN (?,?,?,?)",
-                (f'-{days} day',) + _PASSED_STATUSES).fetchall()
+                "SELECT instrument, slot_label, rationale, status FROM strategies "
+                "WHERE created_at >= date('now', ?)", (f'-{days} day',)).fetchall()
     except Exception:
         return {}
     import steering
-    bucket_passes, inst_passes = Counter(), Counter()
-    for inst, label in rows:
+    bucket_gen, bucket_pass = Counter(), Counter()
+    mech_gen, mech_pass = Counter(), Counter()
+    inst_gen, inst_pass = Counter(), Counter()
+    total_rows = total_passes = 0
+    for inst, label, rationale, status in rows:
+        total_rows += 1
+        passed = status in _PASSED_STATUSES
+        total_passes += 1 if passed else 0
         bucket = _bucket_of_slot(label)
         if bucket in steering.KNOWN_BUCKETS:
-            bucket_passes[bucket] += 1
+            bucket_gen[bucket] += 1
+            if passed:
+                bucket_pass[bucket] += 1
+        mech = _mechanism_of(rationale)
+        mech_gen[mech] += 1
+        if passed:
+            mech_pass[mech] += 1
         if inst:
-            inst_passes[str(inst).strip().upper()] += 1
+            key = str(inst).strip().upper()
+            inst_gen[key] += 1
+            if passed:
+                inst_pass[key] += 1
+    base_rate = (total_passes / total_rows) if total_rows else 0.0
     return {
         'window_days': days,
-        'bucket_passes': dict(bucket_passes),
-        'instrument_passes': dict(inst_passes),
-        'bucket_divisor': {b: _saturation_divisor(n)
-                           for b, n in bucket_passes.items() if n >= 2},
-        'instrument_divisor': {i: _saturation_divisor(n)
-                               for i, n in inst_passes.items() if n >= 2},
+        'rows_in_window': total_rows,
+        'passes_in_window': total_passes,
+        'base_rate': base_rate,
+        'bucket_passes': dict(bucket_pass),
+        'bucket_generated': dict(bucket_gen),
+        'bucket_divisor': {b: _saturation_divisor(bucket_pass[b], bucket_gen[b],
+                                                  base_rate)
+                           for b in bucket_gen},
+        'mechanism_passes': dict(mech_pass),
+        'mechanism_generated': dict(mech_gen),
+        'mechanism_divisor': {m: _saturation_divisor(mech_pass[m], mech_gen[m],
+                                                     base_rate)
+                              for m in mech_gen},
+        'instrument_passes': dict(inst_pass),
+        'instrument_generated': dict(inst_gen),
+        'instrument_divisor': {i: _saturation_divisor(inst_pass[i], inst_gen[i],
+                                                      base_rate)
+                               for i in inst_gen},
     }
-
 
 def write_saturation(window_days: int = None) -> bool:
     """Atomically persist the saturation divisors for steering.load().

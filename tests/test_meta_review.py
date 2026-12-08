@@ -710,41 +710,89 @@ class TestDirectiveWindowCalibration:
         assert 'all-time' not in prompt.split('Instrument breakdown')[0]
 
 class TestSaturation:
-    """Recent passes drive the NEXT batch's category/instrument damping."""
+    """Recent pass RATES drive the NEXT batch's category/instrument damping.
 
-    def _seed(self, n, instrument, slot_label):
+    v1 (issue #2) divided by raw pass count, which damped `macro` 8x on 7 passes
+    out of 640 attempts while `wild` at 292 attempts / 1 pass went untouched.
+    These tests pin the denominator, the small-sample shrinkage and the cap.
+    """
+
+    def _seed(self, n, instrument, slot_label, status='passed', rationale='r'):
         with pu.get_db_connection() as conn:
             for i in range(n):
                 conn.execute(
                     "INSERT INTO strategies "
                     "(id, fingerprint, code, param_grid, rationale, timeframe, "
                     " status, created_at, instrument, slot_label) "
-                    "VALUES (?, ?, 'c', '{}', 'r', 'D', 'passed', "
-                    " datetime('now'), ?, ?)",
-                    (f'{instrument}_{i}', f'fp_{instrument}_{i}',
-                     instrument, slot_label))
+                    "VALUES (?, ?, 'c', '{}', ?, 'D', ?, datetime('now'), ?, ?)",
+                    (f'{instrument}_{slot_label}_{status}_{i}',
+                     f'fp_{instrument}_{slot_label}_{status}_{i}',
+                     rationale, status, instrument, slot_label))
 
-    def test_divides_bucket_and_instrument_by_recent_passes(self, temp_db):
-        self._seed(4, 'NAS100_USD', 'MACRO')
-        sat = mr.compute_saturation(30)
-        assert sat['bucket_passes']['macro'] == 4
-        assert sat['bucket_divisor']['macro'] == 4
-        assert sat['instrument_passes']['NAS100_USD'] == 4
-        assert sat['instrument_divisor']['NAS100_USD'] == 4
+    def _book(self, background=2000, background_passes=1):
+        """A base pass rate small enough for a 1.1% bucket to stand out."""
+        self._seed(background - background_passes, 'EUR_USD', 'STANDARD',
+                   status='research_failed')
+        self._seed(background_passes, 'EUR_USD', 'STANDARD', status='passed')
 
-    def test_one_pass_is_not_enough_to_damp(self, temp_db):
-        self._seed(1, 'EUR_USD', 'GAP')
+    def test_rate_uses_the_denominator_not_the_pass_count(self, temp_db):
+        # 7/640 is 1.1%; against a 0.30% base that is 3.5x -> divisor 2, NOT the
+        # v1 curve's 8x. `wild` at 1 pass stays untouched.
+        self._book()
+        self._seed(633, 'NAS100_USD', 'MACRO', status='research_failed')
+        self._seed(7, 'NAS100_USD', 'MACRO', status='passed')
+        self._seed(291, 'NATGAS_USD', 'WILD', status='research_failed')
+        self._seed(1, 'NATGAS_USD', 'WILD', status='passed')
         sat = mr.compute_saturation(30)
-        assert 'gap' not in sat['bucket_divisor']
-        assert 'EUR_USD' not in sat['instrument_divisor']
+        assert sat['bucket_passes']['macro'] == 7
+        assert sat['bucket_generated']['macro'] == 640
+        assert sat['bucket_divisor']['macro'] == 2
+        assert 'wild' not in {b for b, d in sat['bucket_divisor'].items() if d > 1}
+
+    def test_small_sample_is_never_damped(self, temp_db):
+        # 2 for 2 must not look saturated: the alpha=25 pseudo-count absorbs it
+        # AND the 50-attempt gate refuses to speak at all.
+        self._book()
+        self._seed(2, 'NAS100_USD', 'MACRO', status='passed')
+        assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 1
+
+    def test_one_pass_is_never_enough(self, temp_db):
+        self._book()
+        self._seed(79, 'NAS100_USD', 'MACRO', status='research_failed')
+        self._seed(1, 'NAS100_USD', 'MACRO', status='passed')
+        assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 1
+
+    def test_divisor_is_capped_at_four(self, temp_db):
+        # 30/60 is a 50% pass rate against a ~0.6% base: unbounded that is 32x.
+        self._book(background=5000, background_passes=1)
+        self._seed(30, 'NAS100_USD', 'MACRO', status='research_failed')
+        self._seed(30, 'NAS100_USD', 'MACRO', status='passed')
+        assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 4
+
+    def test_mechanism_divisor_is_recorded_but_not_applied(self, temp_db):
+        self._book()
+        self._seed(300, 'NAS100_USD', 'STANDARD', status='research_failed',
+                   rationale='order flow imbalance at the liquidity pocket')
+        self._seed(8, 'NAS100_USD', 'STANDARD', status='passed',
+                   rationale='order flow imbalance at the liquidity pocket')
+        sat = mr.compute_saturation(30)
+        assert sat['mechanism_passes']['flow'] == 8
+        assert sat['mechanism_divisor']['flow'] >= 2
+        # the scheduling bucket is not what was passing here
+        assert sat['bucket_divisor'].get('standard', 1) == 1
 
     def test_creative_slot_label_maps_to_standard_bucket(self, temp_db):
         self._seed(2, 'NAS100_USD', 'CREATIVE[2]')
         assert mr.compute_saturation(30)['bucket_passes']['standard'] == 2
 
     def test_write_is_atomic_and_fail_soft(self, temp_db, tmp_path, monkeypatch):
-        self._seed(2, 'NAS100_USD', 'MACRO')
+        self._book()
+        self._seed(633, 'NAS100_USD', 'MACRO', status='research_failed')
+        self._seed(7, 'NAS100_USD', 'MACRO', status='passed')
         out = tmp_path / 'saturation.json'
         monkeypatch.setattr(mr, 'SATURATION_PATH', out)
         assert mr.write_saturation() is True
-        assert json.loads(out.read_text())['bucket_divisor']['macro'] == 2
+        payload = json.loads(out.read_text())
+        assert payload['bucket_divisor']['macro'] == 2
+        assert payload['mechanism_divisor']           # recorded for phase 2
+        assert payload['rows_in_window'] > payload['passes_in_window']
