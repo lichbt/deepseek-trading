@@ -128,6 +128,20 @@ def _stage_of(status: str) -> str:
     return 'other'
 
 
+def _research_window_state():
+    """(open, why) for the auto-research gate, LOCAL time, from the same source
+    the loop reads. Without this the report called every hour outside
+    RESEARCH_WINDOW (00:00-04:00) a stall — 20 of 24 hours, every day."""
+    try:
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import token_budget as tb
+        window = '' if tb.weekend_full_day() else os.environ.get(
+            'RESEARCH_WINDOW', tb.DEFAULT_RUN_WINDOW)
+        return tb.in_run_window(window, datetime.now())
+    except Exception:
+        return True, 'window unknown'
+
+
 def build_research_section(cur) -> str:
     now = datetime.now(timezone.utc)
     rows = cur.execute(
@@ -146,12 +160,14 @@ def build_research_section(cur) -> str:
         if (now - dt).total_seconds() <= WINDOW_MIN * 60:
             recent.append((r, dt))
 
+    open_now, why = _research_window_state()
+    idle = '' if open_now else f'\n  💤 Idle — outside research window ({why})'
     if not recent:
-        stalled = newest_dt is None or (now - newest_dt).total_seconds() > STALL_MIN * 60
+        stalled = open_now and (newest_dt is None or (now - newest_dt).total_seconds() > STALL_MIN * 60)
         warn = f'\n  ⚠️ <b>STALLED</b> — no validation in over {STALL_MIN}m' if stalled else ''
         return (f'🔬 <b>Auto-Research (last {WINDOW_LABEL})</b>\n'
                 f'  No candidates validated.\n'
-                f'  Last activity: {_age_str(newest_dt)}{warn}')
+                f'  Last activity: {_age_str(newest_dt)}{warn}{idle}')
 
     stages = {}
     passes = []
@@ -178,8 +194,10 @@ def build_research_section(cur) -> str:
         f'  Fail stages: {fail_breakdown}',
         f'  Last activity: {_age_str(newest_dt)}',
     ]
-    if (now - newest_dt).total_seconds() > STALL_MIN * 60:
+    if open_now and (now - newest_dt).total_seconds() > STALL_MIN * 60:
         lines.append('  ⚠️ <b>STALLED</b> — last run > {}m ago'.format(STALL_MIN))
+    if idle:
+        lines.append(idle.strip())
     if passes:
         lines.append('  🎉 PASSED: ' + ', '.join(p[:36] for p in passes))
     try:
@@ -314,20 +332,24 @@ class _PropDone(Exception):
     """Internal: the prop block already produced its section, skip the rest."""
 
 def _pod_guard_state():
-    """The POD's own prop_guard snapshot — no broker call, no token refresh.
+    """The PRODUCTION runner's prop_guard snapshot — no broker call, no token
+    refresh.
 
-    Scripts/prop_health.py already reads it over one read-only SSH round trip
-    (`health-probe`). Reusing that keeps the pod the ONLY host that touches the
-    cTrader grant: two hosts refreshing one pair rotate each other out, which is
-    exactly the 2026-10-05 NAV failure this path replaces.
-    Returns (state, error). state is None on any failure.
+    ds81 is production since the 2026-12-01 cutover; the Zeabur standby is
+    scaled to 0 and its guard file froze at cutover. Reading the standby was the
+    wrong-account bug `_pod_guard_stale` now detects — but detecting it only
+    stops the lie, it does not produce a NAV. Read the ds81 container volume
+    over one read-only SSH round trip (`ds81_probe.sh`), which keeps the runner
+    the ONLY host that touches the cTrader grant: two hosts refreshing one pair
+    rotate each other out, which is exactly the 2026-10-05 NAV failure this path
+    replaces. Returns (state, error). state is None on any failure.
     """
     try:
         sp = str(ROOT / 'scripts')
         if sp not in sys.path:
             sys.path.insert(0, sp)
         import prop_health
-        snap, err = prop_health.run_probe()
+        snap, err = prop_health.run_probe(str(ROOT / 'scripts' / 'ds81_probe.sh'))
         if snap is None:
             return None, err
         return prop_health.pick_guard_state(snap), None

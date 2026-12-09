@@ -171,3 +171,42 @@ class TestStandbyPodGuardIsNotTheFundedAccount:
         out = hourly_report._frozen_prop_section(st)
         assert 'frozen at 2026-12-01T05:57:36+00:00' in out
         assert '$' not in out, 'a stale NAV must not read as the funded account'
+
+    def test_probe_reads_production_not_the_standby(self):
+        """Detecting staleness stops the lie but yields no NAV. The live number
+        has to come from ds81, and prop_health's DEFAULT script is the standby
+        interlock — so the script argument is the behaviour under test."""
+        import inspect
+        src = inspect.getsource(hourly_report._pod_guard_state)
+        assert 'ds81_probe.sh' in src
+        assert 'run_probe()' not in src, 'bare run_probe probes the scaled-to-0 pod'
+
+
+class TestResearchStallRespectsTheWindow:
+    """STALL_MIN fired on every hour outside RESEARCH_WINDOW (00:00-04:00), i.e.
+    20 of 24 hours, re-sending the same warning. A closed gate is idle, not stuck.
+    """
+
+    def _cur(self, age_h):
+        from datetime import datetime, timedelta, timezone
+        ts = (datetime.now(timezone.utc) - timedelta(hours=age_h)).isoformat()
+        conn = sqlite3.connect(':memory:')
+        conn.row_factory = sqlite3.Row
+        conn.executescript('''
+            CREATE TABLE validation_results(strategy_id TEXT, is_gt_score REAL,
+              walk_forward_gt_score REAL, final_status TEXT, tested_at TEXT);
+        ''')
+        conn.execute('INSERT INTO validation_results VALUES (?,?,?,?,?)',
+                     ('eurusd_auto_x', 0.3, 0.2, 'FAIL: IS', ts))
+        return conn.cursor()
+
+    def test_closed_window_is_idle(self, monkeypatch):
+        monkeypatch.setattr(hourly_report, '_research_window_state',
+                            lambda: (False, '23:26 vs 00:00-04:00'))
+        out = hourly_report.build_research_section(self._cur(20))
+        assert 'STALLED' not in out and 'Idle' in out
+
+    def test_open_window_still_warns(self, monkeypatch):
+        monkeypatch.setattr(hourly_report, '_research_window_state', lambda: (True, 'forced'))
+        out = hourly_report.build_research_section(self._cur(20))
+        assert 'STALLED' in out
