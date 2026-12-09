@@ -441,3 +441,41 @@ class TestRejectedCloseIsAlerted:
         monkeypatch.setattr(telegram_bot, 'notify', boom)
         F._FLAT_ALERTED.clear()
         F._alert_flat_failure('roll-flat', '2026-09-03', [('a', 'x')], 'night')
+
+
+class TestSessionScheduleFailureIsNotCached:
+    """2026-12-09: the client was wedged when `_session_intervals` first ran, so the
+    empty result was cached for the process lifetime. `have_schedule` went False and
+    the due-window fell back to the ROLL ALONE — retries then ran past the index
+    session close (23:50 Europe/Bucharest = 21:50 UTC) into a market that could only
+    reject. A success is stable for the day; a failure must be retried."""
+
+    def _adapter(self, outcomes):
+        class Ad:
+            def __init__(self):
+                self.calls = 0
+
+            def session_intervals(self):
+                self.calls += 1
+                out = outcomes[min(self.calls - 1, len(outcomes) - 1)]
+                if isinstance(out, Exception):
+                    raise out
+                return out
+
+        return Ad()
+
+    def test_a_failed_fetch_is_retried(self, monkeypatch):
+        import fix_runner as F
+        monkeypatch.setattr(F, '_SESSION_CACHE', {})
+        ad = self._adapter([RuntimeError('client wedged'), [(3900, 85800)]])
+        assert F._session_intervals('DE30_EUR', ad) == []
+        assert F._session_intervals('DE30_EUR', ad) == [(3900, 85800)]
+        assert ad.calls == 2
+
+    def test_a_successful_fetch_stays_cached(self, monkeypatch):
+        import fix_runner as F
+        monkeypatch.setattr(F, '_SESSION_CACHE', {})
+        ad = self._adapter([[(3900, 85800)]])
+        for _ in range(3):
+            assert F._session_intervals('DE30_EUR', ad) == [(3900, 85800)]
+        assert ad.calls == 1

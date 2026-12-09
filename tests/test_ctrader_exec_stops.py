@@ -211,3 +211,26 @@ def test_a_venue_order_error_is_logged_not_swallowed(capsys):
     out = capsys.readouterr().out
     assert 'MARKET_CLOSED' in out
     assert 'Market is closed' in out
+
+
+def test_a_rejected_close_reports_the_venue_not_a_poll_result(capsys):
+    """2026-12-09 roll-flat: the whole 20-minute window logged "position still open
+    after close" while cTrader was answering the close request with an error event.
+    The poll cannot distinguish "rejected" from "slow fill", so the venue's reason
+    has to short-circuit it."""
+    import types
+
+    class Rejecting(FakeClient):
+        def send(self, req, timeout=None):
+            self.sent.append(req)
+            return types.SimpleNamespace(
+                errorCode='TRADING_DISABLED',
+                description='Trading is not available: Market is closed.')
+
+    ad = _adapter(Rejecting())
+    ack = ad.close_position('4387582', 0.02, 1)
+    assert ack['ord_status'] == '8'
+    assert 'TRADING_DISABLED' in ack['reject']
+    assert 'position still open' not in ack['reject']
+    out = capsys.readouterr().out
+    assert 'REJECTED' in out and 'Market is closed' in out

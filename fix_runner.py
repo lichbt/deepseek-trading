@@ -967,7 +967,14 @@ def _session_intervals(inst, adapter):
             ivs = adapter.session_intervals() or []
     except Exception as exc:
         print(f"  [roll-flat] schedule for {inst} unavailable: {exc}", file=sys.stderr)
-    _SESSION_CACHE[inst] = ivs
+    # NEVER CACHE A FAILURE. The one call that matters happens inside the 20-minute
+    # pre-roll window, and on 2026-12-09 the client was wedged when it ran: the empty
+    # result was cached for the process lifetime, have_schedule went False, and the
+    # due-window fell back to the roll alone — so the retries ran past the session
+    # close into a market that could only reject (23:50 Europe/Bucharest = 21:50 UTC).
+    # A success is stable for the day and stays cached; a failure is retried.
+    if ivs:
+        _SESSION_CACHE[inst] = ivs
     return ivs
 
 

@@ -131,11 +131,21 @@ class CTraderExecAdapter:
         req.positionId = int(pos_id)
         req.volume = self._to_volume(units)
         try:
-            self.client.send(req, timeout=15)
+            resp = self.client.send(req, timeout=15)
         except CTraderError as exc:
             # Shape the failure like FixAdapter's reject ack so the runner's existing
             # guards (which check ord_status) keep working unchanged.
             return {'ord_status': '8', 'reject': str(exc)}
+        # The venue rejects a close with an ERROR EVENT, not an exception, exactly
+        # like a place_order — and this call dropped it. 2026-12-09 roll-flat spent
+        # its whole window reporting "position still open after close" while the
+        # answer (session shut / MARKET_CLOSED) was sitting in `resp`. Never report
+        # a poll result when the venue already said no.
+        code = getattr(resp, 'errorCode', None)
+        if code or type(resp).__name__ == 'ProtoOAOrderErrorEvent':
+            why = f'{code or "?"} {(getattr(resp, "description", "") or "")[:120]}'
+            print(f'  [ctrader] close {pos_id} REJECTED: {why}', flush=True)
+            return {'ord_status': '8', 'reject': f'venue rejected: {why}'}
         for _ in range(10):
             time.sleep(0.5)
             if str(pos_id) not in self.open_pos_ids():
