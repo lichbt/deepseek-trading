@@ -115,12 +115,27 @@ class TestReportTargetsTheFundedAccount:
         # Since the Zeabur cutover the local file stops changing; printing it as
         # current showed 13-day-old positions.
         f = tmp_path / 'fix_runner_state.json'
-        f.write_text('{"x": {"pos_id": "1", "side": 1, "units": 100}}')
+        f.write_text('{"xagusd_auto_20260719_072203_i16": '
+                     '{"pos_id": "1", "side": 1, "units": 100}}')
         monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', f)
         assert hourly_report.build_fix_section() != ''
         import os as _os, time as _t
         old = _t.time() - (hourly_report.FIX_STATE_MAX_AGE_H + 1) * 3600
         _os.utime(f, (old, old))
+        assert hourly_report.build_fix_section() == ''
+
+    def test_test_fixture_ids_are_never_a_prop_position(self, tmp_path, monkeypatch):
+        """2026-12-09: the report printed 'XAG_X LONG | units 50'.
+
+        XAG_X is `test_weekend_flat`'s fixture sleeve: TestRejection calls the real
+        `flatten_all(live=True)`, which persists the book to STATE_FILE, and that
+        test did not isolate the path — so every suite run dropped
+        `{'xag_x': pos_id P-1, units 50}` at the repo root. The file was seconds
+        old, so the 24h gate waved it through. Deployed ids always carry '_auto_'.
+        """
+        f = tmp_path / 'fix_runner_state.json'
+        f.write_text('{"xag_x": {"pos_id": "P-1", "side": 1, "units": 50}}')
+        monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', f)
         assert hourly_report.build_fix_section() == ''
 
 

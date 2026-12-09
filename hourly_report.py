@@ -285,6 +285,13 @@ def build_fix_section() -> str:
     for sid, st in state.items():
         if not st.get('pos_id'):
             continue
+        # Every deployed sleeve id carries '_auto_' (e.g. xagusd_auto_..._i16).
+        # Anything else is a test fixture — TestRejection once persisted its book
+        # into the repo-root state file and this section printed
+        # "XAG_X 📈 LONG | units 50" from it — or legacy junk. A fixture is never
+        # a prop position; dropping it beats reporting it.
+        if '_auto_' not in sid:
+            continue
         inst = sid.split('_auto_')[0].upper()
         side = '📈 LONG' if (st.get('side') or 0) > 0 else '📉 SHORT'
         units = st.get('units')

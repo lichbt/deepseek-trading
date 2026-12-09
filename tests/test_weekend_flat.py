@@ -72,6 +72,19 @@ FRIDAY = datetime(2026, 8, 7, 20, 45, tzinfo=timezone.utc)
 THURSDAY = datetime(2026, 8, 6, 20, 45, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _no_repo_state(monkeypatch, tmp_path):
+    """Never write the repo-root fix_runner_state.json.
+
+    `flatten_all` persists the book when live=True. Without this, TestRejection
+    left `{'xag_x': pos_id P-1, units 50}` at the repo root, and hourly_report's
+    FIX section read that file as the live prop book — printing
+    "XAG_X 📈 LONG | units 50" in the 4h Telegram report. The 24h freshness gate
+    cannot catch it, because the test run is what just wrote the file.
+    """
+    monkeypatch.setattr(fr, 'STATE_FILE', str(tmp_path / 'state.json'))
+
+
 @pytest.fixture
 def armed(monkeypatch, tmp_path):
     monkeypatch.setattr(fr, 'WEEKEND_FLAT', True)
