@@ -1113,8 +1113,10 @@ def apply_trading_costs(
     reversal_mask = is_reversal[1:]
     hold_mask = is_held[1:]
 
-    # Modify net_returns using underlying numpy array for speed
-    net_vals = net_returns.values
+    # Writable copy: pandas >=3 copy-on-write hands back a read-only .values view,
+    # so mutating it in place raised "assignment destination is read-only" (and on
+    # pandas 2 the same array was the Series' buffer, so a copy has to be returned).
+    net_vals = net_returns.to_numpy(copy=True)
 
     # If half_spread_cost is an array, we must subset it using the mask
     # to avoid shape broadcast errors when assigning to net_vals[mask].
@@ -1159,7 +1161,7 @@ def apply_trading_costs(
             swap_arr *= gaps
         net_vals[hold_mask] += swap_arr[hold_mask]
 
-    return net_returns
+    return pd.Series(net_vals, index=net_returns.index, name=net_returns.name)
 
 
 # Coarse ATR-stop multiplier sweep auto-injected into every search grid so the
