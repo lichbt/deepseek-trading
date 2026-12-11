@@ -75,9 +75,9 @@ def backtest(sid, con=None):
     """Full-sample backtest of one sleeve, reusing evaluate_strategy's reconstruction.
 
     `con` lets a row be replayed from ANOTHER DB: the 38 deployed sleeves live in
-    the book DB only and their code is not in the current research DB, so the code
-    comes from a full-history snapshot (`--code-db`). Same reconstruction, so the
-    curve is comparable to a research row's.
+    the book DB only, so their code is replayed from that same snapshot (passed as
+    `--code-db`, or defaulted to `--book-db`). Same reconstruction, so the curve is
+    comparable to a research row's.
     """
     import evaluate_strategy as E
 
@@ -340,7 +340,7 @@ function chart(c){
 }
 function detail(r){
   const b = r.bt;
-  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — this row comes from the book DB and its code is not in the research DB (pass --code-db)':'no backtest for this sleeve'}</td></tr>`;
+  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — this sleeve\'s code is not in the code DB (pass --code-db with a full-history DB)':'no backtest for this sleeve'}</td></tr>`;
   if(b.error) return `<tr class="detail"><td colspan="15" class="neg">backtest failed: ${b.error}</td></tr>`;
   const years = Object.entries(b.years).map(([k,v])=>`${k} <i class="${v<0?'neg':''}">${pct(v)}</i>`).join(' ');
   return `<tr class="detail"><td colspan="15"><div class="dgrid">
@@ -489,8 +489,8 @@ def main():
                     help="read-only DB that supplies the deploy tab (e.g. a copy of ds81's "
                          "/srv/ctrader/data/pipeline.db); default: $BOOK_DB")
     ap.add_argument("--code-db", metavar="PATH",
-                    help="full-history DB that supplies the code for sleeves missing from "
-                         "the research DB, so the deploy tab has curves; default: $CODE_DB")
+                    help="full-history DB supplying code for sleeves the book DB lacks; "
+                         "default: the --book-db snapshot, which carries the book's own code")
     args = ap.parse_args()
     con = sqlite3.connect(DB)
     data = rows(con, with_bt=not args.no_backtest)
@@ -505,9 +505,12 @@ def main():
             bcon.close()
         data = classify(data)     # book rows change the deploy/archived split
 
-    # The book's code is not in the research DB, so replay it from the snapshot.
-    # One connection for all rows; failures stay per-row and never kill the page.
-    code_db = args.code_db or os.getenv("CODE_DB")
+    # The book DB carries the deployed sleeves' code (build_deploy_db copies
+    # `strategies` verbatim, best_params ride along in validation_results), so it
+    # is also the code DB for its own rows. --code-db/$CODE_DB is only for a
+    # fuller history. One connection for all rows; failures stay per-row.
+    code_db = args.code_db or os.getenv("CODE_DB") or (book_path if book_path
+                                                       and not args.no_backtest else None)
     if code_db and not args.no_backtest:
         if not os.path.exists(code_db):
             print(f"  [code-db] {code_db} not found — deploy rows get no curve")
