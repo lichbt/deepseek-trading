@@ -340,7 +340,7 @@ function chart(c){
 }
 function detail(r){
   const b = r.bt;
-  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — this sleeve\'s code is not in the code DB (pass --code-db with a full-history DB)':'no backtest for this sleeve'}</td></tr>`;
+  if(!b) return `<tr class="detail"><td colspan="15" class="muted">${r.src==='book'?'no backtest — the code DB has no code for this sleeve (pass --code-db with a full-history DB)':'no backtest for this sleeve'}</td></tr>`;
   if(b.error) return `<tr class="detail"><td colspan="15" class="neg">backtest failed: ${b.error}</td></tr>`;
   const years = Object.entries(b.years).map(([k,v])=>`${k} <i class="${v<0?'neg':''}">${pct(v)}</i>`).join(' ');
   return `<tr class="detail"><td colspan="15"><div class="dgrid">
