@@ -114,6 +114,22 @@ def backtest(sid, con=None):
     }
 
 
+def fill_from_bt(r):
+    """Show the replay's numbers when the row has none of its own.
+
+    The deploy tab reads a `build_deploy_db.py` cut, which carries no `evaluations`
+    rows, so r12/sharpe/maxDD/in mkt are NULL there and the columns read as "no
+    backtest". The replay already recomputed them, so use those. `decay` has no
+    backtest equivalent and stays "—".
+    """
+    b = r.get("bt")
+    if r.get("sharpe") is None and b and "error" not in b:
+        for k, bk in (("sharpe", "sharpe"), ("maxdd", "maxdd"), ("inmkt", "inmkt"),
+                      ("r12", "r12"), ("tot_return", "tot")):
+            r[k] = b[bk]
+    return r
+
+
 def live_weights():
     """Sleeves actually in the running book — portfolio_state.json, not the DB status."""
     try:
@@ -445,6 +461,11 @@ def check(data, html):
     assert summary([{"sharpe": 1.0, "maxdd": -0.2, "r12": 0.1},
                     {"sharpe": 3.0, "maxdd": -0.4, "r12": 0.3}])["med_sharpe"] == 2.0
     assert summary([{"sharpe": None}])["med_sharpe"] is None
+    bt = {"sharpe": 1.0, "maxdd": -0.1, "inmkt": 0.2, "r12": 0.3, "tot": 0.4}
+    got = fill_from_bt({"sharpe": None, "bt": bt})
+    assert (got["sharpe"], got["r12"], got["tot_return"]) == (1.0, 0.3, 0.4)
+    assert fill_from_bt({"sharpe": 9.0, "bt": bt})["sharpe"] == 9.0, "own metric wins"
+    assert fill_from_bt({"sharpe": None, "bt": {"error": "x"}})["sharpe"] is None
     assert all(r["id"] in html for r in data), "row missing from rendered HTML"
     for r in data:
         if r["bt"] and "error" not in r["bt"]:
@@ -501,6 +522,7 @@ def main():
                         r["bt"] = backtest(r["id"], ccon)
                     except Exception as exc:
                         r["bt"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+                    fill_from_bt(r)
             finally:
                 ccon.close()
     path = render(data)

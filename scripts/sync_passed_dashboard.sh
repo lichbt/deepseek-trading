@@ -7,9 +7,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SNAP=reports/book_snapshot.db
-# Full-history snapshot that still carries the deployed sleeves' code. It is the
-# T3 worktree copy of the pre-2026-11-26 research DB; override with $CODE_DB.
-CODE=${CODE_DB:-$HOME/.t3/worktrees/deepseek-oanda-trading/t3-a68de645-28d8c21891552830/pipeline.db}
+# Full-history snapshot that still carries the deployed sleeves' code. Machines
+# move and worktrees get renamed, so $CODE_DB wins, else the biggest copy found.
+CODE=${CODE_DB:-$(ls -S "$HOME"/.t3/worktrees/deepseek-oanda-trading/*/pipeline.db 2>/dev/null | head -1 || true)}
 
 scp -q -o ClearAllForwardings=yes -o BatchMode=yes \
   ds81:/srv/ctrader/data/pipeline.db "$SNAP"
