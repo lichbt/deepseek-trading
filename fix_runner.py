@@ -1145,6 +1145,16 @@ def roll_flat_close(state, adapters, live, now=None):
     due, day = roll_flat_due(now, _read_roll_flat_latch(),
                              min(ends) if ends else None, have_schedule)
     if not due:
+        # The window is elapsed-time correct but still false — say which clause
+        # said no. Costs nothing outside the 45-minute window, and the 2026-12-11
+        # miss left no trace at all: roll-flat returned None on every poll and the
+        # book carried the Friday roll with nothing in the log to explain it.
+        if (day != _read_roll_flat_latch()
+                and (next_broker_midnight(now) - now).total_seconds()
+                <= ROLL_FLAT_LEAD * 60):
+            print(f"  [roll-flat] window, not due ({day}): "
+                  f"ends={[e.isoformat() for e in ends]} "
+                  f"sched={have_schedule} now={now.isoformat()}")
         return None
     closed, failed = flatten_all(state, adapters, live,
                                  f'roll-flat {day}', only=ROLL_FLAT_INSTS,
