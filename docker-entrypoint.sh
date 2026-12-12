@@ -20,6 +20,15 @@ fi
 ln -sf /data/pipeline.db /app/pipeline.db
 ln -sf /data/fix_runner_state.json /app/fix_runner_state.json
 
+# The FRED release calendar is STATE, not image content: the image ships no .db
+# (.dockerignore drops *.db), so without this link it lives in the container's
+# writable layer and every recreate starts with no `fred_release_dates` at all.
+# Seen on 2026-12-12: the recreate wiped it, the boot refresh answered 502, and
+# all 6 news sleeves + the calendar sleeve gated on days_to_event=60 and traded
+# flat with nothing in the log to say so. Created empty here; the boot refresh
+# (and the 03:40 ds81 cron) fills it.
+ln -sf /data/macro_data.db /app/macro_data.db
+
 python -c 'from pipeline_utils import init_db; init_db()'
 
 # FRED release calendar. `news`-archetype sleeves gate on days_to_event; with no
