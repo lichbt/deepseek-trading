@@ -358,6 +358,23 @@ def _is_auth_rejection(code, desc) -> bool:
             or 'invalid access token' in d)
 
 
+def _auth_backend_down(status_code, data) -> bool:
+    """Is this token-endpoint reply the VENUE failing, rather than our grant?
+
+    The 2026-12-13 outage answered HTTP 200 with {"errorCode": 502, "description":
+    "Bad Gateway"} for every request, a deliberately bogus refresh token included.
+    Reading only the missing access_token turned a Spotware outage into a
+    credential-looking "NOT TRADING" line on every host at once, which is exactly
+    the wrong operator instruction. 5xx in either the HTTP status or the
+    application errorCode means retry, never re-auth.
+    """
+    try:
+        code = int(data.get('errorCode')) if isinstance(data, dict) else None
+    except (TypeError, ValueError):
+        code = None
+    return status_code >= 500 or (code is not None and 500 <= code < 600)
+
+
 def _refresh_if_stale(env: Dict[str, str], force: bool = False) -> str:
     """Return a valid access token, refreshing it if near expiry.
 
@@ -399,13 +416,23 @@ def _refresh_if_stale(env: Dict[str, str], force: bool = False) -> str:
         'client_id': env['CTRADER_CLIENT_ID'],
         'client_secret': env['CTRADER_CLIENT_SECRET'],
     }, timeout=20)
-    if resp.status_code != 200:
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if resp.status_code != 200 or not isinstance(data, dict) \
+            or 'access_token' not in data:
+        detail = 'http %s errorCode=%s %r' % (
+            resp.status_code,
+            data.get('errorCode') if isinstance(data, dict) else None,
+            str((data.get('description') if isinstance(data, dict) else '')
+                or resp.text or '')[:200])
+        if _auth_backend_down(resp.status_code, data):
+            raise RuntimeError(
+                'cTrader auth backend unavailable (%s) — venue outage, the token '
+                'was NOT rotated; retrying' % detail)
         raise RuntimeError(
-            'cTrader token refresh FAILED (http %s) — NOT TRADING until fixed'
-            % resp.status_code)
-    data = resp.json()
-    if 'access_token' not in data:
-        raise RuntimeError('cTrader token refresh returned no access_token — NOT TRADING')
+            'cTrader token refresh rejected (%s) — NOT TRADING until fixed' % detail)
     merged = {
         'access_token': data['access_token'],
         # the response may omit the refresh token; keep the one we have
