@@ -80,11 +80,12 @@ EFF_RISK = RISK * BOOK_SCALE                        # what actually sizes a trad
 # constant and therefore gets sharper near the wall. Kept as a knob, not a
 # replacement, so the two can be measured against each other.
 FIXED_RISK_USD = float(os.getenv('FIXED_RISK_USD') or '0')
-# Execution venue. 'fix' (default) keeps the debugged FIX path; 'ctrader' routes orders
-# over the Open API, where the stop is ATTACHED to the position rather than being a
-# separate order that can outlive it. Flip with VENUE=ctrader in .env; rollback is
-# unsetting it and restarting.
-VENUE = os.getenv('VENUE', 'fix').strip().lower()
+# Execution venue. 'ctrader' is the default and the only funded path — the Open API
+# attaches the stop to the position instead of a separate order that can outlive it.
+# FAIL CLOSED: a missing or misspelt VENUE must not silently come up on the legacy
+# FIX path, whose close-by-dead-PosID OPENS the opposite position. Rollback to FIX is
+# therefore VENUE=fix, an explicit flag, never an absent env var.
+VENUE = os.getenv('VENUE', 'ctrader').strip().lower()
 DEFAULT_STOP_MULT = 2.0
 # Kelly constants live in kelly_policy — this book and live_test held separate
 # copies that nothing kept in sync. Re-exported so existing readers still work.
@@ -122,6 +123,14 @@ BOOT_RETRY_SECS = int(os.getenv('BOOT_RETRY_SECS', '60'))
 # runner + the h1 EA) that boot in lockstep re-auth into each other forever;
 # a random extra 0-30s lets them settle on different rounds.
 BOOT_RETRY_JITTER_SECS = int(os.getenv('BOOT_RETRY_JITTER_SECS', '30'))
+# After this many consecutive failed adapter builds, exit and let the container's
+# restart policy supply a fresh process. The long-lived client does NOT recover from a
+# long venue outage by itself: on 2026-12-13 a fresh process inside the same container
+# authenticated in 2.9s while the resident one kept timing out on attempt 64, two hours
+# after the venue returned. `restart: unless-stopped` gives it a new reactor and TCP
+# stack, which is the only thing that worked. 0 restores the never-exit behaviour —
+# use that on Zeabur, whose control plane suspends a deployment that crash-loops.
+BOOT_MAX_FAILURES = int(os.getenv('FIX_BOOT_MAX_FAILURES', '30'))
 
 # ---------------------------------------------------------------------------
 # DRAWDOWN CIRCUIT BREAKER (N3/N4)
@@ -2438,9 +2447,9 @@ def build_live_adapters(sleeves):
     """Authenticate to the broker and return the adapter dict. May raise."""
     insts = {s['inst'] for s in sleeves}
     price = {i: OandaAdapter(i) for i in insts}                   # OANDA live price for stop checks
-    # VENUE=ctrader routes execution over the Open API instead of FIX. Default stays
-    # 'fix' so this file is INERT until the flag is set deliberately: rollback is
-    # unsetting the env var and restarting, never a code revert.
+    # VENUE=ctrader routes execution over the Open API. It is also the DEFAULT: the
+    # legacy FIX path is reachable only by setting VENUE=fix explicitly (rollback is a
+    # flag, not an absent env var — see the constant's comment near the top).
     # Open API wins on two structural counts — the stop is attached to the position
     # (never a standalone order that can outlive it) and a close is by positionId
     # (a stale one is rejected, not executed as a fresh OPEN, as FIX does).
@@ -2480,6 +2489,12 @@ def build_live_adapters_retrying(sleeves, build=None, sleep=time.sleep, max_atte
     This loop cannot paper over a REAL outage: it only keeps the process (and the
     pod) alive, and an adapter dict that ever fails to build leaves the trigger
     unconsumed and the guard unsampled — both of which prop_health reports as FAIL.
+
+    A LONG OUTAGE ALSO WEDGES THE CLIENT (2026-12-13). After ~2h of failed handshakes
+    the resident process kept timing out while a fresh process inside the same
+    container authenticated in 2.9s — the reactor/transport does not come back on its
+    own. Callers therefore pass max_attempts=BOOT_MAX_FAILURES: raise, and let
+    `restart: unless-stopped` supply a new process with a new reactor and TCP stack.
     """
     attempt = 0
     while True:
@@ -2489,10 +2504,16 @@ def build_live_adapters_retrying(sleeves, build=None, sleep=time.sleep, max_atte
         except Exception as exc:                       # never SystemExit/KeyboardInterrupt
             traceback.print_exc()
             print(f"[boot] broker adapters failed on attempt {attempt}: {exc!r} — "
-                  f"retrying in {BOOT_RETRY_SECS}s. The pod STAYS UP on purpose: a crash "
-                  f"loop makes Zeabur suspend and DELETE the deployment.",
+                  f"retrying in {BOOT_RETRY_SECS}s"
+                  + (f" (container restart at {max_attempts} attempts)"
+                     if max_attempts else
+                     ". The pod STAYS UP on purpose: a crash loop makes Zeabur "
+                     "suspend and DELETE the deployment."),
                   flush=True)
             if max_attempts and attempt >= max_attempts:
+                print(f"[boot] giving up after {attempt} attempts — exiting so the "
+                      f"container restart hands us a fresh cTrader client and TCP "
+                      f"stack (FIX_BOOT_MAX_FAILURES=0 disables this)", flush=True)
                 raise
             sleep(BOOT_RETRY_SECS + random.uniform(0, BOOT_RETRY_JITTER_SECS))
 
@@ -2518,7 +2539,8 @@ def main():
         sys.exit(print_preflight(sleeves, FIX_START_EQUITY, state))
     adapters = None
     if a.live:
-        adapters = build_live_adapters_retrying(sleeves)
+        adapters = build_live_adapters_retrying(
+            sleeves, max_attempts=BOOT_MAX_FAILURES or None)
     # An explicit one-shot is always a FULL pass, whatever RUNNER_MODE says — it is a
     # deliberate human or cron ask, and it is how a deploy gets verified.
     if a.once:

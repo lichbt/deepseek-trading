@@ -165,6 +165,45 @@ def test_a_forced_refresh_ignores_a_healthy_expires_at(monkeypatch):
         {'CTRADER_CLIENT_ID': 'i', 'CTRADER_CLIENT_SECRET': 's'}, force=True) == 'fresh'
 
 
+def test_a_venue_5xx_is_not_reported_as_a_dead_credential(monkeypatch):
+    """2026-12-13: the OAuth endpoint answered HTTP 200 with
+    {"errorCode": 502, "description": "Bad Gateway"} for EVERY request, a bogus
+    refresh token included. The old text ('returned no access_token — NOT TRADING')
+    read as a credential problem on three live books at once; the operator
+    instruction for an outage is wait, not re-auth."""
+    import ctrader_client as cc
+    assert cc._auth_backend_down(200, {'errorCode': 502, 'description': 'Bad Gateway'})
+    assert cc._auth_backend_down(200, {'errorCode': '502'})
+    assert cc._auth_backend_down(503, {})
+    assert not cc._auth_backend_down(200, {'errorCode': 'INVALID_REQUEST'})
+    assert not cc._auth_backend_down(400, {'errorCode': 'invalid_grant'})
+    assert not cc._auth_backend_down(200, {})
+
+
+def test_refresh_reports_the_venue_body(monkeypatch):
+    """The message must carry http status, errorCode and description — the three
+    facts the 2026-12-13 diagnosis had to recover by hand."""
+    import ctrader_client as cc
+
+    class _Bad:
+        status_code = 200
+        text = '{"errorCode":502,"description":"Bad Gateway"}'
+
+        @staticmethod
+        def json():
+            return {'errorCode': 502, 'description': 'Bad Gateway'}
+
+    monkeypatch.delenv('CTRADER_NO_REFRESH', raising=False)
+    monkeypatch.setattr(cc, '_load_tokens', lambda: {
+        'access_token': 'dead', 'refresh_token': 'r', 'expires_at': 0})
+    monkeypatch.setattr(cc.requests, 'post', lambda *_a, **_k: _Bad())
+    with pytest.raises(RuntimeError) as excinfo:
+        cc._refresh_if_stale({'CTRADER_CLIENT_ID': 'i',
+                              'CTRADER_CLIENT_SECRET': 's'})
+    msg = str(excinfo.value)
+    assert 'venue outage' in msg and '502' in msg and 'Bad Gateway' in msg
+
+
 # --- the stranded case must surface, not hang -----------------------------
 
 def test_a_dead_refresh_token_raises_instead_of_hanging(monkeypatch):

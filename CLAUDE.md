@@ -215,9 +215,9 @@ rather than working from this summary.
 
 **Zeabur is production for the prop book; the Mac is paper trading and research**
 (since the 2026-07-27 cutover). Execution runs over the **cTrader Open API**, not FIX
-— `VENUE=ctrader` in the pod's env; `VENUE` defaults to `fix`, so rollback is unsetting
-it, never a code revert. Stops are ATTACHED to the position, and closes are by
-`positionId`.
+— `VENUE=ctrader` in the pod's env and now the default, so rollback is an explicit
+`VENUE=fix`, never a code revert. Stops are ATTACHED to the position, and closes are
+by `positionId`.
 
 Exactly **one `fix_runner` may run per broker account** — both hosts share the same
 account, so two runners trade it blind to each other and double the effective size.
