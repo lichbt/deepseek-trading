@@ -490,7 +490,8 @@ def check_calendar(now):
         return [Check('calendar', FAIL,
                       'the runner has NO fred_release_dates rows — every news '
                       'sleeve gates on days_to_event and is trading flat. '
-                      'Refresh: /srv/ctrader/bin/fred_refresh.sh')]
+                      'Refresh: docker exec ctrader-runner python -c '
+                      '"import fred_events; print(fred_events.refresh_release_dates())"')]
     try:
         last = datetime.fromisoformat(raw).date()
     except ValueError:

@@ -23,6 +23,12 @@ set -euo pipefail
 D=/srv/ctrader/data
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LOG=/srv/ctrader/logs
+# Cron runs as whoever invoked this script. A root-owned log dir silently kills
+# the job: the redirect fails before the command runs and cron has nowhere to
+# say so (2026-12-14: btl's fred_refresh never executed, no fred.log ever
+# existed). Fall back to a directory that user can actually write.
+mkdir -p "$LOG" 2>/dev/null || true
+[ -w "$LOG" ] || LOG="$HOME"
 
 cat > /usr/local/bin/trade_trigger.sh <<'EOF'
 #!/bin/sh
@@ -51,16 +57,22 @@ chmod 755 /usr/local/bin/prop_health.sh
 # `news` sleeves gate on days_to_event, so this table must exist in the runner's
 # macro_data.db. It is not baked into the image and FRED projects only 78-97 days
 # ahead; the entrypoint refreshes on boot, this keeps a long-lived container fed.
-cat > /usr/local/bin/fred_refresh.sh <<'EOF'
+# The wrapper has to live where the invoking user can write: /usr/local/bin when
+# root runs this, $HOME/bin for the docker-group user (2026-12-14: the wrapper
+# was missing entirely, so no daily refresh had ever run and fred.log was never
+# created).
+FRED_BIN=/usr/local/bin
+[ -w "$FRED_BIN" ] || { FRED_BIN="$HOME/bin"; mkdir -p "$FRED_BIN"; }
+cat > "$FRED_BIN/fred_refresh.sh" <<'EOF'
 #!/bin/sh
 docker exec ctrader-runner python -c 'import fred_events; print("fred releases", fred_events.refresh_release_dates())'
 EOF
-chmod 755 /usr/local/bin/fred_refresh.sh
+chmod 755 "$FRED_BIN/fred_refresh.sh"
 
 ( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_now\|prop_health\|fred_refresh' || true
   echo '15 * * * * /usr/local/bin/trade_trigger.sh'
   echo "7 */4 * * * /usr/local/bin/prop_health.sh >> $LOG/health.log 2>&1"
-  echo "40 3 * * * /usr/local/bin/fred_refresh.sh >> $LOG/fred.log 2>&1"
+  echo "40 3 * * * $FRED_BIN/fred_refresh.sh >> $LOG/fred.log 2>&1"
 ) | crontab -
 
 echo "--- trigger script ---"; cat /usr/local/bin/trade_trigger.sh
