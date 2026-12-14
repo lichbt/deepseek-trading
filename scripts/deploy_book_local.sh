@@ -97,7 +97,9 @@ $DOCKER "docker logs --tail 200 ctrader-runner" 2>&1 | grep -E 'loaded .* sleeve
 
 LOADED=$($DOCKER "docker logs --tail 200 ctrader-runner" 2>&1 | grep -oE 'loaded [0-9]+' | tail -1 | grep -oE '[0-9]+')
 # ps/pgrep are not in python:slim, so count via /proc — python is in the image.
-PROCS=$($DOCKER "docker exec ctrader-runner python -c \"import glob;print(sum('fix_runner.py' in open(f,'rb').read().decode('utf8','ignore') for f in glob.glob('/proc/[0-9]*/cmdline')))\"" 2>/dev/null || echo '?')
+# Skip the probe's own cmdline: its -c source names fix_runner.py, so a healthy
+# deploy (one runner) would otherwise count 2 and fail verification.
+PROCS=$($DOCKER "docker exec ctrader-runner python -c \"import glob,os;me=f'/proc/{os.getpid()}/cmdline';print(sum(f != me and 'fix_runner.py' in open(f,'rb').read().decode('utf8','ignore') for f in glob.glob('/proc/[0-9]*/cmdline')))\"" 2>/dev/null || echo '?')
 echo "loaded=${LOADED:-?} book=${N:-unchanged} runner_procs=$PROCS"
 [ "$PROCS" = "1" ] || { echo "VERIFY FAILED: expected exactly 1 fix_runner, got $PROCS" >&2; exit 1; }
 if [ -n "$DB" ] && [ "$LOADED" != "$N" ]; then
