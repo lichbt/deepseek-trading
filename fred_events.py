@@ -10,6 +10,7 @@ the next CPI" is legitimately known at bar time. Only a release's *value/surpris
 is unknown until it prints (surprise columns are a deliberate v2 — timing only here).
 """
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta
@@ -32,6 +33,21 @@ _RELEASES_LIST_URL = 'https://api.stlouisfed.org/fred/releases'
 # projects only 78-97 days of future releases, so anything under a month of
 # forward coverage means the refresh job has stopped keeping up.
 CALENDAR_MIN_HORIZON_DAYS = 30
+
+# FRED also goes empty at the year boundary (2026-12-13: nothing after
+# 2026-12-23 for any of the five, while BLS and BEA had already published the
+# whole 2027 schedule), so a FRED-only calendar blinds the family every
+# December. Top up the lagging releases from the agencies' own schedules.
+BLS_SCHEDULE_PAGES = {           # release name -> bls.gov schedule page slug
+    'Consumer Price Index': 'cpi',
+    'Employment Situation': 'empsit',
+    'Producer Price Index': 'ppi',
+}
+BEA_RELEASES = ('Gross Domestic Product', 'Personal Income and Outlays')
+BEA_SCHEDULE_URL = 'https://apps.bea.gov/API/signup/release_dates.json'
+# bls.gov 403s anything that is not a residential browser; jina.ai reads the
+# public page for us. Free, no key, and only touched when FRED has run dry.
+BLS_SCHEDULE_URL = 'https://r.jina.ai/https://www.bls.gov/schedule/news_release/%s.htm'
 STALE_FEED: list = []
 
 
@@ -70,6 +86,52 @@ def _resolve_release_ids() -> Dict[str, int]:
             out[want] = cand[0]['id']
     return out
 
+
+def _max_date(con, name: str):
+    row = con.execute('SELECT MAX(date) FROM fred_release_dates WHERE release=?',
+                      (name,)).fetchone()
+    return row[0] if row and row[0] else None
+
+def _insert_dates(con, name: str, dates) -> int:
+    for d in dates:
+        con.execute('INSERT OR IGNORE INTO fred_release_dates VALUES (?,?)', (name, d))
+    return len(dates)
+
+def _top_up_release_dates(con, min_horizon_days=CALENDAR_MIN_HORIZON_DAYS) -> int:
+    """Fill releases whose FRED dates stop short from the agencies' own schedules.
+
+    FRED is the primary: it is one API, already keyed, and carries the whole
+    history. Only a release with less than `min_horizon_days` of future coverage
+    costs an extra fetch, so a healthy calendar makes no secondary call at all.
+    Best effort per source: a dead proxy degrades to the old FRED-only horizon.
+    """
+    cutoff = (datetime.utcnow() + timedelta(days=min_horizon_days)).strftime('%Y-%m-%d')
+    n = 0
+    for name, slug in BLS_SCHEDULE_PAGES.items():
+        have = _max_date(con, name)
+        if have and have >= cutoff:
+            continue
+        try:
+            text = requests.get(BLS_SCHEDULE_URL % slug, timeout=30).text
+            # schedule table rows: "| December 2026 | Jan. 13, 2027 | 08:30 AM |"
+            rows = re.findall(
+                r'\|\s*[^|]+?\|\s*([A-Z][a-z]{2})\.?\s+(\d{1,2}),\s*(20\d\d)\s*\|',
+                text)
+            dates = sorted({f'{y}-{datetime.strptime(m, "%b").month:02d}-{int(d):02d}'
+                            for m, d, y in rows})
+            n += _insert_dates(con, name, dates)
+        except Exception as e:
+            print(f'  [events] {name}: BLS schedule failed — {str(e)[:80]}')
+    stale = [x for x in BEA_RELEASES if not (_max_date(con, x) or '') >= cutoff]
+    if stale:
+        try:
+            feed = requests.get(BEA_SCHEDULE_URL, timeout=30).json()
+            for name in stale:
+                dates = sorted({d[:10] for d in feed.get(name, {}).get('release_dates', [])})
+                n += _insert_dates(con, name, dates)
+        except Exception as e:
+            print(f'  [events] BEA schedule failed — {str(e)[:80]}')
+    return n
 
 def refresh_release_dates(end_date: str = None) -> int:
     """Fetch + cache release dates for the curated releases. Returns rows stored.
@@ -113,6 +175,7 @@ def refresh_release_dates(end_date: str = None) -> int:
                 n += 1
         except Exception as e:
             print(f'  [events] {name}: fetch failed — {str(e)[:80]}')
+    n += _top_up_release_dates(con)
     con.commit()
     con.close()
     return n
