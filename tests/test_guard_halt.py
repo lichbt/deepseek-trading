@@ -235,3 +235,20 @@ class TestGuardDefaults:
         assert calls == []
         assert fr.guard_miss_streak(last + 1, _exit=calls.append) is True
         assert calls == [1]
+
+class TestGuardHaltPreservesSignal:
+    def test_guard_tick_flattens_with_preserve_signal(self, monkeypatch):
+        """A guard halt is a SURRENDER: keep each sleeve's signal so the next
+        pass does not re-open the unchanged losing trade."""
+        import prop_guard
+        calls = []
+        monkeypatch.setattr(fr, 'GUARD_ENABLED', True)
+        monkeypatch.setattr(fr, '_guard_equity', lambda _a: (100_000.0, 97_000.0))
+        monkeypatch.setattr(prop_guard, 'update', lambda nav, balance: {
+            'day_anchor': 100_000.0, 'anchor_nav': 100_000.0, 'day_low': 97_000.0})
+        monkeypatch.setattr(fr, '_read_halt', lambda: None)
+        monkeypatch.setattr(fr, '_write_halt', lambda *a: None)
+        monkeypatch.setattr(fr, 'flatten_all',
+                            lambda *a, **kw: calls.append((a, kw)) or ([], []))
+        assert fr.guard_tick({}, None, False) is True
+        assert calls and calls[0][1].get('preserve_signal') is True
