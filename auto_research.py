@@ -761,6 +761,63 @@ _AB_CHAIN_VARS = {
 _AB_DIR = Path(__file__).parent / '.ab_test'
 _AB_PAIR_SEED: Optional[int] = None      # set when active; pins _asset_mode_for rotation
 _AB_STATE: Dict[str, Any] = {}
+# Pinned rotation-walk offsets for the challenger half of an A/B twin; set from
+# the control half's snapshot in _ab_pin_pair_offsets().
+_AB_PAIR_OFFSETS: Optional[Dict[str, int]] = None
+_AB_PAIR_OFFSET_KEYS = (
+    ('academic', '_academic_rotation_offset'),
+    ('creative', '_creative_rotation_offset'),
+    ('exploit', '_exploit_rotation_offset'),
+    ('macro', '_macro_rotation_offset'),
+    ('pair', '_pair_tf_offset'),
+    ('nnfx', '_nnfx_rotation_offset'),
+    ('calendar', '_calendar_rotation_offset'),
+    ('gap', '_gap_rotation_offset'),
+    ('wild', '_wild_rotation_offset'),
+    ('event', '_event_rotation_offset'),
+)
+
+def _ab_pool_offset(n_instruments: int) -> int:
+    """Per-batch instrument rotation start. Under an A/B both twins share the
+    seed, so the offset must be seed-derived too — an unseeded randint gave the
+    two arms different instruments and defeated the paired schedule."""
+    if n_instruments <= 0:
+        return 0
+    if _AB_PAIR_SEED is not None:
+        return random.Random(int(_AB_PAIR_SEED)).randrange(n_instruments)
+    return random.randint(0, n_instruments - 1)
+
+def _ab_pin_pair_offsets() -> None:
+    """Pin the persistent rotation walks to one starting point per A/B twin.
+
+    Batches run as separate processes, so the control batch snapshots the
+    offsets it started from to `.ab_test/pair-<chain>.json`; the challenger
+    batch replays those exact offsets. Both builds advance the counter files to
+    the same values, so the next pair resumes where the pair left off.
+    Fail-soft to the live counters (with a loud warning) if the snapshot is
+    missing or belongs to another seed.
+    """
+    global _AB_PAIR_OFFSETS
+    _AB_PAIR_OFFSETS = None
+    if _AB_PAIR_SEED is None or not _AB_STATE:
+        return
+    chain = str(_AB_STATE.get('chain') or '')
+    path = _AB_DIR / f'pair-{chain}.json'
+    batch = int(_AB_STATE.get('batch', 0) or 0)
+    try:
+        if batch % 2 == 0:
+            offsets = {k: int(globals()[fn]()) for k, fn in _AB_PAIR_OFFSET_KEYS}
+            _AB_DIR.mkdir(exist_ok=True)
+            path.write_text(json.dumps({'seed': _AB_PAIR_SEED, 'offsets': offsets}))
+            return
+        data = json.loads(path.read_text())
+        if int(data.get('seed', -1)) != int(_AB_PAIR_SEED):
+            raise ValueError(f"snapshot seed {data.get('seed')!r} != {_AB_PAIR_SEED}")
+        _AB_PAIR_OFFSETS = {k: int(data['offsets'][k])
+                            for k, _ in _AB_PAIR_OFFSET_KEYS}
+    except Exception as exc:
+        print(f"  [A/B] twin schedule snapshot unavailable ({exc}) — using live "
+              f"rotation counters; twin schedules may differ", flush=True)
 
 # Novelty-AVOID A/B (AB_TEST_NOVELTY_AVOID): toggles the AVOID-list prompt block per
 # batch. None = A/B not running (feature keeps its own env default). False = this batch
@@ -1729,13 +1786,22 @@ def _assigned_academic_anomaly(constraint: str) -> Optional[str]:
 _ACADEMIC_ROTATION_FILE = Path(__file__).parent / '.academic_rotation'
 
 
+def _rotation_offset(key: str, path: Path) -> int:
+    """Read one persistent walk offset, or the A/B twin's pinned snapshot."""
+    try:
+        if _AB_PAIR_OFFSETS is not None and key in _AB_PAIR_OFFSETS:
+            return max(0, int(_AB_PAIR_OFFSETS[key]))
+    except Exception:
+        pass
+    try:
+        return max(0, int(path.read_text().strip()))
+    except Exception:
+        return 0
+
 def _academic_rotation_offset() -> int:
     """Next anomaly index. Fail-soft to 0 — a lost counter costs coverage, not a
     crash, and the walk re-converges as it advances."""
-    try:
-        return max(0, int(_ACADEMIC_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('academic', _ACADEMIC_ROTATION_FILE)
 
 
 def _academic_rotation_advance(next_index: int) -> None:
@@ -1765,10 +1831,7 @@ _CREATIVE_ROTATION_FILE = Path(__file__).parent / '.creative_rotation'
 def _creative_rotation_offset() -> int:
     """Next creative-constraint index. Fail-soft to 0 — a lost counter costs
     coverage, not a crash, and the walk re-converges as it advances."""
-    try:
-        return max(0, int(_CREATIVE_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('creative', _CREATIVE_ROTATION_FILE)
 
 
 def _creative_rotation_advance(next_index: int) -> None:
@@ -1790,10 +1853,7 @@ _PAIR_TF_FILE = Path(__file__).parent / '.pair_tf_rotation'
 def _pair_tf_offset() -> int:
     """Next pair-timeframe index. Fail-soft to 0 — a lost counter costs coverage,
     not a crash, and the walk re-converges as it advances."""
-    try:
-        return max(0, int(_PAIR_TF_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('pair', _PAIR_TF_FILE)
 
 
 def _pair_tf_advance(next_index: int) -> None:
@@ -1814,10 +1874,7 @@ _MACRO_ROTATION_FILE = Path(__file__).parent / '.macro_rotation'
 def _macro_rotation_offset() -> int:
     """Next macro-driver index. Fail-soft to 0 — a lost counter costs coverage,
     not a crash, and the walk re-converges as it advances."""
-    try:
-        return max(0, int(_MACRO_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('macro', _MACRO_ROTATION_FILE)
 
 
 def _macro_rotation_advance(next_index: int) -> None:
@@ -1843,10 +1900,7 @@ _EXPLOIT_ROTATION_FILE = Path(__file__).parent / '.exploit_rotation'
 def _exploit_rotation_offset() -> int:
     """Next exploit-batch index. Fail-soft to 0 — a lost counter costs a slot,
     not a crash, and the cadence re-converges."""
-    try:
-        return max(0, int(_EXPLOIT_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('exploit', _EXPLOIT_ROTATION_FILE)
 
 
 def _exploit_rotation_advance(next_index: int) -> None:
@@ -2831,10 +2885,7 @@ _NNFX_ROTATION_FILE = Path(__file__).parent / '.nnfx_rotation'
 
 def _nnfx_rotation_offset() -> int:
     """Next pinned NNFX layer-set index. Fail-soft to 0."""
-    try:
-        return max(0, int(_NNFX_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('nnfx', _NNFX_ROTATION_FILE)
 
 
 def _nnfx_rotation_advance(next_index: int) -> None:
@@ -2942,10 +2993,7 @@ _CALENDAR_ROTATION_FILE = Path(__file__).parent / '.calendar_rotation'
 
 def _calendar_rotation_offset() -> int:
     """Next pinned calendar mechanism index. Fail-soft to 0."""
-    try:
-        return max(0, int(_CALENDAR_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('calendar', _CALENDAR_ROTATION_FILE)
 
 
 def _calendar_rotation_advance(next_index: int) -> None:
@@ -3043,10 +3091,7 @@ _GAP_ROTATION_FILE = Path(__file__).parent / '.gap_rotation'
 
 def _gap_rotation_offset() -> int:
     """Next pinned gap axis/exit index. Fail-soft to 0."""
-    try:
-        return max(0, int(_GAP_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('gap', _GAP_ROTATION_FILE)
 
 
 def _gap_rotation_advance(next_index: int) -> None:
@@ -3166,10 +3211,7 @@ _WILD_ROTATION_FILE = Path(__file__).parent / '.wild_rotation'
 
 def _wild_rotation_offset() -> int:
     """Next pinned wild mechanism index. Fail-soft to 0."""
-    try:
-        return max(0, int(_WILD_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('wild', _WILD_ROTATION_FILE)
 
 
 def _wild_rotation_advance(next_index: int) -> None:
@@ -3256,10 +3298,7 @@ _EVENT_ROTATION_FILE = Path(__file__).parent / '.event_rotation'
 
 def _event_rotation_offset() -> int:
     """Next pinned event window/gate-site index. Fail-soft to 0."""
-    try:
-        return max(0, int(_EVENT_ROTATION_FILE.read_text().strip()))
-    except Exception:
-        return 0
+    return _rotation_offset('event', _EVENT_ROTATION_FILE)
 
 
 def _event_rotation_advance(next_index: int) -> None:
@@ -5762,7 +5801,9 @@ class AutoResearcher:
         # Randomise the pool start position for THIS batch so the target-reached
         # early-stop doesn't keep sampling the front of the pool (which flooded
         # the book with NZD at position 6 and starved indices/metals at 21-31).
-        self._pool_offset = random.randint(0, len(self.instruments) - 1)
+        # Under an A/B it is derived from the pinned twin seed instead.
+        _ab_pin_pair_offsets()
+        self._pool_offset = _ab_pool_offset(len(self.instruments))
 
         results = {
             'iterations': 0,

@@ -25,6 +25,7 @@ def _isolate(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(ar, '_AB_DIR', tmp_path / '.ab_test')
     monkeypatch.setattr(ar, '_AB_PAIR_SEED', None)
+    monkeypatch.setattr(ar, '_AB_PAIR_OFFSETS', None)
     saved = {name: getattr(ar, name)
              for name in list(ar._AB_CHAIN_VARS.values()) + ['THESIS_MODEL', 'DEFAULT_MODEL']}
     ar._AB_STATE.clear()
@@ -195,3 +196,74 @@ def test_swap_preserves_the_fallback_chain(monkeypatch):
     ar._ab_apply_arm(ar._ab_chain_arm())            # challenger
 
     assert ar.THESIS_MODELS == ['byteplus:chal-model', 'a', 'b']
+
+# ── 5. twins really see one schedule ─────────────────────────────────────────
+# The original pairing only pinned _asset_mode_for's seed. _pool_offset was an
+# unseeded randint and the persistent rotation walks advanced between batches,
+# so twin batches got different instruments AND different category modes.
+
+_ROTATION_FILES = {
+    'academic': ('_ACADEMIC_ROTATION_FILE', 1),
+    'creative': ('_CREATIVE_ROTATION_FILE', 2),
+    'exploit': ('_EXPLOIT_ROTATION_FILE', 0),
+    'macro': ('_MACRO_ROTATION_FILE', 3),
+    'pair': ('_PAIR_TF_FILE', 4),
+    'nnfx': ('_NNFX_ROTATION_FILE', 5),
+    'calendar': ('_CALENDAR_ROTATION_FILE', 6),
+    'gap': ('_GAP_ROTATION_FILE', 7),
+    'wild': ('_WILD_ROTATION_FILE', 8),
+    'event': ('_EVENT_ROTATION_FILE', 9),
+}
+
+def _pin_twin_env(tmp_path, monkeypatch):
+    for key, (attr, start) in _ROTATION_FILES.items():
+        f = tmp_path / f'.{key}_rotation'
+        f.write_text(str(start))
+        monkeypatch.setattr(ar, attr, f)
+
+def _render_as(batch, seed, instruments, steer):
+    monkeypatch = _render_as.monkeypatch
+    arm = 'control' if batch % 2 == 0 else 'challenger'
+    monkeypatch.setattr(ar, '_AB_STATE', {
+        'chain': 'thesis', 'arm': arm, 'batch': batch, 'seed': seed})
+    monkeypatch.setattr(ar, '_AB_PAIR_SEED', seed)
+    ar._ab_pin_pair_offsets()
+    offset = ar._ab_pool_offset(len(instruments))
+    sched = ar._build_batch_schedule(
+        instruments, 31, offset, exploit_pool=[], steer=steer)
+    return offset, sched
+
+def test_twins_share_the_exact_schedule(tmp_path, monkeypatch):
+    import steering
+    _pin_twin_env(tmp_path, monkeypatch)
+    _render_as.monkeypatch = monkeypatch
+    instruments = list(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
+    steer = steering.Steering()
+
+    off_c, sched_c = _render_as(0, 7, instruments, steer)
+    off_x, sched_x = _render_as(1, 7, instruments, steer)
+
+    assert off_c == off_x
+    assert sched_c == sched_x
+
+def test_next_pair_resumes_rather_than_repeating(tmp_path, monkeypatch):
+    import steering
+    _pin_twin_env(tmp_path, monkeypatch)
+    _render_as.monkeypatch = monkeypatch
+    instruments = list(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
+    steer = steering.Steering()
+
+    _, first = _render_as(0, 7, instruments, steer)
+    _render_as(1, 7, instruments, steer)
+    _, second = _render_as(2, 8, instruments, steer)
+    assert second != first
+
+def test_pool_offset_is_pinned_by_the_twin_seed(monkeypatch):
+    monkeypatch.setattr(ar, '_AB_PAIR_SEED', 3)
+    a = ar._ab_pool_offset(31)
+    assert ar._ab_pool_offset(31) == a
+    seen = set()
+    for seed in range(12):
+        monkeypatch.setattr(ar, '_AB_PAIR_SEED', seed)
+        seen.add(ar._ab_pool_offset(31))
+    assert len(seen) > 1
