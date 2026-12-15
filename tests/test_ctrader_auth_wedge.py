@@ -106,6 +106,32 @@ def test_close_forgets_the_client(monkeypatch):
     assert cli._authed.is_set() is False
     assert cli._subscribed == set()
 
+def test_auth_failure_discards_and_wakes_start_fast(monkeypatch):
+    """A known auth failure must not sit out the full AUTH_TIMEOUT."""
+    import time
+    cc, cli = _wedged(monkeypatch)
+    old = cli._client
+
+    def _fail():
+        cli._auth_failed('boom', old)
+
+    threading.Timer(0.05, _fail).start()
+    t0 = time.monotonic()
+    with pytest.raises(cc.CTraderError, match='boom'):
+        cli.start(timeout=5)
+    assert time.monotonic() - t0 < 1.0
+    assert cli._client is None
+    assert old.stopped == 1
+
+
+def test_stale_disconnect_cannot_clear_the_current_session(monkeypatch):
+    cc, cli = _wedged(monkeypatch)
+    cli._authed.set()
+    cli._on_disconnected(object(), 'late event from a discarded service')
+    assert cli._authed.is_set(), 'old service cleared the live session'
+    assert cli._subscribed, 'old service wiped current subscriptions'
+
+
 def test_a_failed_forced_re_auth_drops_the_transport(monkeypatch):
     """THE 2026-10-03 WEDGE. A rejection-driven re-auth that cannot complete must
     forget the client, not leave the caller re-entering the same half-dead session.

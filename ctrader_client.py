@@ -502,6 +502,7 @@ class CTraderClient:
             if self._authed.is_set():
                 self._auth_fails = 0
                 return self
+            self._auth_error = None
             if self._client is None:
                 _ensure_reactor()
                 host = (EndPoints.PROTOBUF_LIVE_HOST if self.env_name == 'live'
@@ -512,7 +513,7 @@ class CTraderClient:
                 self._client.setMessageReceivedCallback(self._on_message)
                 reactor.callFromThread(self._client.startService)
 
-        if not self._authed.wait(timeout):
+        if not self._wait_auth(timeout):
             with self._lock:
                 self._auth_fails += 1
                 fails = self._auth_fails
@@ -528,6 +529,18 @@ class CTraderClient:
         with self._lock:
             self._auth_fails = 0
         return self
+
+    def _wait_auth(self, timeout: float) -> bool:
+        """Wait for auth success or a known failure, whichever comes first."""
+        deadline = time.monotonic() + timeout
+        while not self._authed.is_set():
+            if self._auth_error:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._authed.wait(min(0.05, remaining))
+        return True
 
     def close(self) -> None:
         """Stop this connection. Leaves the global reactor running."""
@@ -546,8 +559,28 @@ class CTraderClient:
             reactor.callFromThread(self._heartbeat.stop)
         self._heartbeat = None
         if self._client is not None:
-            reactor.callFromThread(self._client.stopService)
-            self._client = None
+            client, self._client = self._client, None
+
+            def _stop():
+                try:
+                    # Abort instead of graceful FIN: a peer that stopped answering
+                    # holds the socket ESTABLISHED until the kernel gives up (~15 min).
+                    (client.whenConnected(failAfterFailures=1)
+                     .addCallbacks(lambda proto: proto.transport.abortConnection(),
+                                   lambda _: None))
+                except Exception:                   # noqa: BLE001 — already broken
+                    pass
+                try:
+                    # Client.stopService() no-ops unless connected, so a reconnect loop
+                    # survives discard and keeps firing callbacks on the dead service.
+                    from twisted.application.internet import ClientService
+                    ClientService.stopService(client)
+                except Exception:                   # noqa: BLE001 — already broken
+                    try:
+                        client.stopService()
+                    except Exception:
+                        pass
+            reactor.callFromThread(_stop)
         # Spot subscriptions are per connection; a rebuild starts with none.
         self._subscribed.clear()
 
@@ -600,7 +633,8 @@ class CTraderClient:
         # container boot or a slow link — a transient stall then reads as auth failure
         # and the runner never starts.
         d = client.send(req, responseTimeoutInSeconds=AUTH_REQ_TIMEOUT)
-        d.addCallbacks(lambda _: self._auth_account(token, client), self._auth_failed)
+        d.addCallbacks(lambda _: self._auth_account(token, client),
+                       lambda f, c=client: self._auth_failed(f, c))
 
     def _auth_account(self, token: str, client=None) -> None:
         client = client if client is not None else self._client
@@ -610,7 +644,8 @@ class CTraderClient:
         req.ctidTraderAccountId = self.account_id
         req.accessToken = token
         d = client.send(req, responseTimeoutInSeconds=AUTH_REQ_TIMEOUT)
-        d.addCallbacks(lambda r: self._auth_done(r, client), self._auth_failed)
+        d.addCallbacks(lambda r: self._auth_done(r, client),
+                       lambda f, c=client: self._auth_failed(f, c))
 
     def _auth_done(self, resp, client=None) -> None:
         # A ProtoOAErrorRes arrives as a RESPONSE, so the deferred fires its callback,
@@ -659,11 +694,19 @@ class CTraderClient:
         print('[cTrader] authenticated account=%s env=%s' %
               (self.account_id, self.env_name), flush=True)
 
-    def _auth_failed(self, failure) -> None:
-        self._auth_error = 'cTrader auth failed: %s' % failure
+    def _auth_failed(self, failure, client=None) -> None:
+        if client is not None and client is not self._client:
+            return
+        with self._lock:
+            if client is not None and client is not self._client:
+                return
+            self._auth_error = 'cTrader auth failed: %s' % failure
+            self._discard_locked()
         print('[cTrader] %s' % self._auth_error, flush=True)
 
     def _on_disconnected(self, _client, reason) -> None:
+        if _client is not None and _client is not self._client:
+            return
         # ClientService reconnects on its own with backoff; clearing the flag means a
         # call made before re-auth raises instead of quietly returning stale data.
         self._contended = self._authed.is_set()
@@ -716,22 +759,25 @@ class CTraderClient:
         with self._lock:
             self._authed.clear()
             self._auth_error = None
-            reactor.callFromThread(self._on_connected, self._client, True)
-            if not self._authed.wait(timeout):
-                err = self._auth_error or 'timed out'
-                # DROP THE TRANSPORT, do not hand the caller back a half-dead one.
-                # 2026-10-03: after a TCP drop the server answered the forced
-                # handshake with CANT_ROUTE_REQUEST, `_authed` stayed clear, and
-                # every later request re-entered this path on the SAME wedged
-                # session — hours of 'Trading account is not authorized' until a
-                # pod restart. nulling _client makes the next start() build a
-                # fresh connection, which is what the restart did by hand.
-                # A genuinely dead REFRESH token still raises, exactly as before.
-                self._discard_locked()
+            client = self._client
+        reactor.callFromThread(self._on_connected, client, True)
+        if not self._wait_auth(timeout):
+            err = self._auth_error or 'timed out'
+            # DROP THE TRANSPORT, do not hand the caller back a half-dead one.
+            # 2026-10-03: after a TCP drop the server answered the forced
+            # handshake with CANT_ROUTE_REQUEST, `_authed` stayed clear, and
+            # every later request re-entered this path on the SAME wedged
+            # session — hours of 'Trading account is not authorized' until a
+            # pod restart. nulling _client makes the next start() build a
+            # fresh connection, which is what the restart did by hand.
+            # A genuinely dead REFRESH token still raises, exactly as before.
+            with self._lock:
+                if client is self._client or self._client is None:
+                    self._discard_locked()
                 self._auth_fails = 0
-                raise CTraderError(
-                    'cTrader re-auth after an authorization rejection FAILED: %s'
-                    % err)
+            raise CTraderError(
+                'cTrader re-auth after an authorization rejection FAILED: %s'
+                % err)
 
     def _request_timeout(self, detail) -> None:
         """Count a read timeout; past REQUEST_REBUILD_AFTER, drop the connection.
