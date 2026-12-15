@@ -122,11 +122,12 @@ def run_step(target, returns, rng, a, total=None, acct=None):
             days += 1
             # WHAT THE HALT LEAVES BEHIND. `--post-halt-flat K` books K days at
             # zero after the breaker fires: the book is out of the market and
-            # neither loses nor earns. K=0 is the PAUSE fix_runner actually runs
-            # (FLAT(0), re-establishes on the next pass); K>0 prices the SURRENDER
-            # counterfactual, where the signal is preserved and nothing re-enters
-            # until it genuinely changes. Bootstrapped days are exchangeable, so
-            # the flat window can only be a fixed length here — calibrate K from
+            # neither loses nor earns. The live guard does NOT reopen the next
+            # day after a halt (the flatten leaves the book flat, not re-entering
+            # on the next bar), so K defaults to 1. K=0 reproduces the old
+            # next-day-reopen model for comparison; K>1 prices a longer surrender
+            # window. Bootstrapped days are exchangeable, so a fixed K is still
+            # an approximation of signal-preserved wait — calibrate K from
             # risk_model_sim's --halt-resume wait arm on the real path.
             if flat_left > 0:
                 flat_left -= 1
@@ -136,10 +137,10 @@ def run_step(target, returns, rng, a, total=None, acct=None):
             elif a.mode != "none" and x < caught_at:
                 if a.mode == "perfect":
                     x = a.halt
-                    flat_left = a.post_halt_flat
+                    flat_left = getattr(a, "post_halt_flat", 1)
                 elif a.mode == "slipped" or rng.random() >= a.p_miss:
                     x = caught_at
-                    flat_left = a.post_halt_flat
+                    flat_left = getattr(a, "post_halt_flat", 1)
             prev = equity
             equity *= 1 + x
             if acct is not None:
@@ -236,10 +237,10 @@ def main():
                    help="PROP_DAILY_DD_LIMIT * PROP_HALT_FRACTION (default 3%% * 0.80)")
     p.add_argument("--slip", type=float, default=0.004,
                    help="lag + serial close + spread, as a fraction (default 0.4pp)")
-    p.add_argument("--post-halt-flat", type=int, default=0, metavar="K",
-                   help="days booked flat after the breaker fires. 0 = the PAUSE "
-                        "live runs (re-establishes next pass); K>0 prices the "
-                        "wait-for-a-new-signal SURRENDER")
+    p.add_argument("--post-halt-flat", type=int, default=1, metavar="K",
+                   help="days booked flat after the breaker fires. Default 1 = "
+                        "live no-reopen-next-day state; 0 = old reopen-next-day "
+                        "model; K>1 prices a fixed surrender window")
     p.add_argument("--p-miss", type=float, default=0.10,
                    help="probability the guard does nothing, for --mode leaky")
     p.add_argument("--daily", type=float, default=-0.03)
