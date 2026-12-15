@@ -1399,7 +1399,10 @@ def guard_tick(state, adapters, live):
         return True                                   # already latched; do not re-flatten
     print(f"  [guard] 🚨 {kind.upper()} LIMIT — equity {equity:,.2f}, dd {dd*100:+.2f}%")
     _write_halt(kind, today, dd, equity)
-    flatten_all(state, adapters, live, f'{kind} drawdown {dd*100:+.2f}%')
+    # Preserve each sleeve's signal: a guard halt must not auto-reopen the same
+    # unchanged signal on the next pass. Each sleeve waits for a genuine flip.
+    flatten_all(state, adapters, live, f'{kind} drawdown {dd*100:+.2f}%',
+                preserve_signal=True)
     return True
 
 
