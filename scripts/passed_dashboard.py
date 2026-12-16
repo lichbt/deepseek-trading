@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Dashboard for passed sleeves: reports/passed_sleeves.html, three tabs.
 
-deploy   = paper_trading / incubating (in the book)
-recent   = passed / passed_but_fragile, not yet reviewed
-archived = retired, or marked done from the recent tab
+recent = passed / passed_but_fragile, not yet reviewed (backtest columns + curve)
+passed = a recent row the reviewer marked done — the reviewed set
+deploy = paper_trading / incubating (in the book)
+
+`retired` is not on the page at all: it has no tab and nothing to review.
 
 Marks live in the page's own localStorage (key `passed_done_v1`), never in the
 DB: moving strategies.status would also move the research loop's saturation
@@ -41,8 +43,7 @@ LEFT JOIN validation_results v ON v.strategy_id = s.id
 LEFT JOIN last_eval le ON le.strategy_id = s.id
 LEFT JOIN evaluations e ON e.strategy_id = s.id AND e.run_at = le.run_at
 LEFT JOIN live_status l ON l.strategy_id = s.id
-WHERE s.status IN ('passed', 'passed_but_fragile', 'paper_trading',
-                   'incubating', 'retired')
+WHERE s.status IN ('passed', 'passed_but_fragile', 'paper_trading', 'incubating')
 ORDER BY e.sharpe DESC NULLS LAST
 """
 
@@ -140,15 +141,10 @@ def live_weights():
 
 def classify(data):
     """Assign each row its STATUS-based tab. The done marks are applied in the
-    browser (localStorage), so `recent` here means "not retired and not in the
-    book" — the page moves a marked row from recent to archived client-side."""
+    browser (localStorage), so `recent` here means "not in the book" — the page
+    moves a marked row from recent to passed client-side."""
     for r in data:
-        if r["status"] in ("paper_trading", "incubating"):
-            r["tab"] = "deploy"
-        elif r["status"] == "retired":
-            r["tab"] = "archived"
-        else:
-            r["tab"] = "recent"
+        r["tab"] = "deploy" if r["status"] in ("paper_trading", "incubating") else "recent"
     return data
 
 def rows(con, with_bt=True, src="research"):
@@ -276,8 +272,8 @@ const DATA = __DATA__;
 const DONE_KEY = 'passed_done_v1';
 let DONE = (()=>{ try { return new Set(JSON.parse(localStorage.getItem(DONE_KEY)||'[]')); } catch(e){ return new Set(); } })();
 const saveDone = () => { try { localStorage.setItem(DONE_KEY, JSON.stringify([...DONE])); } catch(e){} };
-// archived = retired, or a recent row the reviewer marked done in this browser
-const tabOf = r => (r.tab==='recent' && DONE.has(r.id)) ? 'archived' : r.tab;
+// passed = a recent row the reviewer marked done in this browser
+const tabOf = r => (r.tab==='recent' && DONE.has(r.id)) ? 'passed' : r.tab;
 const state = {tab:'recent', sort:'sharpe', dir:-1, q:'', status:'', tf:'', inst:'', deploy:''};
 const fmt = (v, k) => v==null ? '<span class=muted>—</span>'
   : (k==='inmkt'||k==='maxdd') ? (v*100).toFixed(1)+'%'
@@ -294,7 +290,7 @@ function match(r){
     && (!state.deploy || (state.deploy==='live' ? r.runtime : !r.runtime));
 }
 function drawTabs(){
-  const TABS=[['recent','recent'],['deploy','deploy'],['archived','archived']];
+  const TABS=[['recent','recent'],['passed','passed'],['deploy','deploy']];
   document.getElementById('tabs').innerHTML = TABS.map(([k,l])=>{
     const n = DATA.filter(r=>tabOf(r)===k).length;
     return `<button class="tab${state.tab===k?' on':''}" data-tab="${k}">${l} <b>${n}</b></button>`;
@@ -308,7 +304,7 @@ function draw(){
     return (typeof x==='number' ? x-y : String(x).localeCompare(String(y))) * state.dir;
   });
   document.getElementById('rows').innerHTML = rs.map(r=>`<tr class="row" data-id="${r.id}">
-    <td>${r.runtime?'<span class="dot" title="live in book"></span>':''}${r.id}${r.tab==='recent'?(DONE.has(r.id)?' <button class="undo" data-id="'+r.id+'" title="put back in the review queue">undo</button>':' <button class="done" data-id="'+r.id+'" title="mark reviewed and move to archived">done</button>'):''}</td>
+    <td>${r.runtime?'<span class="dot" title="live in book"></span>':''}${r.id}${r.tab==='recent'?(DONE.has(r.id)?' <button class="undo" data-id="'+r.id+'" title="put back in the review queue">undo</button>':' <button class="done" data-id="'+r.id+'" title="mark reviewed and move to passed">done</button>'):''}</td>
     <td>${r.instrument}</td><td>${r.tf}</td>
     <td class="${r.status}">${r.status}</td>
     <td${sign(r.gt_is,'gt_is')}>${fmt(r.gt_is,'gt_is')}</td>
@@ -430,18 +426,18 @@ def render(data):
 <title>Passed sleeves — deepseek-oanda-trading</title>
 <style>{CSS}</style></head><body>
 <header><h1>Passed sleeves</h1>
-<div class="sub">deepseek-oanda-trading · deploy = book · recent = passed, unreviewed · archived = retired or marked done · book membership from portfolio_state.json · <span id="count"></span></div></header>
+<div class="sub">deepseek-oanda-trading · recent = passed, unreviewed (click a row for the backtest) · passed = marked done, undo returns it · deploy = book · book membership from portfolio_state.json · <span id="count"></span></div></header>
 <div class="tiles">{tiles}</div>
 <div class="tabs" id="tabs"></div>
 <div class="bar">
 <input id="q" placeholder="filter id / instrument / status / anomaly">
-<select id="fs"><option value="">all statuses</option><option>passed</option><option>passed_but_fragile</option><option>paper_trading</option><option>incubating</option><option>retired</option></select>
+<select id="fs"><option value="">all statuses</option><option>passed</option><option>passed_but_fragile</option><option>paper_trading</option><option>incubating</option></select>
 <select id="fd"><option value="">all deploy states</option><option value="live">live now (in book)</option><option value="notlive">not live</option></select>
 <select id="fi"><option value="">all instruments</option>{''.join(f'<option>{i}</option>' for i in insts)}</select>
 <select id="ft"><option value="">all TFs</option>{''.join(f'<option>{t}</option>' for t in tfs)}</select>
 </div>
 <div class="wrap"><table><thead><tr>{head}</tr></thead><tbody id="rows"></tbody></table></div>
-<footer>Read-only view of pipeline.db. Regenerate: <code>python scripts/passed_dashboard.py</code>. Reviews are stored in this browser (localStorage <code>passed_done_v1</code>) — no DB status change; <code>undo</code> returns a row. Not deployed to the pod.</footer>
+<footer>Read-only view of pipeline.db. Regenerate: <code>python scripts/passed_dashboard.py</code>. Reviews are stored in this browser (localStorage <code>passed_done_v1</code>) — no DB status change; <code>undo</code> returns a row to recent. Not deployed to the pod.</footer>
 <script>{js}</script></body></html>"""
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(html)
@@ -450,11 +446,11 @@ def render(data):
 
 def check(data, html):
     assert all(r["status"] in ("passed", "passed_but_fragile", "paper_trading",
-                               "incubating", "retired") for r in data)
-    assert all(r["tab"] in ("deploy", "recent", "archived") for r in data)
+                               "incubating") for r in data), "retired is off the page"
+    assert all(r["tab"] in ("deploy", "recent") for r in data)
     assert all(r["tab"] == "deploy" for r in data
                if r["status"] in ("paper_trading", "incubating"))
-    assert all(r["tab"] != "deploy" for r in data if r["status"] not in
+    assert all(r["tab"] == "recent" for r in data if r["status"] not in
                ("paper_trading", "incubating"))
     assert summary(data)["running"] == sum(1 for r in data if r["runtime"])
     assert len({r["id"] for r in data}) == len(data)
@@ -473,9 +469,9 @@ def check(data, html):
     assert "NaN" not in html and "Infinity" not in html
     fake = classify([{"id": "x", "status": "passed"},
                      {"id": "y", "status": "paper_trading"},
-                     {"id": "z", "status": "retired"},
+                     {"id": "z", "status": "incubating"},
                      {"id": "n", "status": "passed_but_fragile"}])
-    assert [r["tab"] for r in fake] == ["recent", "deploy", "archived", "recent"]
+    assert [r["tab"] for r in fake] == ["recent", "deploy", "deploy", "recent"]
     print(f"check ok ({len(data)} sleeves)")
 
 
@@ -503,7 +499,7 @@ def main():
                      if r["id"] not in known]
         finally:
             bcon.close()
-        data = classify(data)     # book rows change the deploy/archived split
+        data = classify(data)     # book rows change the deploy/recent split
 
     # The book DB carries the deployed sleeves' code (build_deploy_db copies
     # `strategies` verbatim, best_params ride along in validation_results), so it
@@ -529,9 +525,9 @@ def main():
             finally:
                 ccon.close()
     path = render(data)
-    tabs = {t: sum(1 for r in data if r["tab"] == t) for t in ("deploy", "recent", "archived")}
-    print(f"{len(data)} sleeves ({tabs['deploy']} deploy / {tabs['recent']} recent / "
-          f"{tabs['archived']} archived) -> {path}")
+    tabs = {t: sum(1 for r in data if r["tab"] == t) for t in ("deploy", "recent")}
+    print(f"{len(data)} sleeves ({tabs['deploy']} deploy / {tabs['recent']} recent; "
+          f"done marks move recent -> passed in the browser) -> {path}")
     if args.check:
         check(data, path.read_text())
     if args.open:
