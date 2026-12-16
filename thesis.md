@@ -226,7 +226,7 @@ agnostic and regime-gating rules still apply.
 
 ## Current Research Directives
 <!-- RESEARCH_PHASE_START -->
-- Mechanism mix (85565 clean-era gens): volatility 20% dominant; under-used [event] <5% — generate MORE of those, less volatility.
-- DD-blocked edge on WTICO/BTC/BCO/ETH: ATR stops + vol-scaled sizing to convert proven WF edge to pass.
-- MACRO best WF rate (6.9% vs ~3% pool); push rate-differential and real-yield-turn theses.
+- Mechanism mix (5727 clean-era gens): flow 16% dominant; under-used [event] <5% — generate MORE of those, less flow.
+- MACRO slot strongest WF 7.45%; push carry/rate-diff theses hard.
+- DD-blocked edge in BTC/ETH/WTICO; add vol-scaled sizing, tighter regime gates.
 <!-- RESEARCH_PHASE_END -->
