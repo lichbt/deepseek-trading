@@ -72,26 +72,106 @@ def _f(v, nd=3):
     return None if v is None or not math.isfinite(v) else round(float(v), nd)
 
 
-def backtest(sid, con=None):
-    """Full-sample backtest of one sleeve, reusing evaluate_strategy's reconstruction.
+LIVE_INITIAL_EQUITY = 100_000.0
+# Production carry policy (read from ds81 /srv/ctrader/env 2026-12-16). Env still
+# wins so the dashboard can follow the next scope change without a code edit.
+_LIVE_ROLL_FLAT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+                   "SPX500_USD,WTICO_USD")
+_LIVE_WEEKEND_FLAT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+                      "SPX500_USD,WTICO_USD")
 
-    `con` lets a row be replayed from ANOTHER DB: the 38 deployed sleeves live in
-    the book DB only, so their code is replayed from that same snapshot (passed as
-    `--code-db`, or defaulted to `--book-db`). Same reconstruction, so the curve is
-    comparable to a research row's.
+def _live_config():
+    """Sizing/carry config the prop account actually trades, not research defaults."""
+    import oanda_book_simulator as S
+
+    risk = float(os.getenv("BASE_RISK") or S.RISK)
+    book_scale = float(os.getenv("BOOK_SCALE") or "1.0")
+    max_risk = float(os.getenv("FIX_MAXRISK") or S.MAX_RISK)
+    roll = (os.getenv("ROLL_FLAT_INSTRUMENTS") or _LIVE_ROLL_FLAT)
+    if os.getenv("ROLL_FLAT", "1") in ("0", "false", "off"):
+        roll = "off"
+    weekend = (os.getenv("WEEKEND_FLAT_INSTRUMENTS") or _LIVE_WEEKEND_FLAT)
+    if os.getenv("WEEKEND_FLAT", "1") in ("0", "false", "off"):
+        weekend = "off"
+    return risk * book_scale, max_risk, roll, weekend
+
+def _live_state():
+    """portfolio_state.json -> (weights, n, peers, decay_kelly_scale)."""
+    import oanda_book_simulator as S
+
+    try:
+        return S._state(STATE)
+    except (OSError, ValueError):
+        return {}, 1, {}, {}
+
+def backtest(sid, con=None):
+    """Live-account replay of one sleeve, using oanda_book_simulator's sizing.
+
+    Not evaluate_strategy's flat standalone return stream: this applies the book's
+    portfolio weight, risk-budget sizing (incl. MAXRISK and fixed-$ if enabled),
+    cTrader min/step lots and min-lot open skip, state decay, spread+commission,
+    measured swap, and the live roll-flat / weekend-flat policy. Equity is the
+    account-currency P&L expressed as a multiple of LIVE_INITIAL_EQUITY (starts at
+    1.0), sampled weekly.
+
+    `con` lets a row be replayed from ANOTHER DB: deployed sleeves live in the book
+    DB only, so their code is replayed from that same snapshot.
     """
+    import numpy as np
+    import pandas as pd
     import evaluate_strategy as E
+    import oanda_book_simulator as S
 
     con = con or E._conn()
     st = E.load(sid, con)
     if not st:
         return None
-    df = E.build_data(st)
-    sig = E.signal(st, df)
-    net = E.net_returns(st, df, sig)
-    m = E.metrics(sig, net)
-    eq = (1 + net).cumprod()
-    eq = eq.resample("W").last().dropna()
+    start = E.FULL_START
+    end = E.FULL_END
+    # Warm indicators like the runner's 1825d history fetch, but only score from start.
+    fetch_start = (pd.Timestamp(start) - pd.Timedelta(days=S.DEFAULT_WARMUP_DAYS)).strftime("%Y-%m-%d")
+    df = E.build_data(st, start=fetch_start, end=end)
+    if df is None or len(df) == 0:
+        return None
+    if "date" in df.columns:
+        data = df.reset_index(drop=True).copy()
+        data["date"] = pd.to_datetime(data["date"])
+    else:
+        data = df.rename_axis("date").reset_index()
+        data["date"] = pd.to_datetime(data["date"])
+    data = S._add_quote_to_usd(data, st["inst"], fetch_start, end, st["tf"])
+    raw_sig = E.create_strategy_function(st["code"])(data.copy(), st["params"])
+    if isinstance(raw_sig, tuple):
+        raw_sig = raw_sig[0]
+    sig = pd.Series(np.asarray(raw_sig), index=data.index).fillna(0).astype(int)
+
+    weights, n, peers, state_decay = _live_state()
+    weight_scale = (min(float(weights[sid]) * n, 3.0) if sid in weights and n else 1.0)
+    sleeve = S.Sleeve(
+        sid=sid, instrument=st["inst"], frame=data, signal=sig,
+        atr=S.atr(data, int(st["params"].get("atr_window", 14))),
+        weight_scale=weight_scale, peers=set(peers.get(sid, set())),
+        stop_mult=float(st["params"].get("stop_mult", 2.0)),
+        quote_to_usd=data["quote_to_usd"],
+        state_decay=float(state_decay.get(sid, 1.0)),
+    )
+    risk, max_risk, roll, weekend = _live_config()
+    result = S.simulate(
+        [sleeve], start, end, initial_equity=LIVE_INITIAL_EQUITY,
+        risk=risk, max_risk=max_risk, venue="ctrader", skip_min_lot=True,
+        charge_swap=True, weekend_flat=weekend, monday_reentry=True,
+        charge_spread=True, roll_flat=roll, respect_state_decay=True,
+    )
+    if result is None or result.empty:
+        return None
+    net = result["pnl"] / result["equity"].shift(1).fillna(LIVE_INITIAL_EQUITY)
+    mask = (data["date"] >= pd.Timestamp(start)) & (data["date"] <= pd.Timestamp(end))
+    sig_eval = sig[mask].reset_index(drop=True)
+    m = E.metrics(sig_eval, net)
+    m["inmkt"] = (sleeve.bars_held / sleeve.bars_seen) if sleeve.bars_seen else 0.0
+
+    eq = (result["equity"] / LIVE_INITIAL_EQUITY).resample("W").last().dropna()
+    eq = pd.concat([pd.Series([1.0], index=[pd.Timestamp(start) - pd.Timedelta(days=1)]), eq])
     step = max(1, len(eq) // 400)
     curve = [[d.strftime("%Y-%m-%d"), _f(v, 4)] for d, v in eq.iloc[::step].items()]
     curve = [p for p in curve if p[1] is not None]
@@ -108,7 +188,7 @@ def backtest(sid, con=None):
         "r12": _f(m["r12"]),
         "longs": int(m["longs"]),
         "shorts": int(m["shorts"]),
-        "entries": len(E.distinct_entry_indices(sig)),
+        "entries": int(sleeve.entries),
         "params": st["params"],
         "curve": curve,
         "years": years,
@@ -426,7 +506,7 @@ def render(data):
 <title>Passed sleeves — deepseek-oanda-trading</title>
 <style>{CSS}</style></head><body>
 <header><h1>Passed sleeves</h1>
-<div class="sub">deepseek-oanda-trading · recent = passed, unreviewed (click a row for the backtest) · passed = marked done, undo returns it · deploy = book · book membership from portfolio_state.json · <span id="count"></span></div></header>
+<div class="sub">deepseek-oanda-trading · recent = passed, unreviewed (click a row for the live-account replay) · passed = marked done, undo returns it · deploy = book · book membership from portfolio_state.json · replay = book sizing/weights, cTrader min lots, swap+spread, roll/weekend-flat · <span id="count"></span></div></header>
 <div class="tiles">{tiles}</div>
 <div class="tabs" id="tabs"></div>
 <div class="bar">
