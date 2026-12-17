@@ -131,18 +131,23 @@ timeframe_rotation: [D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D]
 # rate at H4), not a rotation position that silently collides with pinned slots.
 # H1 stays out for the same reason it was dropped: 0.019% honest-era.
 
-bucket_weights:                # relative slot share; all-1 == the equal deal
-  macro: 6                     # 5.30% WF, best measured
-  pair: 4                      # 4.67% WF
-  standard: 3                  # the creative/standard walk
-  event: 2
-  nnfx: 2
-  academic: 2
-  calendar: 2
-  wild: 2                      # protected exploration floor — never set below 1
-  gap: 1
-  asset: 1
+bucket_weights:                # equal baseline; saturation divides on top
+  macro: 4                     # 4 leaves room for saturation cap 4x: 4 -> 2 -> 1
+  pair: 4
+  standard: 4
+  event: 4
+  nnfx: 4
+  academic: 4
+  calendar: 4
+  wild: 4
+  gap: 4
+  asset: 4
 ```
+
+Each batch reloads this equal baseline and applies the current rolling-window
+saturation divisors fresh, so dampening resets by itself when the passes age
+out. Do not drop the baseline to 1: the weight floor of 1 would clamp every
+divisor to a no-op and all categories would stay equal forever.
 
 ## Notes
 
