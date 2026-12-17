@@ -128,9 +128,7 @@ def backtest(sid, con=None):
         return None
     start = E.FULL_START
     end = E.FULL_END
-    # Warm indicators like the runner's 1825d history fetch, but only score from start.
-    fetch_start = (pd.Timestamp(start) - pd.Timedelta(days=S.DEFAULT_WARMUP_DAYS)).strftime("%Y-%m-%d")
-    df = E.build_data(st, start=fetch_start, end=end)
+    df = E.build_data(st)
     if df is None or len(df) == 0:
         return None
     if "date" in df.columns:
@@ -139,7 +137,7 @@ def backtest(sid, con=None):
     else:
         data = df.rename_axis("date").reset_index()
         data["date"] = pd.to_datetime(data["date"])
-    data = S._add_quote_to_usd(data, st["inst"], fetch_start, end, st["tf"])
+    data = S._add_quote_to_usd(data, st["inst"], start, end, st["tf"])
     raw_sig = E.create_strategy_function(st["code"])(data.copy(), st["params"])
     if isinstance(raw_sig, tuple):
         raw_sig = raw_sig[0]
@@ -271,7 +269,8 @@ def rows(con, with_bt=True, src="research"):
             "bt": None,
         })
     if with_bt:
-        for r in out:
+        for i, r in enumerate(out, 1):
+            print(f"  [bt {i}/{len(out)}] {r['id']}", flush=True)
             try:
                 r["bt"] = backtest(r["id"])
             except Exception as exc:  # one broken sleeve must not kill the page
