@@ -126,3 +126,48 @@ def test_write_from_client_handles_an_empty_book(tmp_path):
     m = bep.write_from_client(_FakeClient(), str(out), days=1)
     assert m['total'] == 0 and m['series'] == []
     assert 'No closed deals' in out.read_text()
+
+
+def test_backtest_history_stitches_to_live_balance():
+    from datetime import datetime, timedelta, timezone
+    live0 = datetime.fromtimestamp(T0 / 1000, timezone.utc).date()
+    prev = live0 - timedelta(days=1)
+    bt = {
+        'generated_at': '2026-01-01T00:00:00+00:00',
+        'start': (prev - timedelta(days=2)).isoformat(),
+        'end': live0.isoformat(),
+        'initial_equity': 100000.0,
+        'book': [
+            [(prev - timedelta(days=2)).isoformat(), 100000.0, 0.0],
+            [prev.isoformat(), 102000.0, 1000.0],
+            [live0.isoformat(), 999999.0, 999999.0],  # live wins from live0 on
+        ],
+        'sleeves': {
+            'A': [[prev.isoformat(), 500.0], [live0.isoformat(), 999999.0]],
+            'OLD': [[prev.isoformat(), 25.0]],
+        },
+    }
+    m = bep.build_page([_open(), _close()], {'1': 'fix_A'}, {'10': 'fix_A'},
+                       {'1': 'EURUSD'}, 100095.4, backtest=bt)
+    # backtest dollars stay on the snapshot's own 100k scale; live continues from it
+    bt_pts = [p for p in m['curves']['BOOK'] if p[2] == 'backtest']
+    live_pts = [p for p in m['curves']['BOOK'] if p[2] == 'live']
+    assert bt_pts[-1][:2] == [prev.isoformat(), 102000.0]
+    assert m['backtest']['scale'] == 1.0
+    assert live_pts[0][2] == 'live' and live_pts[0][0] == live0.isoformat()
+    assert live_pts[0][1] == 102000.0 - 2.0  # offset onto backtest level + live day
+    assert m['live_first'] == live0.isoformat()
+    assert m['daily_pnl']['A'][prev.isoformat()] == 500.0
+    # duplicate date from backtest payload is ignored, live deal stays
+    assert m['daily_pnl']['A'][live0.isoformat()] == -2.0
+    assert m['daily_pnl']['BOOK'][prev.isoformat()] == 1000.0
+    page = bep.render_html(m)
+    for needle in ('id="cal"', 'data-view="week"', 'data-view="day"', 'backtest',
+                   'live →', 'Daily P'):
+        assert needle in page or 'Daily P&amp;L' in page
+    start = page.index('<script id="payload" type="application/json">')
+    end = page.index('</script>', start)
+    import json
+    payload = json.loads(page[start + len('<script id="payload" type="application/json">'):end])
+    assert payload['entities'][0]['id'] == 'BOOK'
+    assert payload['entities'][0]['daily'][prev.isoformat()] == 1000.0

@@ -113,6 +113,7 @@ RECEIPT_FILE  = os.path.join(_STATE_DIR, 'last_pass.json')
 # process would open a second cTrader account session and evict the runner's.
 EQUITY_TRIGGER = os.path.join(_STATE_DIR, 'equity_now')
 EQUITY_PAGE    = os.path.join(_STATE_DIR, 'book_equity.html')
+EQUITY_BACKTEST = os.path.join(_STATE_DIR, 'book_backtest.json')
 TRIGGER_POLL  = int(os.getenv('TRIGGER_POLL', '60'))
 # Seconds between startup adapter-build attempts. See build_live_adapters_retrying:
 # the old behaviour (raise on the first failed handshake) let one 20s cTrader auth
@@ -1625,10 +1626,11 @@ def refresh_equity_page():
         print('  [equity] skipped — page needs the cTrader deal history', flush=True)
         return None
     from ctrader_client import get_client
-    from book_equity_page import write_from_client
+    from book_equity_page import write_from_client, load_backtest
     model = write_from_client(
         get_client(), EQUITY_PAGE,
-        db=os.path.join(_STATE_DIR, 'pipeline.db'))
+        db=os.path.join(_STATE_DIR, 'pipeline.db'),
+        backtest=load_backtest(EQUITY_BACKTEST))
     attributed = [x for x in model['series'] if x['attributed']]
     current = sum(1 for x in attributed if x.get('book'))
     print('  [equity] wrote %s — %d current sleeves (+%d closed, +%d unattributed), '
@@ -1815,6 +1817,13 @@ def _run_triggered(sleeves, state, live, adapters):
             try:
                 run_once(sleeves, state, live, adapters, trade=True)
                 _write_receipt(started)
+                # The daily pass is the once-a-day dashboard tick: refresh the
+                # equity page through this same authenticated session (never a
+                # second process — ProtoOAAccountAuthReq would evict it).
+                try:
+                    refresh_equity_page()
+                except Exception as exc:
+                    print(f"  [equity] daily page refresh failed: {exc}", file=sys.stderr)
             except Exception as exc:
                 # Survive a bad pass: the trigger is already consumed so nothing re-runs,
                 # and the receipt carries the reason.

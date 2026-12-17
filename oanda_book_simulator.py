@@ -817,6 +817,24 @@ def _state(path):
     return weights, n, peers, state_decay
 
 
+def _drop_stale_flat_bars(df):
+    """Drop repeated zero-range candles equal to the prior close.
+
+    OANDA's practice feed returned multi-week blocks of BTC_USD 20095.0 and
+    ETH_USD 1425.62 (Mar-Apr 2023) where open=high=low=close repeated every day.
+    Those bars collapse ATR to ~0, which makes risk_units size an enormous
+    position right before the first real candle jumps back to market — the
+    +254% single-day book jump on 2023-04-04 came from exactly this. A bar that
+    is exactly the previous close on all four prices carries no price discovery;
+    drop it before indicators and ATR are computed."""
+    if df.empty or not {'open', 'high', 'low', 'close'} <= set(df.columns):
+        return df
+    pc = df['close'].shift(1)
+    stale = ((df['open'] == pc) & (df['high'] == pc)
+             & (df['low'] == pc) & (df['close'] == pc))
+    return df.loc[~stale].reset_index(drop=True)
+
+
 def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
                  min_coverage_days=180):
     weights, n, peer_map, state_decay = _state(state_path)
@@ -837,6 +855,7 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
             inst = row.get("instrument") or portfolio._infer_instrument(sid)
             tf = row.get("timeframe") or "D"
             data = get_candles_date_range(inst, fetch_start, fetch_end, granularity=tf).reset_index(drop=True)
+            data = _drop_stale_flat_bars(data)
             data["date"] = pd.to_datetime(data["date"])
             # COVERAGE GUARD. A sleeve whose instrument has no bars before `start`
             # cannot warm up its indicators: it trades from its first bar with NaN/0

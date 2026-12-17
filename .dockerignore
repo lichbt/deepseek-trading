@@ -21,7 +21,9 @@ __pycache__
 
 # Not on the runtime path (entrypoint runs only fix_runner.py --live)
 tests
-scripts
+scripts/*
+!scripts/build_book_backtest.py
+!scripts/risk_model_sim.py
 launchd
 .claude
 .opencode

@@ -27,18 +27,32 @@ produced a "safe 2.5× / best 3.5×" recommendation that was **retracted on
 DQ. Kept for the correlation-structure question they were written for. The `scale`
 column in their output is meaningless for sizing decisions.
 
-## Prop equity page
+## Prop live dashboard
 
-`book_equity_page.py` rebuilds `/data/book_equity.html` from cTrader deal history:
-book equity, per-sleeve cumulative P&L, contribution to book return, and the trailing
-10% total-DD floor.
+`book_equity_page.py` rebuilds `/data/book_equity.html`: book and per-sleeve curves
+(backtest history + live continuation), a daily-dollar calendar with month/week/day
+views, and the existing per-sleeve table. The runner refreshes it automatically after
+the daily trading pass and on `touch /srv/ctrader/data/equity_now`.
+
+Backtest history is the current PROP book simulated on a $100k account through
+`risk_model_sim` with deployed cTrader sizing (`BASE_RISK * BOOK_SCALE`, current
+weights, swap+spread, roll-flat/weekend-flat, state decay; guard off so history is
+not truncated); per-sleeve dollar P&L comes from that same run:
+
+```bash
+docker exec ctrader-runner python scripts/build_book_backtest.py \
+    --out /data/book_backtest.json
+```
+
+Without the snapshot the page still renders, live-only. Rebuild it after a book change.
 
 ```bash
 # production-safe: the runner writes it through its EXISTING cTrader session
 touch /srv/ctrader/data/equity_now
 
 # offline / research: same page from a saved deal payload, no broker call
-./venv/bin/python book_equity_page.py --json-in /tmp/deals.json --out /tmp/e.html
+./venv/bin/python book_equity_page.py --json-in /tmp/deals.json \
+    --backtest-json /tmp/book_backtest.json --out /tmp/e.html
 ```
 
 Do not run the live `main()` path from a second process while the prop runner is up:

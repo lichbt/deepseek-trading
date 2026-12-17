@@ -226,7 +226,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
         monday_reentry=False, wf_carry_stop=False, wf_carry_size=False,
         rf_reanchor=False,
         charge_spread=False, tee_swap_free=False,
-        roll_flat="off", halt_resume="reopen"):
+        roll_flat="off", halt_resume="reopen", swap_pct_override=None):
     """-> (DataFrame, summary dict). Mirrors oanda_book_simulator.simulate().
 
     `sleeves_blob` is PICKLED BYTES, not a list: simulate() mutates Sleeve objects,
@@ -512,7 +512,8 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                 # not an excursion the floating equity passes through.
                 cost = S.swap_charge(sleeve.instrument, sleeve.units,
                                      float(row.close), sleeve.markq,
-                                     gap_days, gap_days >= 3, tee_swap_free)
+                                     gap_days, gap_days >= 3, tee_swap_free,
+                                     swap_pct_override=swap_pct_override)
                 pnl += cost
                 sleeve.pnl += cost
                 bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + cost
