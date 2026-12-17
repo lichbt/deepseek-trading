@@ -262,6 +262,17 @@ class TestSaturationDamping:
         s = steering.load(_write(tmp_path, 'bucket_weights:\n  asset: 1'))
         assert s.bucket_weights['asset'] == 1
 
+    def test_equal_baseline_still_damps_and_reverts(self, monkeypatch, tmp_path):
+        # Equal baseline is 4, not 1, so division leaves headroom before the
+        # floor; clearing the divisor restores equal weights on the next load.
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'macro': 2}})
+        s = steering.load(_write(tmp_path, ''))
+        assert s.bucket_weights['macro'] == 2
+        assert all(v == 4 for b, v in s.bucket_weights.items() if b != 'macro')
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {}})
+        s = steering.load(_write(tmp_path, ''))
+        assert set(s.bucket_weights.values()) == {4}
+
     def test_instrument_divisor_is_exposed_to_the_scheduler(self, monkeypatch, tmp_path):
         self._sat(monkeypatch, tmp_path,
                   {'instrument_divisor': {'nas100_usd': 4}})

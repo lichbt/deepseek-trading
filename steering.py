@@ -39,11 +39,12 @@ DEFAULT_FOCUS_SLOT_EVERY = 10
 
 # category bucket -> relative slot weight for the per-batch deal. Kept in sync
 # with auto_research._EQUAL_BUCKETS by hand (same reason as _VALID_TIMEFRAMES:
-# no auto_research import from here). ALL-ONE == the equal deal, i.e. the
-# fallback is exactly the pre-2026-10-09 behaviour.
+# no auto_research import from here). All-equal weights reproduce the equal deal
+# byte-for-byte. The baseline is 4, not 1, so a saturation divisor (up to 4x)
+# can actually damp a category before the weight-1 floor clamps it back.
 KNOWN_BUCKETS = ('academic', 'asset', 'event', 'macro', 'standard', 'pair',
                  'nnfx', 'gap', 'calendar', 'wild')
-DEFAULT_BUCKET_WEIGHTS = {b: 1 for b in KNOWN_BUCKETS}
+DEFAULT_BUCKET_WEIGHTS = {b: 4 for b in KNOWN_BUCKETS}
 
 # Written by meta_review.write_saturation() at the end of every batch. Read at
 # CALL time so tests and .env take effect without a reimport. Missing file =>
