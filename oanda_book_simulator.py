@@ -487,12 +487,16 @@ def _half_spread(instrument, units, price, quote_to_usd):
     pipeline_utils.apply_costs is the convention every validated return stream is
     scored under: HALF the spread on an entry from flat, HALF on an exit to flat,
     so a reversal pays a full spread and a flatten-plus-re-entry pays one too.
-    Reusing get_spread_pips/get_pip_value rather than re-deriving them is
-    deliberate — a hand-rolled conversion once charged ETH a 15% spread.
+    Prefer the MEASURED cTrader spread card (`get_spread_pct`) — the same source
+    pipeline_utils.apply_trading_costs uses — and fall back to the OANDA pip
+    model only for instruments absent from that card.
     """
-    from pipeline_utils import get_pip_value, get_spread_pips
-    return abs(units) * get_spread_pips(instrument) * get_pip_value(instrument) \
-        * 0.5 * quote_to_usd
+    from pipeline_utils import get_pip_value, get_spread_pips, get_spread_pct
+    spread = get_spread_pct(instrument, price=price)
+    if spread is None:
+        spread = (get_spread_pips(instrument) * get_pip_value(instrument) / price
+                  if price else 0.0)
+    return abs(units) * spread * price * quote_to_usd * 0.5
 
 
 # USD per SIDE. From the broker's own card (ProtoOASymbolByIdReq, 2026-08-11),
