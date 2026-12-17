@@ -549,7 +549,7 @@ TEE_SWAP_FREE = {'BCO_USD', 'DE30_EUR', 'EUR_USD', 'NAS100_USD', 'WTICO_USD',
 
 
 def swap_charge(instrument, units, price, quote_to_usd, gap_days, crosses_rollover,
-                tee_swap_free=False, roll_flat="off"):
+                tee_swap_free=False, roll_flat="off", swap_pct_override=None):
     """USD cost of carrying `units` from this bar's close to the next bar's.
 
     `gap_days` is the CALENDAR gap to the sleeve's own next bar, which is what
@@ -557,9 +557,19 @@ def swap_charge(instrument, units, price, quote_to_usd, gap_days, crosses_rollov
     instrument is charged on weekdays only but takes a 3x Friday roll, and the
     triple exactly compensates the two uncharged weekend days — so charge-days
     equals gap-days on every bar. Only the seven-day instruments deviate.
+
+    `swap_pct_override` maps instrument -> fraction-of-notional/day for
+    historical replays where a per-unit card measured at CURRENT price is not
+    valid at a much older price (BTC at $500 in 2016 vs $80k in 2026).
     """
     if tee_swap_free and instrument in TEE_SWAP_FREE:
         return 0.0
+    pct_override = (swap_pct_override or {}).get(instrument)
+    if pct_override is not None:
+        days = gap_days
+        if crosses_rollover and instrument in SWAP_SEVEN_DAY_PLUS_TRIPLE:
+            days += 2
+        return units * pct_override * price * quote_to_usd * days
     rate = SWAP_PER_UNIT_DAY.get(instrument)
     if rate is not None:
         # Measured rates come off broker_swap.swap_usd, already in the ACCOUNT
@@ -862,7 +872,8 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
 def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX_RISK,
              venue="oanda", skip_min_lot=False, charge_swap=False, weekend_flat="off",
              neutralise_decay=False, monday_reentry=False, charge_spread=False,
-             tee_swap_free=False, roll_flat="off", respect_state_decay=False):
+             tee_swap_free=False, roll_flat="off", respect_state_decay=False,
+             swap_pct_override=None):
     timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
     equity = float(initial_equity)
     daily = []
@@ -1071,7 +1082,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             elif charge_swap and sleeve.direction and sleeve.units:
                 cost = swap_charge(sleeve.instrument, sleeve.units, float(row.close),
                                    sleeve.markq, gap_days, gap_days >= 3,
-                                   tee_swap_free)
+                                   tee_swap_free, swap_pct_override=swap_pct_override)
                 pnl += cost
                 sleeve.pnl += cost
                 if in_evaluation:

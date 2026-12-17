@@ -104,6 +104,17 @@ def _live_state():
     except (OSError, ValueError):
         return {}, 1, {}, {}
 
+def _historical_crypto_swap():
+    """Fraction-of-notional carry for crypto over 2015-2026.
+
+    The simulator's measured BTC -60 USD/unit/day was taken at ~$80k in 2026;
+    applying it to BTC at ~$500 in 2016 bills ~12%/day of notional and wipes the
+    sleeve (-96% in 2016). Use pipeline_utils' fraction-of-notional rate instead.
+    """
+    import pipeline_utils as pu
+
+    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD")}
+
 def backtest(sid, con=None):
     """Live-account replay of one sleeve, using oanda_book_simulator's sizing.
 
@@ -159,6 +170,7 @@ def backtest(sid, con=None):
         risk=risk, max_risk=max_risk, venue="ctrader", skip_min_lot=True,
         charge_swap=True, weekend_flat=weekend, monday_reentry=True,
         charge_spread=True, roll_flat=roll, respect_state_decay=True,
+        swap_pct_override=_historical_crypto_swap(),
     )
     if result is None or result.empty:
         return None
