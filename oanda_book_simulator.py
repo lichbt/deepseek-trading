@@ -454,6 +454,33 @@ def _roll_flat_applies(spec, instrument):
     return scope is None or instrument in scope
 
 
+# Production carry policy (ds81 /srv/ctrader/env, 2026-12-16). Env wins so a
+# later scope change reaches backtests without a code edit.
+LIVE_ROLL_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+                          "SPX500_USD,WTICO_USD")
+LIVE_WEEKEND_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+                             "SPX500_USD,WTICO_USD")
+
+def live_carry_scopes():
+    """(roll_flat, weekend_flat) specs the prop account actually runs."""
+    roll = os.getenv("ROLL_FLAT_INSTRUMENTS") or LIVE_ROLL_FLAT_DEFAULT
+    if os.getenv("ROLL_FLAT", "1").lower() in ("0", "false", "off"):
+        roll = "off"
+    weekend = os.getenv("WEEKEND_FLAT_INSTRUMENTS") or LIVE_WEEKEND_FLAT_DEFAULT
+    if os.getenv("WEEKEND_FLAT", "1").lower() in ("0", "false", "off"):
+        weekend = "off"
+    return roll, weekend
+
+def historical_swap_pct_override():
+    """Crypto carry as fraction of notional for multi-year historical replay.
+
+    The measured per-unit BTC -60 / ETH -4 USD/unit/day cards were sampled at
+    2026 prices; at BTC ~$500 in 2016 they bill ~12%/day of notional and wipe
+    the sleeve. pipeline_utils has the fraction-of-notional rates.
+    """
+    import pipeline_utils as pu
+    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD")}
+
 def _half_spread(instrument, units, price, quote_to_usd):
     """Cost in USD of ONE side of a round trip, using the repo's own spread model.
 
