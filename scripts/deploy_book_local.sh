@@ -2,19 +2,20 @@
 # Ship a book change to the ds81 prop container (production since 2026-12-01).
 #
 #   ./scripts/deploy_book_local.sh --reason "retire gbpusd i3: ..." \
-#       --db /tmp/deploy.db            # compact DB from scripts/build_deploy_db.py
+#       --db /tmp/deploy.db --state /tmp/portfolio_state.json
 #
 # The research DB stays wherever research runs (Mac); this host never rebuilds it.
-# The artifact to ship is the COMPACT DB, and /srv/ctrader/data/pipeline.db IS the
-# book — so the deploy is: stop container, replace the file, start, verify.
+# The artifacts to ship are the COMPACT DB + portfolio_state.json (weights), and
+# /srv/ctrader/data/{pipeline.db,portfolio_state.json} ARE the book — the deploy
+# replaces both and SIGHUPs the running runner to reload sleeves in place (same
+# process, same broker session, no downtime). --state defaults to
+# portfolio_state.json next to --db, else the repo copy.
 #
-# Why stop the container first: the runner opens /data/pipeline.db at boot and
-# loads its sleeves ONCE (fix_runner.load_sleeves runs outside the wait loop). A
-# file replaced under a live process leaves the runner on the OLD inode, trading
-# a book nobody can see in the new file. Restart is the only thing that re-reads.
+# Fallback: if the live reload does not answer (old image without the handler,
+# container stopped, or --no-restart), it falls back to stop -> replace -> start.
 #
-# state is NEVER touched: fix_runner_state.json keeps the pos_ids, so a restart
-# re-attaches to open positions instead of owning nothing.
+# state is NEVER touched: fix_runner_state.json keeps the pos_ids, so a reload or
+# restart re-attaches to open positions instead of owning nothing.
 #
 #   --dry-run   print the plan, change nothing
 #   --no-restart  replace the DB but leave the container down (manual bring-up)
@@ -26,6 +27,7 @@ DOCKER="sg docker -c"          # btl is in the docker group, not an active sessi
 COMPOSE="docker compose --env-file /srv/ctrader/env"   # never let compose interpolate the repo's .env
 LOG="$DATA/deploy_book_local.log"
 DB=""
+STATE=""
 REASON=""
 DRY=0
 NORESTART=0
@@ -34,6 +36,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --reason) REASON="${2:-}"; shift 2 ;;
     --db)     DB="${2:-}"; shift 2 ;;
+    --state)  STATE="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-restart) NORESTART=1; shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -54,28 +57,53 @@ fi
 
 if [ -n "$DB" ]; then
   [ -f "$DB" ] || { echo "refusing: --db $DB does not exist" >&2; exit 1; }
+  if [ -z "$STATE" ] && [ -f "$(dirname "$DB")/portfolio_state.json" ]; then
+    STATE="$(dirname "$DB")/portfolio_state.json"
+  fi
+  [ -n "$STATE" ] || STATE="$COMPOSE_DIR/portfolio_state.json"
+  [ -f "$STATE" ] || { echo "refusing: state file $STATE does not exist (pass --state)" >&2; exit 1; }
 #  shellcheck disable=SC2016
-  N=$(python3 - "$DB" <<'PY'
-import sqlite3, sys
+  N=$(python3 - "$DB" "$STATE" <<'PY'
+import json, sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
-print(c.execute("select count(*) from strategies where status='paper_trading'").fetchone()[0])
+sids = [r[0] for r in c.execute("select id from strategies where status='paper_trading'")]
+st = json.load(open(sys.argv[2]))
+missing = sorted(set(sids) - set(st.get('weights', {})))
+if missing:
+    raise SystemExit(f"state {sys.argv[2]} has no weight for: {', '.join(missing)}")
+print(len(sids))
 PY
 )
   [ "$N" -gt 0 ] || { echo "refusing: --db $DB has no paper_trading sleeves" >&2; exit 1; }
-  echo "new book: $N paper_trading sleeves from $DB"
+  echo "new book: $N paper_trading sleeves from $DB (weights: $STATE)"
 else
   echo "no --db given: restarting on the DB already in $DATA (code-only change)"
 fi
 
-echo "plan: stop ctrader-runner -> replace $DATA/pipeline.db -> start -> verify"
+RUNNING=$($DOCKER "docker inspect -f '{{.State.Running}}' ctrader-runner" 2>/dev/null || echo false)
+LIVE_RELOAD=0
+if [ -n "$DB" ] && [ "$RUNNING" = "true" ] && [ "$NORESTART" != "1" ]; then
+  LIVE_RELOAD=1
+fi
+if [ "$LIVE_RELOAD" = "1" ]; then
+  echo "plan: replace $DATA/pipeline.db -> SIGHUP live reload -> verify"
+else
+  echo "plan: stop ctrader-runner -> replace $DATA/pipeline.db -> start -> verify"
+fi
 if [ "$DRY" = "1" ]; then echo "dry-run: nothing changed"; exit 0; fi
 
 cd "$COMPOSE_DIR"
-$DOCKER "$COMPOSE stop" >/dev/null
+if [ "$LIVE_RELOAD" = "0" ]; then
+  $DOCKER "$COMPOSE stop" >/dev/null
+fi
 
 if [ -n "$DB" ]; then
   cp "$DATA/pipeline.db" "$DATA/pipeline.db.prev"
   install -m 644 -o btl -g btl "$DB" "$DATA/pipeline.db"
+  if [ -f "$DATA/portfolio_state.json" ]; then
+    cp "$DATA/portfolio_state.json" "$DATA/portfolio_state.json.prev"
+  fi
+  install -m 644 -o btl -g btl "$STATE" "$DATA/portfolio_state.json"
 fi
 
 echo "$(date -u +%FT%TZ) $REASON | book=${N:-unchanged}" >> "$LOG"
@@ -85,17 +113,38 @@ if [ "$NORESTART" = "1" ]; then
   exit 0
 fi
 
-$DOCKER "$COMPOSE up -d" >/dev/null
+if [ "$LIVE_RELOAD" = "1" ]; then
+  # Mark just before the signal: the reload log line must belong to THIS deploy.
+  MARK=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+  # Signal the python runner directly: tini (init: true) does not forward SIGHUP.
+  $DOCKER "docker exec ctrader-runner python -c \"import glob,os,signal;me=os.getpid();[os.kill(int(f.split('/')[2]),signal.SIGHUP) for f in glob.glob('/proc/[0-9]*/cmdline') if int(f.split('/')[2])!=me and 'fix_runner.py' in open(f,'rb').read().decode('utf8','ignore')]\"" >/dev/null
+  for i in $(seq 1 100); do
+    if $DOCKER "docker logs --since $MARK ctrader-runner" 2>&1 | grep -q 'reloaded [0-9]* cTrader-tradeable sleeves'; then break; fi
+    sleep 0.1
+  done
+  if $DOCKER "docker logs --since $MARK ctrader-runner" 2>&1 | grep -q 'reloaded [0-9]* cTrader-tradeable sleeves'; then
+    SINCE=$MARK
+  else
+    echo "live reload did not answer in 10s — falling back to restart" >&2
+    $DOCKER "$COMPOSE stop" >/dev/null
+    $DOCKER "$COMPOSE up -d" >/dev/null
+    SINCE=$($DOCKER "docker inspect -f '{{.State.StartedAt}}' ctrader-runner")
+  fi
+else
+  $DOCKER "$COMPOSE up -d" >/dev/null
+  SINCE=$($DOCKER "docker inspect -f '{{.State.StartedAt}}' ctrader-runner")
+fi
 
-# Verify from the log, not from `up` exiting 0: the runner prints the loaded book
-# count at boot, and that number is the only proof the NEW book is what trades.
-for i in $(seq 1 30); do
-  if $DOCKER "docker logs ctrader-runner" 2>&1 | grep -q 'loaded .* sleeves'; then break; fi
-  sleep 2
+# Only this boot's/reload's log lines count: a restarted container keeps its old
+# logs, and matching those would "verify" the previous book before the new one loaded.
+for i in $(seq 1 300); do
+  if $DOCKER "docker logs --since $SINCE ctrader-runner" 2>&1 | grep -qE '(re)?loaded [0-9]+ cTrader-tradeable sleeves'; then break; fi
+  sleep 0.2
 done
-$DOCKER "docker logs --tail 200 ctrader-runner" 2>&1 | grep -E 'loaded .* sleeves|authenticated account|RUNNER_MODE|\[guard\] (ARMED|HALT)' | tail -6
+LOGS=$($DOCKER "docker logs --since $SINCE ctrader-runner" 2>&1)
+printf '%s\n' "$LOGS" | grep -E '(re)?loaded .* sleeves|authenticated account|RUNNER_MODE|\[guard\] (ARMED|HALT)' | tail -6
 
-LOADED=$($DOCKER "docker logs --tail 200 ctrader-runner" 2>&1 | grep -oE 'loaded [0-9]+' | tail -1 | grep -oE '[0-9]+')
+LOADED=$(printf '%s\n' "$LOGS" | grep -oE '(re)?loaded [0-9]+' | tail -1 | grep -oE '[0-9]+')
 # ps/pgrep are not in python:slim, so count via /proc — python is in the image.
 # Skip the probe's own cmdline: its -c source names fix_runner.py, so a healthy
 # deploy (one runner) would otherwise count 2 and fail verification.
@@ -103,7 +152,7 @@ PROCS=$($DOCKER "docker exec ctrader-runner python -c \"import glob,os;me=f'/pro
 echo "loaded=${LOADED:-?} book=${N:-unchanged} runner_procs=$PROCS"
 [ "$PROCS" = "1" ] || { echo "VERIFY FAILED: expected exactly 1 fix_runner, got $PROCS" >&2; exit 1; }
 if [ -n "$DB" ] && [ "$LOADED" != "$N" ]; then
-  SKIP=$($DOCKER "docker logs --tail 200 ctrader-runner" 2>&1 | grep -m1 'skipped' || true)
+  SKIP=$(printf '%s\n' "$LOGS" | grep -m1 'skipped' || true)
   if [ -n "$SKIP" ] && [ "${LOADED:-0}" -lt "$N" ]; then
     echo "note: $SKIP"
   else

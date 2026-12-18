@@ -16,7 +16,7 @@ ponytail ceilings (fill before heavy live use):
     (SecurityList 1008/volume fields) before trusting live sizing precision.
   * daily equity reconcile to the broker's real balance is a TODO hook (reconcile()).
 """
-import os, sys, json, time, argparse, traceback, random
+import os, sys, json, time, argparse, traceback, random, signal
 from datetime import datetime, timedelta, timezone
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -463,18 +463,10 @@ def _rolling_kelly(raw):
 def load_sleeves():
     """paper_trading sleeves whose instrument cTrader offers, with portfolio scaling.
 
-    Called ONCE, outside the run loop, and that is deliberate — do NOT "fix" it to
-    re-read per pass the way live_test now does. This reads
-    /app/portfolio_state.json, which is baked into the IMAGE: the mounted volume is
-    /data (pipeline.db, fix_runner_state.json, trade_now) and the pod never runs
-    portfolio.py. The file therefore cannot change for the lifetime of the pod, so
-    re-reading it would return an identical answer every pass while adding the
-    silent-resize hazards live_test had to guard against.
-
-    Getting a fresh decay/weight verdict onto the prop book is a DELIVERY problem
-    (a push, or shipping state to /data), not a caching one — and auto-refreshing
-    live weights from off-pod would remove the human checkpoint that every other
-    guardrail here depends on.
+    Called at boot and on an explicit SIGHUP live reload (deploy_book_local swaps
+    /data/pipeline.db and /data/portfolio_state.json, both symlinked into /app,
+    then signals), NOT per pass. Re-reading every pass would add silent-resize
+    hazards; a signal is the human/deploy checkpoint that a new book is ready.
     """
     wdict = json.load(open(os.path.join(os.path.dirname(__file__),'portfolio_state.json')))
     N, W = wdict['n_strategies'], wdict['weights']
@@ -505,6 +497,53 @@ def load_sleeves():
                         corr_peers=sorted(corr_peers.get(sid, set())),
                         fn=create_strategy_function(row['code'])))
     return out, skipped
+
+_RELOAD = False
+
+def _request_reload(signum, frame):
+    global _RELOAD
+    _RELOAD = True
+
+def _sleep_interruptible(seconds):
+    """Sleep, but wake promptly when SIGHUP asks for a book reload."""
+    deadline = time.monotonic() + max(0, seconds)
+    while not _RELOAD:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(0.25, left))
+
+def _apply_reload(sleeves, adapters):
+    """Re-read the book in place; keep state and the authenticated session.
+
+    Positions owned by removed sleeves stay in state and are closed by the next
+    pass's sweep_orphans, exactly as after a restart. A bad read keeps the old
+    book so a partial copy can never leave the runner with zero sleeves.
+    """
+    global _RELOAD
+    _RELOAD = False
+    try:
+        new, skipped = load_sleeves()
+        if not new:
+            raise RuntimeError("reload loaded zero sleeves")
+        if adapters:
+            insts = {s['inst'] for s in new}
+            if VENUE == 'ctrader':
+                from ctrader_exec import adapter_for as _ct_adapter_for
+                _syms = json.load(open(os.path.join(os.path.dirname(__file__),
+                                                    'ctrader_symbols.json')))
+            for inst in insts:
+                if inst not in adapters['price']:
+                    adapters['price'][inst] = OandaAdapter(inst)
+                if inst not in adapters['fix']:
+                    adapters['fix'][inst] = (_ct_adapter_for(inst, _syms)
+                                             if VENUE == 'ctrader' else FixAdapter(inst))
+    except Exception as e:
+        print(f"  [reload] FAILED — keeping {len(sleeves)} sleeves: {e!r}", flush=True)
+        return sleeves
+    print(f"reloaded {len(new)} cTrader-tradeable sleeves; skipped {len(skipped)}: "
+          + ", ".join(f'{s}({r})' for s, r in skipped), flush=True)
+    return new
 
 def _corr_scale(sleeve, state):
     sig = state.get(sleeve['sid'], {}).get('signal', 0)
@@ -1736,6 +1775,8 @@ def _run_triggered(sleeves, state, live, adapters):
               "paid in full")
     guard_misses = 0
     while True:
+        if _RELOAD:
+            sleeves = _apply_reload(sleeves, adapters)
         # Sample BETWEEN passes: this is the only thing awake while positions are
         # open, and a daily breach happens intraday, not at the trigger.
         ticks += 1
@@ -1812,7 +1853,7 @@ def _run_triggered(sleeves, state, live, adapters):
                 os.remove(TRIGGER_FILE)
             except OSError as exc:
                 print(f"  [trigger] could not consume {TRIGGER_FILE}: {exc} — skipping")
-                time.sleep(TRIGGER_POLL); continue
+                _sleep_interruptible(TRIGGER_POLL); continue
             started = datetime.utcnow()
             try:
                 run_once(sleeves, state, live, adapters, trade=True)
@@ -1829,7 +1870,7 @@ def _run_triggered(sleeves, state, live, adapters):
                 # and the receipt carries the reason.
                 _write_receipt(started, repr(exc))
                 print(f"  PASS FAILED: {exc!r}")
-        time.sleep(TRIGGER_POLL)
+        _sleep_interruptible(TRIGGER_POLL)
 
 
 def deferred_drain(sleeves, state, adapters, live, now=None):
@@ -2541,6 +2582,10 @@ def main():
     ap.add_argument('--at', default=os.getenv('FIX_RUN_AT'),
                     help='HH:MM UTC to run once/day (e.g. 21:05). Overrides --interval. Env: FIX_RUN_AT')
     a = ap.parse_args()
+    try:
+        signal.signal(signal.SIGHUP, _request_reload)
+    except (AttributeError, ValueError):
+        pass
     sleeves, skipped = load_sleeves()
     print(f"loaded {len(sleeves)} cTrader-tradeable sleeves; skipped {len(skipped)}: "
           + ", ".join(f'{s}({r})' for s,r in skipped))
@@ -2572,18 +2617,20 @@ def main():
     last_recon = None
     first = True
     while True:
+        if _RELOAD:
+            sleeves = _apply_reload(sleeves, adapters)
         today = datetime.utcnow().date()
         if a.live and today != last_recon:            # once per day, before trading
             maybe_reconcile(adapters); last_recon = today
         if not a.at:                                  # no schedule -> old behavior: trade every poll
             run_once(sleeves, state, a.live, adapters, trade=True)
             if a.once: break
-            time.sleep(a.interval); continue
+            _sleep_interruptible(a.interval); continue
         secs = _seconds_until(a.at)
         if first or secs <= STOP_POLL:                # startup, or the daily close is within reach
             if not first:
                 print(f"  {secs/3600:.2f}h to daily close {a.at} UTC — sleeping")
-                time.sleep(secs)
+                _sleep_interruptible(secs)
             run_once(sleeves, state, a.live, adapters, trade=True)   # FULL: entries/exits
             first = False
             if a.once: break
@@ -2591,7 +2638,7 @@ def main():
             run_once(sleeves, state, a.live, adapters, trade=False)
             if a.once: break
             print(f"  stop-check only; trade at {a.at} UTC (~{secs/3600:.1f}h) — recheck {STOP_POLL/3600:.1f}h")
-            time.sleep(STOP_POLL)
+            _sleep_interruptible(STOP_POLL)
 
 if __name__ == '__main__':
     main()

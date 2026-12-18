@@ -11,12 +11,15 @@ push wakes a second runner on the same account.
 Live path: build the compact DB (`scripts/build_deploy_db.py`), then
 
 ```bash
-./scripts/deploy_book_local.sh --reason "..." --db /tmp/deploy.db
+./scripts/deploy_book_local.sh --reason "..." --db /tmp/deploy.db --state /tmp/portfolio_state.json
 ```
 
-It stops the container, swaps `/srv/ctrader/data/pipeline.db`, restarts, and verifies `loaded N
-sleeves`, auth, guard ARMED and one `fix_runner`. State is untouched. Passes still fire from the
-host cron at 00:15 UTC; `deploy_book_local.sh` does not trigger one.
+It swaps `/srv/ctrader/data/pipeline.db` + `portfolio_state.json` (`--state` defaults to the file
+next to `--db`, else the repo copy) and SIGHUPs the live runner (`fix_runner._apply_reload`), which
+reloads sleeves and weights in place without restarting the container or re-authenticating; it
+verifies `reloaded N sleeves` and one `fix_runner`. Falls back to stop/start if the reload does not
+answer. Positions state is untouched. Passes still fire from the host cron at 00:15 UTC;
+`deploy_book_local.sh` does not trigger one.
 
 Cutover record: DB, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`,
 `roll_flat_state.json`, `weekend_flat_state.json` and `last_pass.json` were copied from the Zeabur
