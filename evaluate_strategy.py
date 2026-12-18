@@ -110,10 +110,120 @@ def signal(st, df):
     return pd.Series(np.asarray(s), index=df.index).fillna(0)
 
 
+def _live_cost_net(df, gross, held, instrument, tf, params):
+    """Apply the prop account's real cost/carry model to a gross return stream.
+
+    Mirrors oanda_book_simulator.simulate: cTrader spread+commission per side
+    (entry/exit/reversal), roll-flat as a daily round trip instead of swap,
+    weekend-flat close/reopen on the live scope, measured swap on everything
+    else, and fraction-of-notional crypto carry over history.
+    """
+    import oanda_book_simulator as S
+    import pipeline_utils as pu
+
+    n = len(df)
+    if n < 2 or len(gross) == 0:
+        return pd.Series(dtype=float)
+    if 'date' in df.columns:
+        dates = pd.DatetimeIndex(pd.to_datetime(df['date']))
+    elif isinstance(df.index, pd.DatetimeIndex):
+        dates = df.index
+    else:
+        dates = pd.date_range('1970-01-01', periods=n, freq='D')
+    prices = df['close'].to_numpy(dtype=float)
+    q = np.ones(n)
+    try:
+        data = df.reset_index(drop=True).copy()
+        data['date'] = dates if 'date' not in data.columns else pd.to_datetime(data['date'])
+        data = S._add_quote_to_usd(
+            data, instrument, dates[0].strftime('%Y-%m-%d'),
+            dates[-1].strftime('%Y-%m-%d'), tf or 'D')
+        q = data['quote_to_usd'].to_numpy(dtype=float)
+    except Exception:
+        pass
+
+    ret = np.asarray(gross, dtype=float).copy()
+    pos = np.asarray(held, dtype=float).copy()
+    roll_spec, weekend_spec = S.live_carry_scopes()
+    roll = S.roll_flat_scope(roll_spec)
+    weekend = S.weekend_flat_scope(weekend_spec)
+    swaps = S.historical_swap_pct_override()
+    bars_per_day = pu._bars_per_day(tf or 'D')
+    daily = (tf or 'D') == 'D'
+
+    # Weekend-flat: close at Thursday-stamped Friday close, stay flat over the
+    # Sunday bar, re-open after. Mirrors simulate's Friday branch.
+    if daily:
+        for i in range(1, n):
+            if (S._weekend_flat_applies(weekend, instrument) and
+                    dates[i].weekday() == 3 and pos[i] != 0 and i + 1 < n):
+                pos[i + 1] = 0.0
+                ret[i] = 0.0
+
+    side_cache = {}
+    def _side(i):
+        if i in side_cache:
+            return side_cache[i]
+        price, qq = prices[i], (q[i] if np.isfinite(q[i]) and q[i] > 0 else 1.0)
+        if not np.isfinite(price) or price <= 0:
+            side_cache[i] = 0.0
+            return 0.0
+        notional = price * qq
+        sp = abs(S._half_spread(instrument, 1.0, price, qq)) / notional
+        cm = abs(S._commission(instrument, 1.0, price, qq, 'ctrader', 1)) / notional
+        side_cache[i] = sp + cm
+        return side_cache[i]
+
+    net = ret.copy()
+    for i in range(1, n):
+        j = i - 1
+        p_prev, p_now = pos[i - 1], pos[i]
+        if not np.isfinite(net[j]):
+            continue
+        if p_prev == 0 and p_now != 0:
+            net[j] -= _side(i)
+        elif p_prev != 0 and p_now == 0:
+            net[j] -= _side(i)
+        elif p_prev != 0 and p_now != 0 and p_prev != p_now:
+            net[j] -= 2.0 * _side(i)
+        elif p_prev != 0 and p_now != 0:
+            if roll is None or instrument in roll:
+                net[j] -= 2.0 * _side(i)
+            else:
+                price = prices[i]
+                qq = q[i] if np.isfinite(q[i]) and q[i] > 0 else 1.0
+                gap = int((dates[i + 1] - dates[i]).days) if (daily and i + 1 < n) else 1
+                gap = max(1, gap) if daily else 1.0 / bars_per_day
+                cost = S.swap_charge(
+                    instrument, 1.0, price, qq, gap,
+                    daily and gap >= 3, False, swap_pct_override=swaps)
+                if np.isfinite(cost) and price * qq > 0:
+                    net[j] += cost / (price * qq)
+    return pd.Series(net, index=gross.index if isinstance(gross, pd.Series) else None)
+
 def net_returns(st, df, sig):
-    """Net returns aligned to df.index — handles the stop-path positional RangeIndex."""
-    net = compute_net_strategy_returns(df, sig, st['inst'], st['tf'],
-                                       st['params'] if st['params'] else None)
+    """Net returns aligned to df.index, using the LIVE cost/carry model.
+
+    Keeps the stop-path positional RangeIndex handling, but routes costs through
+    the prop account's cTrader spread/commission, swap, roll-flat and
+    weekend-flat rules instead of pipeline_utils' legacy research cost table.
+    """
+    import pipeline_utils as pu
+    params = st['params'] if st['params'] else None
+    stop_mult = params.get('stop_mult') if params else None
+    if stop_mult:
+        gross, held = pu.compute_returns_with_stop(
+            df, sig, stop_mult, int(params.get('atr_window', pu.DEFAULT_ATR_WINDOW)))
+        if gross.empty:
+            return gross
+        net = _live_cost_net(df, gross, held, st['inst'], st['tf'], params)
+    else:
+        gross = pu.compute_strategy_returns(df, sig)
+        if gross.empty:
+            return gross
+        held = np.zeros(len(df))
+        held[1:] = np.asarray(sig, dtype=float)[:-1]
+        net = _live_cost_net(df, gross, held, st['inst'], st['tf'], params)
     if not isinstance(net.index, pd.DatetimeIndex):
         net = pd.Series(np.asarray(net), index=df.index[-len(net):])
     return net.reindex(df.index).fillna(0)

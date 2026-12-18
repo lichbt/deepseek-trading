@@ -242,3 +242,17 @@ def test_monday_reentry_is_off_by_default():
     simulate([sleeve], dates[1], dates[4], weekend_flat="all")
     assert sleeve.direction == 0
     assert sleeve.entries == 0
+
+
+def test_drop_stale_flat_bars_removes_repeated_constant_candles():
+    import pandas as pd
+    import oanda_book_simulator as S
+    df = pd.DataFrame([
+        {'open': 100.0, 'high': 105.0, 'low': 99.0, 'close': 104.0},
+        {'open': 104.0, 'high': 104.0, 'low': 104.0, 'close': 104.0},
+        {'open': 104.0, 'high': 104.0, 'low': 104.0, 'close': 104.0},
+        {'open': 104.0, 'high': 120.0, 'low': 104.0, 'close': 119.0},
+    ])
+    out = S._drop_stale_flat_bars(df)
+    assert out['close'].tolist() == [104.0, 119.0]
+    assert len(out) == 2

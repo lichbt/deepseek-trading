@@ -454,18 +454,49 @@ def _roll_flat_applies(spec, instrument):
     return scope is None or instrument in scope
 
 
+# Production carry policy (ds81 /srv/ctrader/env, 2026-12-16). Env wins so a
+# later scope change reaches backtests without a code edit.
+LIVE_ROLL_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+                          "SPX500_USD,WTICO_USD")
+LIVE_WEEKEND_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+                             "SPX500_USD,WTICO_USD")
+
+def live_carry_scopes():
+    """(roll_flat, weekend_flat) specs the prop account actually runs."""
+    roll = os.getenv("ROLL_FLAT_INSTRUMENTS") or LIVE_ROLL_FLAT_DEFAULT
+    if os.getenv("ROLL_FLAT", "1").lower() in ("0", "false", "off"):
+        roll = "off"
+    weekend = os.getenv("WEEKEND_FLAT_INSTRUMENTS") or LIVE_WEEKEND_FLAT_DEFAULT
+    if os.getenv("WEEKEND_FLAT", "1").lower() in ("0", "false", "off"):
+        weekend = "off"
+    return roll, weekend
+
+def historical_swap_pct_override():
+    """Crypto carry as fraction of notional for multi-year historical replay.
+
+    The measured per-unit BTC -60 / ETH -4 USD/unit/day cards were sampled at
+    2026 prices; at BTC ~$500 in 2016 they bill ~12%/day of notional and wipe
+    the sleeve. pipeline_utils has the fraction-of-notional rates.
+    """
+    import pipeline_utils as pu
+    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD")}
+
 def _half_spread(instrument, units, price, quote_to_usd):
     """Cost in USD of ONE side of a round trip, using the repo's own spread model.
 
     pipeline_utils.apply_costs is the convention every validated return stream is
     scored under: HALF the spread on an entry from flat, HALF on an exit to flat,
     so a reversal pays a full spread and a flatten-plus-re-entry pays one too.
-    Reusing get_spread_pips/get_pip_value rather than re-deriving them is
-    deliberate — a hand-rolled conversion once charged ETH a 15% spread.
+    Prefer the MEASURED cTrader spread card (`get_spread_pct`) — the same source
+    pipeline_utils.apply_trading_costs uses — and fall back to the OANDA pip
+    model only for instruments absent from that card.
     """
-    from pipeline_utils import get_pip_value, get_spread_pips
-    return abs(units) * get_spread_pips(instrument) * get_pip_value(instrument) \
-        * 0.5 * quote_to_usd
+    from pipeline_utils import get_pip_value, get_spread_pips, get_spread_pct
+    spread = get_spread_pct(instrument, price=price)
+    if spread is None:
+        spread = (get_spread_pips(instrument) * get_pip_value(instrument) / price
+                  if price else 0.0)
+    return abs(units) * spread * price * quote_to_usd * 0.5
 
 
 # USD per SIDE. From the broker's own card (ProtoOASymbolByIdReq, 2026-08-11),
@@ -549,7 +580,7 @@ TEE_SWAP_FREE = {'BCO_USD', 'DE30_EUR', 'EUR_USD', 'NAS100_USD', 'WTICO_USD',
 
 
 def swap_charge(instrument, units, price, quote_to_usd, gap_days, crosses_rollover,
-                tee_swap_free=False, roll_flat="off"):
+                tee_swap_free=False, roll_flat="off", swap_pct_override=None):
     """USD cost of carrying `units` from this bar's close to the next bar's.
 
     `gap_days` is the CALENDAR gap to the sleeve's own next bar, which is what
@@ -557,9 +588,19 @@ def swap_charge(instrument, units, price, quote_to_usd, gap_days, crosses_rollov
     instrument is charged on weekdays only but takes a 3x Friday roll, and the
     triple exactly compensates the two uncharged weekend days — so charge-days
     equals gap-days on every bar. Only the seven-day instruments deviate.
+
+    `swap_pct_override` maps instrument -> fraction-of-notional/day for
+    historical replays where a per-unit card measured at CURRENT price is not
+    valid at a much older price (BTC at $500 in 2016 vs $80k in 2026).
     """
     if tee_swap_free and instrument in TEE_SWAP_FREE:
         return 0.0
+    pct_override = (swap_pct_override or {}).get(instrument)
+    if pct_override is not None:
+        days = gap_days
+        if crosses_rollover and instrument in SWAP_SEVEN_DAY_PLUS_TRIPLE:
+            days += 2
+        return units * pct_override * price * quote_to_usd * days
     rate = SWAP_PER_UNIT_DAY.get(instrument)
     if rate is not None:
         # Measured rates come off broker_swap.swap_usd, already in the ACCOUNT
@@ -776,6 +817,24 @@ def _state(path):
     return weights, n, peers, state_decay
 
 
+def _drop_stale_flat_bars(df):
+    """Drop repeated zero-range candles equal to the prior close.
+
+    OANDA's practice feed returned multi-week blocks of BTC_USD 20095.0 and
+    ETH_USD 1425.62 (Mar-Apr 2023) where open=high=low=close repeated every day.
+    Those bars collapse ATR to ~0, which makes risk_units size an enormous
+    position right before the first real candle jumps back to market — the
+    +254% single-day book jump on 2023-04-04 came from exactly this. A bar that
+    is exactly the previous close on all four prices carries no price discovery;
+    drop it before indicators and ATR are computed."""
+    if df.empty or not {'open', 'high', 'low', 'close'} <= set(df.columns):
+        return df
+    pc = df['close'].shift(1)
+    stale = ((df['open'] == pc) & (df['high'] == pc)
+             & (df['low'] == pc) & (df['close'] == pc))
+    return df.loc[~stale].reset_index(drop=True)
+
+
 def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
                  min_coverage_days=180):
     weights, n, peer_map, state_decay = _state(state_path)
@@ -796,6 +855,7 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
             inst = row.get("instrument") or portfolio._infer_instrument(sid)
             tf = row.get("timeframe") or "D"
             data = get_candles_date_range(inst, fetch_start, fetch_end, granularity=tf).reset_index(drop=True)
+            data = _drop_stale_flat_bars(data)
             data["date"] = pd.to_datetime(data["date"])
             # COVERAGE GUARD. A sleeve whose instrument has no bars before `start`
             # cannot warm up its indicators: it trades from its first bar with NaN/0
@@ -862,7 +922,8 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
 def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX_RISK,
              venue="oanda", skip_min_lot=False, charge_swap=False, weekend_flat="off",
              neutralise_decay=False, monday_reentry=False, charge_spread=False,
-             tee_swap_free=False, roll_flat="off", respect_state_decay=False):
+             tee_swap_free=False, roll_flat="off", respect_state_decay=False,
+             swap_pct_override=None):
     timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
     equity = float(initial_equity)
     daily = []
@@ -1071,7 +1132,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             elif charge_swap and sleeve.direction and sleeve.units:
                 cost = swap_charge(sleeve.instrument, sleeve.units, float(row.close),
                                    sleeve.markq, gap_days, gap_days >= 3,
-                                   tee_swap_free)
+                                   tee_swap_free, swap_pct_override=swap_pct_override)
                 pnl += cost
                 sleeve.pnl += cost
                 if in_evaluation:
