@@ -36,7 +36,7 @@ from pipeline_utils import (
     check_idea_is_new,
     check_signal_is_new,
     insert_strategy,
-    record_validation,
+    record_validation as _db_record_validation,
     init_db,
     compute_net_strategy_returns,
     gt_score_zero_reason,
@@ -45,7 +45,18 @@ from pipeline_utils import (
 from data_fetcher import get_candles_date_range
 from supplementary_data import inject_supplementary_data
 from risk import compute_max_drawdown, compute_calmar_ratio, compute_ulcer_index
-from risk import compute_max_drawdown, compute_calmar_ratio, compute_ulcer_index
+
+# Remote-validation capture: when _CAPTURE is a dict, record_validation() and
+# _honesty_record() collect events instead of writing SQLite. The Mac process
+# replays them as the single DB writer; the ds81 worker runs read-only-ish.
+_CAPTURE = None
+
+
+def record_validation(*args, **kwargs):
+    if _CAPTURE is not None:
+        _CAPTURE['validation'].append({'args': list(args), 'kwargs': kwargs})
+        return
+    return _db_record_validation(*args, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -99,9 +110,17 @@ def _honesty_record(strategy_id, strategy_func, best_params, data,
         ret = np.asarray(ret, dtype=float)
         sd = ret.std()
         sharpe = float(ret.mean() / sd) if sd > 0 else 0.0
-        H.record_trial(TRIALS_DB, strategy_id, sharpe,
-                       bool(passed_wf), bool(passed_ho), _failure_tag(final_status),
-                       meta={'tf': granularity})
+        if _CAPTURE is not None:
+            _CAPTURE['trials'].append({
+                'strategy_id': strategy_id, 'sharpe': sharpe,
+                'passed_wf': bool(passed_wf), 'passed_ho': bool(passed_ho),
+                'failure': _failure_tag(final_status),
+                'meta': {'tf': granularity},
+            })
+        else:
+            H.record_trial(TRIALS_DB, strategy_id, sharpe,
+                           bool(passed_wf), bool(passed_ho), _failure_tag(final_status),
+                           meta={'tf': granularity})
         return ret
     except Exception as e:
         print(f"  [honesty] trial log skipped: {e}", flush=True)
@@ -1204,6 +1223,95 @@ def run_torture_tests(
     return flags
 
 
+def prepare_candidate(candidate: dict) -> tuple:
+    """Duplicate checks + insert-as-proposed (the persistence half of steps 1-2).
+
+    Split out so the Mac coordinator can own all pipeline.db writes after a
+    remote worker returns pure validation results.
+    """
+    strategy_id = candidate['strategy_id']
+    code = candidate['code']
+    param_grid = candidate['param_grid']
+    rationale = candidate['rationale']
+    instrument = candidate['instrument']
+    timeframe = candidate['timeframe']
+    archetype = candidate.get('archetype', 'standard')
+    instrument2 = candidate.get('instrument2')
+
+    print("[1/8] Checking for duplicate...")
+    fingerprint = compute_strategy_fingerprint(code, param_grid, timeframe, instrument, archetype)
+    existing = check_idea_is_new(fingerprint)
+    if not existing['new']:
+        status = existing['status']
+        msg = f'FAIL: Duplicate fingerprint found (status: {status})'
+        print(msg)
+        return False, msg
+    print(f"  Fingerprint: {fingerprint[:16]}... (NEW)")
+
+    signal_fp = compute_signal_fingerprint(code, param_grid, timeframe, archetype)
+    if signal_fp:
+        sig_existing = check_signal_is_new(signal_fp, instrument)
+        if not sig_existing['new']:
+            status = sig_existing['status']
+            msg = (f'FAIL: Duplicate behaviour found (status: {status}, '
+                   f'signal_fp: {signal_fp[:16]})')
+            print(msg)
+            return False, msg
+        print(f"  Signal fingerprint: {signal_fp[:16]}... (NEW)")
+
+    print("\n[2/8] Inserting as proposed...")
+    try:
+        insert_strategy(
+            strategy_id, fingerprint, code, param_grid, rationale, timeframe,
+            instrument=instrument, archetype=archetype, instrument2=instrument2,
+            academic_anomaly=candidate.get('academic_anomaly') or '',
+            slot_label=candidate.get('slot_label') or '',
+            signal_fp=signal_fp or '',
+        )
+        print("  OK")
+    except Exception as e:
+        msg = f'FAIL: Could not insert strategy: {e}'
+        print(msg)
+        return False, msg
+    return True, 'OK'
+
+
+def apply_remote_result(candidate: dict, payload: dict) -> tuple:
+    """Apply a worker's captured validation events to THIS process's DB.
+
+    The Mac coordinator stays the only writer of pipeline.db/trials.db. A
+    duplicate candidate is rejected before any remote validation row is applied.
+    """
+    ok, msg = prepare_candidate(candidate)
+    if not ok:
+        return False, msg
+    events = payload.get('events') or {}
+    for ev in events.get('validation') or []:
+        _db_record_validation(*ev.get('args', []), **(ev.get('kwargs') or {}))
+    try:
+        import strategy_honesty as H
+        for tr in events.get('trials') or []:
+            H.record_trial(TRIALS_DB, tr['strategy_id'], tr['sharpe'],
+                           tr.get('passed_wf'), tr.get('passed_ho'),
+                           tr.get('failure'), meta=tr.get('meta'))
+    except Exception as e:
+        print(f"  [honesty] remote trial apply skipped: {e}", flush=True)
+    return bool(payload.get('passed')), payload.get('message') or ''
+
+
+def validate_strategy_captured(candidate: dict) -> dict:
+    """Run validation without writing DB: returns passed/message + captured events."""
+    global _CAPTURE
+    old = _CAPTURE
+    _CAPTURE = {'validation': [], 'trials': []}
+    try:
+        passed, msg = validate_strategy(candidate, skip_insert=True)
+        events = _CAPTURE
+    finally:
+        _CAPTURE = old
+    return {'passed': bool(passed), 'message': msg, 'events': events}
+
+
 def validate_strategy(candidate: dict, skip_insert: bool = False) -> tuple:
     """
     Run full validation pipeline on strategy candidate.
@@ -1236,47 +1344,8 @@ def validate_strategy(candidate: dict, skip_insert: bool = False) -> tuple:
         print("[1/8] Skipping duplicate check (revalidation mode)")
         print("[2/8] Skipping insert (strategy already in DB)")
     else:
-        # Step 1: Check for duplicate fingerprint (includes timeframe)
-        print("[1/8] Checking for duplicate...")
-        fingerprint = compute_strategy_fingerprint(code, param_grid, timeframe, instrument, archetype)
-        existing = check_idea_is_new(fingerprint)
-
-        if not existing['new']:
-            status = existing['status']
-            msg = f'FAIL: Duplicate fingerprint found (status: {status})'
-            print(msg)
-            return False, msg
-
-        print(f"  Fingerprint: {fingerprint[:16]}... (NEW)")
-
-        # Step 1b: behavioural duplicate. The code-text fingerprint above is
-        # blind to a reworded twin; this one is not. Fail-open (None) whenever
-        # the probe cannot run, so it can never block a novel strategy.
-        signal_fp = compute_signal_fingerprint(code, param_grid, timeframe, archetype)
-        if signal_fp:
-            sig_existing = check_signal_is_new(signal_fp, instrument)
-            if not sig_existing['new']:
-                status = sig_existing['status']
-                msg = (f'FAIL: Duplicate behaviour found (status: {status}, '
-                       f'signal_fp: {signal_fp[:16]})')
-                print(msg)
-                return False, msg
-            print(f"  Signal fingerprint: {signal_fp[:16]}... (NEW)")
-
-        # Step 2: Insert as proposed
-        print("\n[2/8] Inserting as proposed...")
-        try:
-            insert_strategy(
-                strategy_id, fingerprint, code, param_grid, rationale, timeframe,
-                instrument=instrument, archetype=archetype, instrument2=instrument2,
-                academic_anomaly=candidate.get('academic_anomaly') or '',
-                slot_label=candidate.get('slot_label') or '',
-                signal_fp=signal_fp or '',
-            )
-            print("  OK")
-        except Exception as e:
-            msg = f'FAIL: Could not insert strategy: {e}'
-            print(msg)
+        ok, msg = prepare_candidate(candidate)
+        if not ok:
             return False, msg
     
     # Step 3: Load strategy function

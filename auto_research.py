@@ -31,7 +31,8 @@ import jev_candidates
 import jev_client
 
 import pipeline_utils as pu
-from validator import validate_strategy, create_strategy_function, get_dev_window
+from validator import (validate_strategy, apply_remote_result,
+                       create_strategy_function, get_dev_window)
 from telegram_bot import notify_strategy_passed, notify_research_complete
 
 
@@ -379,7 +380,16 @@ THESIS_SINGLE_MAX_TOKENS = 2500
 # so it cannot optimise toward the validator. Deliberately conservative (reject
 # only on a clear fatal flaw; pass when in doubt) and fail-open (any LLM/parse
 # error → pass, so a flaky API never starves the batch).
-SELF_CRITIQUE_ENABLED = True
+# OFF BY DEFAULT (2026-12-19): measured over the last 7 days this LLM gate cost
+# 20.8M tokens for 83 rejects / 4,024 calls (~4.4k prompt tokens per verdict,
+# ~5x the codegen cost each reject prevented). The deterministic thesis
+# validation, pin check and bleed guard already run before codegen. Re-enable
+# for a control experiment with SELF_CRITIQUE_ENABLED=1.
+SELF_CRITIQUE_ENABLED = os.getenv('SELF_CRITIQUE_ENABLED', '0') == '1'
+# The post-codegen LLM fidelity judge is also off by default for the same
+# measured reason (16.3M tokens / 3,863 calls, ~7% reject rate). The free
+# deterministic pin check in _fidelity_verdict always runs.
+FIDELITY_CRITIQUE_ENABLED = os.getenv('FIDELITY_CRITIQUE_ENABLED', '0') == '1'
 # Budget covers reasoning tokens, not just the answer. The opencode models emit
 # their chain of thought into reasoning_content first; _chat_content reads only
 # content, so a budget sized for the answer alone returns '' with
@@ -2597,6 +2607,168 @@ def _extract_code_blocks(text: str) -> Dict[str, Any]:
     }
 
 
+# ── Batched codegen (2026-12-19) ─────────────────────────────────────────────
+# One LLM call can code 4 independent theses because the ~3.1k-token static rules
+# are paid once instead of four times. Expected saving: ~4x codegen prompt
+# tokens and ~4x codegen latency. The per-item output format is still the exact
+# two fenced blocks the single path uses, just preceded by a `### ITEM k` marker.
+CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '4')))
+CODEGEN_BATCH_CONCURRENCY = max(1, int(os.getenv('CODEGEN_BATCH_CONCURRENCY', '3')))
+_CODE_BATCH_HEADER = (
+    "You are a quantitative trading strategy coder. You will receive N independent "
+    "STRATEGY SPECs delimited by '### SPEC k'. For EVERY spec, in order, output:\n"
+    "### ITEM k\n"
+    "```python\n<full generate_signals function>\n```\n"
+    "```json\n{\"param_grid\": {...}, \"archetype\": \"standard\"}\n```\n"
+    "No explanation, no prose, no extra text."
+)
+
+
+def _code_candidate_from_pair(python_code, param_json):
+    meta = json.loads(param_json)
+    param_grid = meta.get('param_grid', {})
+    if not isinstance(param_grid, dict) or not param_grid:
+        raise ValueError('param_grid missing or empty in json block')
+    return {'code': python_code, 'param_grid': param_grid,
+            'archetype': meta.get('archetype', 'standard')}
+
+
+def _extract_code_batch(text, n):
+    """Parse up to n `### ITEM k` sections into candidates (None for misses)."""
+    out = [None] * n
+    matches = list(re.finditer(r'(?im)^\s*#{2,4}\s*ITEM\s*(\d+)\b[^\n]*$', text))
+    for pos, m in enumerate(matches):
+        k = int(m.group(1))
+        if not (1 <= k <= n) or out[k - 1] is not None:
+            continue
+        end = matches[pos + 1].start() if pos + 1 < len(matches) else len(text)
+        try:
+            out[k - 1] = _extract_code_blocks(text[m.end():end])
+        except ValueError:
+            continue
+    if all(x is not None for x in out):
+        return out
+    # Tolerance fallback: models sometimes drop the markers and emit 2n blocks.
+    blocks = re.findall(r'```(\w*)\n(.*?)```', text, re.DOTALL)
+    parsed = []
+    pending_py = None
+    for lang, content in blocks:
+        lang = lang.strip().lower()
+        if lang == 'python':
+            pending_py = content.strip() if content.strip() else None
+        elif lang == 'json' and pending_py:
+            try:
+                parsed.append(_code_candidate_from_pair(pending_py, content.strip()))
+            except (ValueError, json.JSONDecodeError):
+                pass
+            pending_py = None
+    for i, cand in enumerate(parsed[:n]):
+        if out[i] is None:
+            out[i] = cand
+    return out
+
+
+def generate_code_batch_via_openrouter(prompts, system_prompt=None):
+    """Generate code for several specs in one call. Returns per-item candidates.
+
+    Fail-soft: unrecovered items are None and the caller falls back to the
+    single-item path for those slots. Never raises.
+    """
+    n = len(prompts)
+    if not n:
+        return {'success': True, 'candidates': [], 'error': None}
+    user = (
+        f"Generate code for ALL {n} specs below, one `### ITEM k` section per "
+        f"spec in the same order.\n\n"
+        + "\n\n".join(f"### SPEC {i}\n{p}" for i, p in enumerate(prompts, 1))
+    )
+    last_error = 'No fallback models configured'
+    for backoff in (0, 5):
+        if backoff:
+            time.sleep(backoff)
+        had_transient = False
+        for model in _chain_order(CODE_FALLBACK_MODELS):
+            _base, _key, _m, _direct = _route_model(model)
+            if _direct and (not _base or not _key):
+                last_error = 'direct provider endpoint/API key not set in env'
+                continue
+            _sys = _CODE_BATCH_HEADER + '\n\n' + (system_prompt or '')
+            if model.startswith((_DEEPSEEK_PREFIX, _NINEROUTER_PREFIX)):
+                _max_tokens = max(4000, n * 2200)
+            else:
+                _max_tokens = max(12000, n * 3000)
+            payload = {
+                'model': _m,
+                'messages': [{'role': 'system', 'content': _sys},
+                             {'role': 'user', 'content': user}],
+                'temperature': 0.3, 'max_tokens': _max_tokens, 'stream': False,
+            }
+            _r = _reasoning_param(model)
+            if _r is not None:
+                payload['reasoning'] = _r
+            payload.update(_alibaba_thinking_off(model))
+            payload.update(_deepseek_thinking_off(model))
+            payload['enable_thinking'] = False
+            try:
+                resp = _post_chat(
+                    _base,
+                    {'Authorization': f'Bearer {_key}',
+                     'Content-Type': 'application/json'},
+                    payload, 240, stage='codegen_batch')
+                if resp.status_code == 400 and (
+                        'reasoning' in payload or 'thinking' in payload):
+                    if payload.pop('reasoning', None) is not None:
+                        _mark_reasoning_unsupported(model)
+                    payload.pop('thinking', None)
+                    payload.pop('enable_thinking', None)
+                    resp = _post_chat(
+                        _base, {'Authorization': f'Bearer {_key}',
+                                'Content-Type': 'application/json'},
+                        payload, 240, stage='codegen_batch',
+                        note='retry-no-reasoning-thinking')
+            except requests.exceptions.RequestException as e:
+                last_error = f'Request error: {e}'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            if resp.status_code == 429:
+                last_error = f'HTTP 429: {resp.text[:200]}'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            if resp.status_code != 200:
+                last_error = f'HTTP {resp.status_code}: {resp.text[:200]}'
+                _record_provider_result(model, False, last_error)
+                continue
+            try:
+                content = _chat_content(resp)
+            except ValueError as e:
+                last_error = str(e)[:200]
+                _record_provider_result(model, False, f'model error: {last_error}')
+                continue
+            if not content.strip():
+                last_error = 'Empty content from model'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            cands = _extract_code_batch(content, n)
+            if not any(c is not None for c in cands):
+                last_error = 'Parse error: no ITEM sections parsed'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            meta = {'codegen_route': model, 'codegen_base_url': _base,
+                    'repair': 'batch_prefetch'}
+            for c in cands:
+                if c is not None:
+                    c['_model_meta'] = dict(meta)
+            _record_provider_result(model, True)
+            return {'success': True, 'candidates': cands, 'error': None}
+        if not had_transient:
+            break
+    return {'success': False, 'candidates': [None] * n,
+            'error': f'All fallback models failed. Last: {last_error}'}
+
 # NOTE (2026-09-13): DeepSeek native JSON mode (response_format:{"type":"json_object"})
 # was tried for codegen while thinking was disabled, to stop deepseek-flash dropping
 # the ```json fenced block. It was rolled back: the JSON-mode endpoint has a documented
@@ -4325,8 +4497,10 @@ def _generate_thesis_batch(
 
     result = []
     bad_count = 0
-    for c0 in range(0, len(schedule), THESIS_CHUNK):
-        chunk = schedule[c0:c0 + THESIS_CHUNK]
+
+    def _run_chunk(c0, chunk):
+        out = []
+        bad = 0
         # Per-chunk user message, ordered stable→variable for prompt caching.
         # NOTE: a "recently generated macro theses — do not reuse" block lived here
         # (2026-09-12) and was REMOVED (2026-09-15): it cost ~133 tokens in the
@@ -4360,16 +4534,14 @@ def _generate_thesis_batch(
                 print(f"  [Batch thesis] chunk {c0//THESIS_CHUNK+1}: expected array, got {type(raw).__name__} — slots will regenerate", flush=True)
             else:
                 print(f"  [Batch thesis] chunk {c0//THESIS_CHUNK+1}: all models failed — slots will regenerate", flush=True)
-            result.extend([None] * len(chunk))
-            bad_count += len(chunk)
-            continue
+            return [None] * len(chunk), len(chunk)
 
         for j, slot in enumerate(chunk):
             gidx = c0 + j          # global slot number (for logs)
             item = raw[j] if j < len(raw) else None
             if not isinstance(item, dict):
-                result.append(None)
-                bad_count += 1
+                out.append(None)
+                bad += 1
                 continue
             # Misalignment guard: if the model's declared instrument disagrees
             # with the slot, the array is shifted — stamping the schedule
@@ -4383,8 +4555,8 @@ def _generate_thesis_batch(
                 print(f"  [Batch thesis] item {gidx+1} instrument mismatch "
                       f"(model wrote {item.get('instrument')!r}, slot is {slot[0]}) "
                       f"— will regenerate", flush=True)
-                result.append(None)
-                bad_count += 1
+                out.append(None)
+                bad += 1
                 continue
             item['instrument'] = slot[0]
             item['_served_by'] = res.get('served_by')
@@ -4403,8 +4575,8 @@ def _generate_thesis_batch(
             if bleed_kw:
                 print(f"  [Batch thesis] item {gidx+1} rationale bleed "
                       f"(mentions {bleed_kw!r} but slot is {slot[0]}) — will regenerate", flush=True)
-                result.append(None)
-                bad_count += 1
+                out.append(None)
+                bad += 1
                 continue
             # Stamp the slot that actually produced this thesis. The run loop
             # recomputes its own label from the iteration number, which is right
@@ -4429,10 +4601,28 @@ def _generate_thesis_batch(
             err = _validate_thesis(item)
             if err:
                 print(f"  [Batch thesis] item {gidx+1} invalid ({err}) — will regenerate", flush=True)
-                result.append(None)
-                bad_count += 1
+                out.append(None)
+                bad += 1
                 continue
-            result.append(item)
+            out.append(item)
+        return out, bad
+
+    chunks = [(c0, schedule[c0:c0 + THESIS_CHUNK])
+              for c0 in range(0, len(schedule), THESIS_CHUNK)]
+    concurrency = max(1, int(os.getenv('THESIS_CONCURRENCY', '4')))
+    if len(chunks) > 1 and concurrency > 1:
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(chunks))) as ex:
+                parts = list(ex.map(lambda cc: _run_chunk(*cc), chunks))
+        except Exception as e:
+            print(f"  [Batch thesis] parallel chunks failed-soft: {e}", flush=True)
+            parts = [_run_chunk(*cc) for cc in chunks]
+    else:
+        parts = [_run_chunk(*cc) for cc in chunks]
+    for part, bad in parts:
+        result.extend(part)
+        bad_count += bad
 
     # Pad with None if the schedule was shorter than requested
     while len(result) < max_iterations:
@@ -5403,6 +5593,10 @@ def _fidelity_verdict(thesis: dict, candidate: dict, instrument: str,
     if reason:
         return {'verdict': 'reject', 'reason': reason, 'served_by': 'deterministic-pin',
                 'fallback_reject_ignored': False, 'failed_open': False}
+    if not FIDELITY_CRITIQUE_ENABLED:
+        return {'verdict': 'pass', 'reason': 'fidelity LLM judge disabled',
+                'served_by': 'deterministic-pin',
+                'fallback_reject_ignored': False, 'failed_open': False}
     return post_codegen_fidelity_critique(thesis, candidate, instrument,
                                           api_key=api_key)
 
@@ -5661,6 +5855,118 @@ def _extract_json(text: str):
 # AUTO RESEARCH LOOP
 # ============================================================================
 
+# Hybrid validation: keep Mac as coordinator + single DB writer, send a share
+# of pure validation calls to the ds81 worker (HTTP via SSH localhost tunnel).
+REMOTE_VALIDATE_RATIO = float(os.getenv('REMOTE_VALIDATE_RATIO', '0.45'))
+DS81_WORKER_URL = os.getenv('DS81_WORKER_URL', 'http://127.0.0.1:20229/validate')
+DS81_WORKER_TOKEN = os.getenv('RESEARCH_WORKER_TOKEN', '')
+DS81_WORKER_TIMEOUT = int(os.getenv('DS81_WORKER_TIMEOUT', '600'))
+
+
+def _build_codegen_prompt(thesis_data, instrument):
+    """Build the per-strategy codegen prompt + locked timeframe + static rules."""
+    tf = str(thesis_data.get('timeframe', '') or '').strip().upper()
+    locked_tf = tf if tf in ('M30', 'H1', 'H4', 'D', 'W') else 'D'
+    spec_tmpl, static_rules = _split_codegen_template()
+    entry_cond = thesis_data.get('entry_condition', '')
+    filter_cond = thesis_data.get('filter_condition', '')
+    exit_cond = thesis_data.get('exit_condition', '')
+    param_hints = thesis_data.get('param_hints', {})
+    prompt = spec_tmpl.format(
+        instrument=instrument,
+        timeframe=locked_tf,
+        family=thesis_data.get('strategy_family', 'unknown'),
+        hypothesis=thesis_data.get('rationale', ''),
+        entry=entry_cond if entry_cond else '(implement based on family and hypothesis)',
+        filter=filter_cond if filter_cond else 'ATR above 20-bar median (low-volatility chop filter)',
+        exit=exit_cond if exit_cond else 'Exit after 10 bars of no new signal or trailing stop',
+        param_hints=param_hints if param_hints else '{"lookback": [10, 20, 30]}',
+    )
+    return prompt, locked_tf, static_rules
+
+
+def _prefetch_codegen_batch(thesis_batch, schedule, max_iterations):
+    """Batch-generate first-attempt code for the already-valid batch theses.
+
+    Runs before the main loop so independent codegen calls share one static
+    system prompt and execute concurrently. The loop keys the cache by
+    (iteration, exact code_prompt), so any thesis repaired/diverged/rejected by
+    the per-iteration gates simply misses and takes the normal single path.
+    Skips entirely when an LLM gate that can mutate a thesis is enabled.
+    """
+    if CODEGEN_BATCH_SIZE <= 1 or not thesis_batch or not schedule:
+        return {}
+    if SELF_CRITIQUE_ENABLED:
+        return {}
+    try:
+        import jev_client
+        if jev_client.JEV_ENABLED:
+            return {}
+    except Exception:
+        pass
+    specs = []
+    for iteration in range(1, max_iterations + 1):
+        item = thesis_batch[iteration - 1] if iteration - 1 < len(thesis_batch) else None
+        if not isinstance(item, dict):
+            continue
+        slot = schedule[(iteration - 1) % len(schedule)]
+        inst, constraint, wild, _, detector, tf_forced = slot
+        t = dict(item)
+        if tf_forced:
+            t['timeframe'] = tf_forced
+        elif t.get('timeframe'):
+            t['timeframe'] = str(t['timeframe']).strip().upper()
+        if t.get('rationale'):
+            t['rationale'] = _canonical_academic_rationale(t['rationale'])
+        if _validate_thesis(t):
+            continue
+        if _pin_thesis_check(_slot_pin(item), t):
+            continue
+        fam = str(t.get('strategy_family', '')).lower()
+        if not ('cross' in fam or 'pair' in fam or t.get('instrument2')):
+            if _rationale_instrument_mismatch(t.get('rationale', ''), inst):
+                continue
+        if FINGERPRINT_ENABLED:
+            try:
+                import fingerprint
+                fp = fingerprint.compute_fingerprint(
+                    inst, t.get('timeframe') or 'D')
+                if fingerprint.contradiction(t, fp):
+                    continue
+            except Exception:
+                pass
+        prompt, _locked, static = _build_codegen_prompt(t, inst)
+        specs.append((iteration, prompt, static))
+    if not specs:
+        return {}
+    groups = [specs[i:i + CODEGEN_BATCH_SIZE]
+              for i in range(0, len(specs), CODEGEN_BATCH_SIZE)]
+    print(f"  [Codegen batch] prefetching {len(specs)} theses in {len(groups)} "
+          f"batch calls (concurrency={CODEGEN_BATCH_CONCURRENCY})", flush=True)
+
+    def _run_group(group):
+        res = generate_code_batch_via_openrouter(
+            [g[1] for g in group], system_prompt=group[0][2])
+        out = {}
+        if res.get('success'):
+            for (it, prompt, _), cand in zip(group, res.get('candidates') or []):
+                if cand is not None:
+                    out[(it, prompt)] = {'success': True, 'candidate': cand, 'error': None}
+        return out
+
+    cache = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(CODEGEN_BATCH_CONCURRENCY, len(groups))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for part in ex.map(_run_group, groups):
+                cache.update(part)
+    except Exception as e:
+        print(f"  [Codegen batch] prefetch failed-soft: {e}", flush=True)
+    print(f"  [Codegen batch] cached {len(cache)}/{len(specs)} candidates", flush=True)
+    return cache
+
+
 class AutoResearcher:
     """Automated research loop: generate → validate → record → repeat."""
 
@@ -5747,6 +6053,57 @@ class AutoResearcher:
             return validate_strategy(candidate)
         except Exception as e:
             return False, f'Validator exception: {e}'
+
+    def _remote_validate_call(self, candidate: Dict):
+        """POST pure validation request to ds81 worker. Returns payload or None."""
+        try:
+            import urllib.request
+            headers = {'Content-Type': 'application/json'}
+            if DS81_WORKER_TOKEN:
+                headers['X-Worker-Token'] = DS81_WORKER_TOKEN
+            req = urllib.request.Request(
+                DS81_WORKER_URL,
+                data=json.dumps({'candidate': candidate}).encode('utf-8'),
+                headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=DS81_WORKER_TIMEOUT) as resp:
+                if resp.status != 200:
+                    print(f"  [Remote] worker HTTP {resp.status}", flush=True)
+                    return None
+                data = json.loads(resp.read().decode('utf-8'))
+            if not isinstance(data, dict) or 'passed' not in data:
+                print(f"  [Remote] malformed worker response", flush=True)
+                return None
+            return data
+        except Exception as e:
+            print(f"  [Remote] unavailable/failed ({e}) — falling back locally", flush=True)
+            return None
+
+    def _finish_validation(self, candidate: Dict, passed: bool, message: str,
+                           results: Dict[str, Any]) -> None:
+        """Apply one validation outcome to results/tagging/scores/Telegram."""
+        sid = candidate['strategy_id']
+        _ab_tag_candidate(sid, instrument=candidate.get('instrument', ''),
+                          timeframe=candidate.get('timeframe', ''))
+        db_scores = self._get_scores(sid)
+        if passed:
+            results['passed'].append(sid)
+            print(f"  ✓ PASS: {message}")
+            try:
+                notify_strategy_passed(
+                    strategy_id=sid,
+                    instrument=candidate.get('instrument', '?'),
+                    timeframe=candidate.get('timeframe', '?'),
+                    rationale=candidate.get('rationale', ''),
+                    is_score=db_scores.get('is_score') or 0.0,
+                    wf_score=db_scores.get('wf_score') or 0.0,
+                    best_params=db_scores.get('best_params') or {},
+                    ho_score=db_scores.get('ho_score'),
+                )
+            except Exception as _tg_e:
+                print(f"  [Telegram] notify failed: {_tg_e}", flush=True)
+        else:
+            results['failed'].append(sid)
+            print(f"  ✗ {message}")
 
     def _get_scores(self, strategy_id: str) -> Dict[str, float]:
         """Get validation scores for a strategy from DB."""
@@ -5874,10 +6231,36 @@ class AutoResearcher:
             pool_offset=self._pool_offset,
             schedule=schedule,
         )
+        _codegen_prefetch = _prefetch_codegen_batch(thesis_batch, schedule, max_iterations)
         # ──────────────────────────────────────────────────────────────────────
+
+        _pending_remote = []
+        _remote_executor = None
+
+        def _drain_remote(wait=False):
+            while _pending_remote:
+                fut, cand = _pending_remote[0]
+                if not wait and not fut.done():
+                    break
+                _pending_remote.pop(0)
+                try:
+                    payload = fut.result()
+                except Exception as e:
+                    print(f"  [Remote] future error ({e}); validating locally", flush=True)
+                    payload = None
+                if payload is None:
+                    passed, message = self._validate_candidate(cand)
+                else:
+                    try:
+                        passed, message = apply_remote_result(cand, payload)
+                    except Exception as e:
+                        print(f"  [Remote] apply failed ({e})", flush=True)
+                        passed, message = False, f'Remote apply error: {e}'
+                self._finish_validation(cand, passed, message, results)
 
         for iteration in range(1, max_iterations + 1):
             results['iterations'] = iteration
+            _drain_remote(False)
 
             if len(results['passed']) >= target_passed:
                 print(f"\n✓ Target reached: {len(results['passed'])} strategies passed")
@@ -6349,27 +6732,21 @@ class AutoResearcher:
                 # Step B: Generate code via OpenRouter
                 print(f"  Step B: Generating code (OpenRouter)...", flush=True)
 
-                _locked_tf = thesis_tf if (thesis_tf and thesis_tf in ('M30','H1','H4','D','W')) else 'D'
-                _spec_tmpl, _static_rules = _split_codegen_template()
-                code_prompt = _spec_tmpl.format(
-                    instrument=instrument,
-                    timeframe=_locked_tf,
-                    family=strategy_family,
-                    hypothesis=rationale,
-                    entry=entry_cond if entry_cond else '(implement based on family and hypothesis)',
-                    filter=filter_cond if filter_cond else 'ATR above 20-bar median (low-volatility chop filter)',
-                    exit=exit_cond if exit_cond else 'Exit after 10 bars of no new signal or trailing stop',
-                    param_hints=param_hints if param_hints else '{"lookback": [10, 20, 30]}',
-                )
+                code_prompt, _locked_tf, _static_rules = _build_codegen_prompt(
+                    thesis_data, instrument)
+                code_result = _codegen_prefetch.pop((iteration, code_prompt), None)
+                if code_result is not None:
+                    print("  [Codegen batch] using prefetched candidate", flush=True)
 
                 # Static rules ride in the system message so the prefix cache holds
                 # them across every call; only the spec varies per strategy.
                 # The output-format header (fenced blocks vs DeepSeek JSON mode)
                 # is chosen per-model inside generate_code_via_openrouter.
-                code_result = generate_code_via_openrouter(
-                    code_prompt,
-                    system_prompt=(_static_rules if _static_rules else None),
-                )
+                if code_result is None:
+                    code_result = generate_code_via_openrouter(
+                        code_prompt,
+                        system_prompt=(_static_rules if _static_rules else None),
+                    )
 
                 if not code_result['success']:
                     print(f"  ✗ Code generation error: {code_result['error']}")
@@ -6752,44 +7129,24 @@ loosened generate_signals(df, params) function, then a ```json block holding
                                     _jev_regenerated, _def, _jev_defect_repaired,
                                     _jev_repair_holdout, _jev_novelty_holdout)
 
-                # Step 8: Validate
+                # Step 8: Validate — hybrid: dispatch a share to ds81 worker and
+                # keep processing the loop here; drain completed futures below.
                 print(f"  Validating...")
+                _use_remote = (REMOTE_VALIDATE_RATIO > 0
+                               and random.random() < REMOTE_VALIDATE_RATIO)
+                if _use_remote:
+                    if _remote_executor is None:
+                        from concurrent.futures import ThreadPoolExecutor
+                        _remote_executor = ThreadPoolExecutor(max_workers=2)
+                    print(f"  [Remote] dispatched to ds81 worker", flush=True)
+                    _pending_remote.append(
+                        (_remote_executor.submit(self._remote_validate_call,
+                                                 dict(candidate)),
+                         dict(candidate)))
+                    time.sleep(self.min_delay)
+                    continue
                 passed, message = self._validate_candidate(candidate)
-
-                # Query scores from DB for notification
-                sid = candidate['strategy_id']
-
-                # Tag the arm that produced this candidate. Placed AFTER validation so the
-                # sidecar holds exactly the population the analysis joins to
-                # validation_results — candidates that died earlier (dedup, signal errors)
-                # never reach a score, so they are not part of the sample.
-                _ab_tag_candidate(sid, instrument=candidate.get('instrument', ''),
-                                  timeframe=candidate.get('timeframe', ''))
-
-                db_scores = self._get_scores(sid)
-
-                if passed:
-                    results['passed'].append(sid)
-                    print(f"  ✓ PASS: {message}")
-                    # Notify via Telegram with Deploy/Skip buttons
-                    try:
-                        notify_strategy_passed(
-                            strategy_id=sid,
-                            instrument=candidate.get('instrument', '?'),
-                            timeframe=candidate.get('timeframe', '?'),
-                            rationale=candidate.get('rationale', ''),
-                            is_score=db_scores.get('is_score') or 0.0,
-                            wf_score=db_scores.get('wf_score') or 0.0,
-                            best_params=db_scores.get('best_params') or {},
-                            ho_score=db_scores.get('ho_score'),
-                        )
-                    except Exception as _tg_e:
-                        print(f"  [Telegram] notify failed: {_tg_e}", flush=True)
-                else:
-                    results['failed'].append(sid)
-                    print(f"  ✗ {message}")
-                    # Skip per-iteration Telegram notifications
-
+                self._finish_validation(candidate, passed, message, results)
                 # Rate limit
                 time.sleep(self.min_delay)
 
@@ -6806,6 +7163,9 @@ loosened generate_signals(df, params) function, then a ```json block holding
                 time.sleep(self.min_delay)
                 continue
 
+        _drain_remote(True)
+        if _remote_executor is not None:
+            _remote_executor.shutdown(wait=False)
         # Meta-review trigger, moved here from inside the loop (2026-08-03).
         # WHY END-OF-BATCH: theses are generated UP FRONT per batch, so a directive
         # written mid-batch cannot affect the batch producing it — only the next one.

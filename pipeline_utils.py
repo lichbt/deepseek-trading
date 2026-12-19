@@ -11,6 +11,7 @@ import signal
 import sys
 import time
 import sqlite3
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Tuple, Any, Optional
@@ -47,6 +48,26 @@ _GRID_SEARCH_BUDGET = 60  # seconds for one full grid_search() call
 
 def _timeout_handler(signum, frame):
     raise TimeoutError(f"Strategy call exceeded {_STRATEGY_CALL_TIMEOUT}s timeout")
+
+
+@contextmanager
+def _strategy_timeout():
+    """SIGALRM guard for the main thread; worker threads skip it.
+
+    The remote validation worker runs requests in HTTP handler threads, where
+    signal.signal raises ValueError. The wall-clock budget checks still apply
+    there, so a hung strategy is still bounded, just not alarm-interrupted.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
+    signal.alarm(_STRATEGY_CALL_TIMEOUT)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
 
 
 # ============================================================================
@@ -268,13 +289,8 @@ def grid_search(
             )
         try:
             # Run with timeout — infinite loops in AI-generated code raise TimeoutError
-            old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
-            signal.alarm(_STRATEGY_CALL_TIMEOUT)
-            try:
+            with _strategy_timeout():
                 signals = strategy_func(data, params)
-            finally:
-                signal.alarm(0)
-                signal.signal(signal.SIGALRM, old_handler)
 
             if apply_costs:
                 returns = compute_net_strategy_returns(data, signals, instrument, granularity, params=params)
@@ -422,13 +438,8 @@ def walk_forward(
             )
 
             # Evaluate best params on test (OOS) — also guarded against hangs
-            old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
-            signal.alarm(_STRATEGY_CALL_TIMEOUT)
-            try:
+            with _strategy_timeout():
                 test_signals = strategy_func(test_data, best_params)
-            finally:
-                signal.alarm(0)
-                signal.signal(signal.SIGALRM, old_handler)
 
             # Count non-zero signals (actual trades, not just flat)
             num_trades = (test_signals != 0).sum()
