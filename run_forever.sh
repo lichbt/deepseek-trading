@@ -90,6 +90,12 @@ trap 'rm -f "$PIDFILE"' EXIT
 echo "=== Auto Research 24/7 Loop started at $(date) ==="
 echo "Max iter per batch: $MAX_ITER | Target: $TARGET"
 
+# Push the current code/DB/OANDA-cache snapshot to the ds81 validation worker.
+# Incremental rsync; failure is non-fatal (remote validation falls back local).
+if [ -x "$PROJECT_DIR/scripts/ds81_research_sync.sh" ]; then
+    "$PROJECT_DIR/scripts/ds81_research_sync.sh" >> "$LOG_DIR/ds81_sync.log" 2>&1 || true
+fi
+
 while true; do
     # Self-terminate if a newer instance has taken ownership of the PID lock
     if [ -f "$PIDFILE" ] && [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then
