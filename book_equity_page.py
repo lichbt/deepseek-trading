@@ -322,55 +322,6 @@ def _pct(v, sign=True):
 def _class(v):
     return 'pos' if v > 0 else ('neg' if v < 0 else 'zero')
 
-def _svg_book(days, equity, floor, width=1000, height=340):
-    pad_l, pad_r, pad_t, pad_b = 76, 18, 18, 34
-    iw, ih = width - pad_l - pad_r, height - pad_t - pad_b
-    ys = [v for _, v in equity] + [v for _, v in floor]
-    lo, hi = min(ys), max(ys)
-    span = (hi - lo) or max(abs(hi), 1.0) * 0.02
-    lo -= span * 0.10
-    hi += span * 0.10
-    n = max(len(days) - 1, 1)
-
-    def x(i):
-        return pad_l + iw * (i / n)
-
-    def y(v):
-        return pad_t + ih * (hi - v) / (hi - lo)
-
-    out = ['<svg class="book" viewBox="0 0 %d %d" role="img" aria-label="Book equity curve">'
-           % (width, height)]
-    for k in range(5):
-        v = lo + (hi - lo) * k / 4
-        yy = y(v)
-        out.append('<line class="grid" x1="%d" y1="%.2f" x2="%d" y2="%.2f"/>'
-                   % (pad_l, yy, width - pad_r, yy))
-        out.append('<text class="axis" x="%d" y="%.2f" text-anchor="end">%s</text>'
-                   % (pad_l - 8, yy + 4, _money(v)))
-    last = len(days) - 1
-    ticks = [(0, 'start')] if last == 0 else (
-        (0, 'start'), (last // 2, 'middle'), (last, 'end'))
-    for idx, anchor in ticks:
-        out.append('<text class="axis" x="%.2f" y="%d" text-anchor="%s">%s</text>'
-                   % (x(idx), height - 10, anchor, days[idx].isoformat()))
-    out.append('<line class="start" x1="%d" y1="%.2f" x2="%d" y2="%.2f"/>'
-               % (pad_l, y(equity[0][1]), width - pad_r, y(equity[0][1])))
-    out.append('<polyline class="floor" points="%s"/>'
-               % ' '.join('%.2f,%.2f' % (x(i), y(v)) for i, (_, v) in enumerate(floor)))
-    out.append('<polygon class="area" points="%d,%.2f %s %d,%.2f"/>'
-               % (pad_l, y(lo), ' '.join('%.2f,%.2f' % (x(i), y(v))
-                                         for i, (_, v) in enumerate(equity)),
-                  width - pad_r, y(lo)))
-    out.append('<polyline class="line" points="%s"/>'
-               % ' '.join('%.2f,%.2f' % (x(i), y(v)) for i, (_, v) in enumerate(equity)))
-    lx, ly = equity[-1]
-    out.append('<circle class="tip" cx="%.2f" cy="%.2f" r="4"><title>%s  %s</title></circle>'
-               % (x(len(equity) - 1), y(ly), days[-1].isoformat(), _money(ly)))
-    out.append('<text class="last" x="%.2f" y="%.2f" text-anchor="end">%s</text>'
-               % (x(len(equity) - 1) - 8, y(ly) - 8, _money(ly)))
-    out.append('</svg>')
-    return '\n'.join(out)
-
 def _svg_spark(curve, width=260, height=64):
     vals = [v for _, v in curve]
     lo, hi = min(vals + [0.0]), max(vals + [0.0])

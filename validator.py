@@ -932,9 +932,6 @@ def validate_on_timeframe(dev_data, full_data, holdout_data, strategy_func, para
 # Torture Tests — post-PASS robustness battery
 # ---------------------------------------------------------------------------
 
-class _TransferInapplicable(Exception):
-    """Internal: the transfer test could not run; already reported as UNTESTED."""
-
 
 _PEER_INSTRUMENT = {
     'EUR_USD': 'GBP_USD', 'GBP_USD': 'EUR_USD',
