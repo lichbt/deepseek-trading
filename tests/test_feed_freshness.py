@@ -113,3 +113,15 @@ def test_release_calendar_tops_up_past_a_dry_fred(tmp_path, monkeypatch):
         con.close()
     assert got["Consumer Price Index"] == "2027-01-13"
     assert got["Gross Domestic Product"] == "2027-01-28"
+
+def test_calendar_fresh_skips_boot_refresh(tmp_path, monkeypatch):
+    db = tmp_path / "macro_data.db"
+    monkeypatch.setattr(fred_events, "_DB", db)
+    assert not fred_events.calendar_fresh()
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE fred_release_dates(release TEXT, date TEXT, PRIMARY KEY(release, date))")
+    con.executemany("INSERT INTO fred_release_dates VALUES (?, '2099-01-01')",
+                    [(name,) for name in fred_events.HIGH_IMPACT])
+    con.commit()
+    con.close()
+    assert fred_events.calendar_fresh()

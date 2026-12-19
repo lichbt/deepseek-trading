@@ -17,8 +17,13 @@ if [ ! -f /data/fix_runner_state.json ]; then
   echo '{}' > /data/fix_runner_state.json
 fi
 
+if [ ! -f /data/portfolio_state.json ]; then
+  cp /app/portfolio_state.json /data/portfolio_state.json
+fi
+
 ln -sf /data/pipeline.db /app/pipeline.db
 ln -sf /data/fix_runner_state.json /app/fix_runner_state.json
+ln -sf /data/portfolio_state.json /app/portfolio_state.json
 
 # The FRED release calendar is STATE, not image content: the image ships no .db
 # (.dockerignore drops *.db), so without this link it lives in the container's
@@ -29,16 +34,25 @@ ln -sf /data/fix_runner_state.json /app/fix_runner_state.json
 # (and the 03:40 ds81 cron) fills it.
 ln -sf /data/macro_data.db /app/macro_data.db
 
-python -c 'from pipeline_utils import init_db; init_db()'
-
-# FRED release calendar. `news`-archetype sleeves gate on days_to_event; with no
+# init_db + FRED release calendar in one interpreter (saves a pandas import at
+# every boot). `news`-archetype sleeves gate on days_to_event; with no
 # fred_release_dates table inject_event_columns degrades to days_to_event=60 on
 # every bar, so each news sleeve trades flat forever and looks like discipline.
 # macro_data.db is NOT baked into the image (.dockerignore drops *.db), so the
 # table only exists if someone fetches it — and FRED projects just 78-97 days
 # ahead, so a boot-time refresh plus the ds81 daily cron is the cadence.
+# Skip the network when the calendar already covers CALENDAR_MIN_HORIZON_DAYS
+# (the daily cron keeps it fresh; boot only has to fill a cold/empty volume).
 # Failure must never block boot: the calendar lives on, the news sleeves do not.
-python -c 'import fred_events; print("fred releases", fred_events.refresh_release_dates())' \
-  || echo 'FRED calendar refresh failed — news sleeves stay flat until it succeeds' >&2
+python - <<'PY'
+from pipeline_utils import init_db
+init_db()
+try:
+    import fred_events
+    n = "fresh" if fred_events.calendar_fresh() else fred_events.refresh_release_dates()
+    print("fred releases", n)
+except Exception as e:
+    print(f"FRED calendar refresh failed — news sleeves stay flat until it succeeds: {e}")
+PY
 
 exec python -u fix_runner.py --live

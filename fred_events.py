@@ -133,6 +133,20 @@ def _top_up_release_dates(con, min_horizon_days=CALENDAR_MIN_HORIZON_DAYS) -> in
             print(f'  [events] BEA schedule failed — {str(e)[:80]}')
     return n
 
+def calendar_fresh(min_horizon_days=CALENDAR_MIN_HORIZON_DAYS) -> bool:
+    """True when every curated release is cached through the horizon."""
+    if not _DB.exists():
+        return False
+    cutoff = (datetime.utcnow() + timedelta(days=min_horizon_days)).strftime('%Y-%m-%d')
+    con = sqlite3.connect(str(_DB))
+    try:
+        return all((_max_date(con, name) or '') >= cutoff for name in HIGH_IMPACT)
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        con.close()
+
+
 def refresh_release_dates(end_date: str = None) -> int:
     """Fetch + cache release dates for the curated releases. Returns rows stored.
 

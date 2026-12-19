@@ -19,20 +19,20 @@ Runtime, at a glance:
 | container | `ctrader-runner` (image `ctrader-runner:latest`, `restart: unless-stopped`) |
 | compose | [`docker-compose.yml`](docker-compose.yml), build context = repo root |
 | env | `/srv/ctrader/env` (600, copied from the Zeabur deployment — that is the source of truth for sizing knobs) |
-| volume = the book | `/srv/ctrader/data`: `pipeline.db`, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`, `roll_flat_state.json`, `weekend_flat_state.json`, `last_pass.json` |
+| volume = the book | `/srv/ctrader/data`: `pipeline.db`, `portfolio_state.json`, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`, `roll_flat_state.json`, `weekend_flat_state.json`, `last_pass.json` |
 | daily pass | host root cron `15 * * * * /usr/local/bin/trade_trigger.sh` (acts only in the 01:00 UTC hour), installed by [`scripts/ds81_install_cron.sh`](scripts/ds81_install_cron.sh) |
 
 Ship a book change (compact DB built by `scripts/build_deploy_db.py` wherever research runs):
 
 ```bash
-./scripts/deploy_book_local.sh --reason "what changed and why" --db /path/to/deploy.db
+./scripts/deploy_book_local.sh --reason "what changed and why" --db /path/to/deploy.db --state /path/to/portfolio_state.json
 ```
 
-It refuses inside the 00:05-00:35 UTC pass window (`FORCE=1` overrides), stops the container,
-replaces `pipeline.db` (keeping `pipeline.db.prev`), restarts, and verifies `loaded N ... sleeves`,
-the auth line, guard ARMED and exactly one `fix_runner` — a restart is the only thing that re-reads
-the book, because `load_sleeves()` runs once at boot. `--dry-run` prints the plan; no `--db` means a
-code-only restart. State is never touched, so open `pos_id`s survive.
+It refuses inside the 00:05-00:35 UTC pass window (`FORCE=1` overrides), replaces `pipeline.db`
+and `portfolio_state.json` (keeping `.prev`), SIGHUPs the running runner to reload sleeves/weights
+in place (`fix_runner._apply_reload`), and verifies `reloaded N ... sleeves` and exactly one
+`fix_runner`; falls back to stop/start if the reload does not answer. `--dry-run` prints the plan;
+no `--db` means a code-only restart. Position state is never touched, so open `pos_id`s survive.
 
 Code change: `sg docker -c "docker compose build && docker compose up -d"` from the repo root.
 

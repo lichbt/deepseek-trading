@@ -13,6 +13,7 @@ services:
     image: ctrader-runner:latest
     container_name: ctrader-runner
     restart: unless-stopped
+    init: true
     env_file:
       - /srv/ctrader/env
     volumes:
