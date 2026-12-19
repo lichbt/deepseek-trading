@@ -120,12 +120,6 @@ def record_trial(db, strat_hash, sharpe, passed_wf, passed_ho,
     con.commit(); con.close()
 
 
-def trial_sharpes(db) -> list[float]:
-    con = sqlite3.connect(db); con.execute(_SCHEMA)
-    rows = [r[0] for r in con.execute("SELECT sharpe FROM trials")]
-    con.close()
-    return rows
-
 
 def trials_per_ho_pass(db) -> Optional[float]:
     """The number you're probably not tracking. 1-in-40 means your HO is
@@ -174,12 +168,6 @@ class ValidationResult:
     failure_tag: Optional[str] = None      # primary reason, from FAILURE_TAGS
     failure_detail: Optional[str] = None   # one human line of specifics
 
-    def to_row(self):
-        return dict(strat_hash=self.strat_hash,
-                    wf_folds_passed=self.wf_folds_passed,
-                    wf_passed=self.wf_passed, ho_passed=self.ho_passed,
-                    failure_tag=self.failure_tag,
-                    failure_detail=self.failure_detail)
 
 
 def classify_failure(folds, wf_min_folds, dd_limit,

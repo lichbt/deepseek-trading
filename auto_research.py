@@ -2185,12 +2185,6 @@ def _split_codegen_template():
     return spec.rstrip(), static.strip()
 
 
-def _shorten(text: str, limit: int = 180) -> str:
-    if not text:
-        return 'none'
-    txt = str(text).strip().replace('\n', ' ')
-    return txt if len(txt) <= limit else txt[:limit] + '...'
-
 
 # ============================================================================
 # LLM CLIENT

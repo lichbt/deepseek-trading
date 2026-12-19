@@ -387,32 +387,6 @@ def compute_portfolio_drawdown(
     return compute_max_drawdown(port_rets)
 
 
-def compute_rolling_correlation(
-    return_series: Dict[str, pd.Series],
-    window: int = 60
-) -> pd.DataFrame:
-    """
-    Compute rolling pairwise correlations.
-
-    Returns multi-level DataFrame with (id1, id2) columns of rolling correlations.
-    """
-    if not return_series:
-        return pd.DataFrame()
-
-    combined = pd.DataFrame(return_series)
-    if len(combined.columns) < 2:
-        return pd.DataFrame()
-
-    ids = list(combined.columns)
-    result = pd.DataFrame(index=combined.index)
-
-    for i in range(len(ids)):
-        for j in range(i + 1, len(ids)):
-            col = f'{ids[i]}_{ids[j]}'
-            result[col] = combined[ids[i]].rolling(window).corr(combined[ids[j]])
-
-    return result
-
 
 # ============================================================================
 # EQUITY CURVE RISK METRICS

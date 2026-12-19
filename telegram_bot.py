@@ -92,36 +92,6 @@ def notify_html(html: str) -> bool:
     return _send_raw(html, parse_mode='HTML')
 
 
-def notify_research_start(instrument: str, target: int, max_iter: int) -> bool:
-    return notify_html(
-        f'<b>🔬 Auto Research Started</b>\n'
-        f'Instrument: {instrument}\n'
-        f'Target: {target} passed\n'
-        f'Max iterations: {max_iter}\n'
-        f'Time: {datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")}'
-    )
-
-
-def notify_iteration(
-    iteration: int,
-    strategy_id: str,
-    rationale: str,
-    is_score: float,
-    wf_score: Optional[float],
-    ho_score: Optional[float],
-    passed: bool
-) -> bool:
-    emoji = '✅ <b>PASS</b>' if passed else '❌ FAIL'
-    wf_text = f'{wf_score:.4f}' if wf_score is not None else 'N/A'
-    ho_text = f'{ho_score:.4f}' if ho_score is not None else 'N/A'
-    lines = [
-        f'{emoji} <b>[{iteration}] {strategy_id}</b>',
-        f'<i>{rationale}</i>',
-        f'IS: {is_score:.4f}  WF: {wf_text}  HO: {ho_text}',
-    ]
-    if passed:
-        lines.append('🎯 Ready for paper trading!')
-    return notify_html('\n'.join(lines))
 
 
 def notify_research_complete(
@@ -176,28 +146,6 @@ def notify_drawdown_alert(
         f'Action: <b>{action.upper()}</b>'
     )
 
-
-def _send_with_buttons(text: str, buttons: list) -> bool:
-    """Send a message with inline keyboard buttons.
-    buttons: list of list of {text, callback_data}
-    """
-    if not _enabled:
-        return False
-    try:
-        resp = requests.post(
-            f'{TELEGRAM_API}{TELEGRAM_TOKEN}/sendMessage',
-            json={
-                'chat_id': TELEGRAM_CHAT_ID,
-                'text': text,
-                'parse_mode': 'HTML',
-                'disable_web_page_preview': True,
-                'reply_markup': {'inline_keyboard': buttons},
-            },
-            timeout=10,
-        )
-        return resp.status_code == 200
-    except Exception:
-        return False
 
 
 def notify_strategy_passed(
@@ -267,65 +215,6 @@ def _infer_instrument(strategy_id: str) -> str:
     raw = strategy_id.split('_auto_')[0].upper().replace('_', '')
     return _INSTRUMENT_MAP.get(raw, 'EUR_USD')
 
-
-def _deploy_strategy(strategy_id: str) -> str:
-    """Deploy a passed strategy: mark paper_trading + spawn trader + rebalance portfolio."""
-    import subprocess
-
-    project_dir = Path(__file__).parent
-
-    # 1. Cap check — max 15 live strategies
-    with pu.get_db_connection() as conn:
-        count = conn.execute(
-            "SELECT COUNT(*) FROM strategies WHERE status='paper_trading'"
-        ).fetchone()[0]
-    if count >= 15:
-        return (f'⚠️ Cap reached: {count}/15 strategies already live.\n'
-                f'Retire one before deploying {strategy_id}.')
-
-    # 2. Check strategy is actually in passed status
-    with pu.get_db_connection() as conn:
-        row = conn.execute(
-            'SELECT status FROM strategies WHERE id = ?', (strategy_id,)
-        ).fetchone()
-    if not row:
-        return f'❌ Strategy {strategy_id} not found in DB.'
-    if row[0] not in ('passed', 'passed_but_fragile'):
-        return f'❌ Status is "{row[0]}", not passed — cannot deploy.'
-
-    # 3. Mark as paper_trading in DB
-    try:
-        pu.start_live_trading(strategy_id)
-    except Exception as e:
-        return f'❌ DB update failed: {e}'
-
-    instrument = _infer_instrument(strategy_id)
-    python = str(project_dir / 'venv' / 'bin' / 'python')
-    env = os.environ.copy()
-
-    # 4. Restart run_paper_trading.sh via launchctl so it picks up the new strategy.
-    #    DO NOT spawn live_test.py directly — run_paper_trading.sh already manages all
-    #    paper_trading processes and spawning here would create duplicates.
-    try:
-        subprocess.run(
-            ['launchctl', 'stop', 'com.lich.papertrading'],
-            timeout=10, capture_output=True,
-        )
-        print(f'[Deploy] Paper trading service restarted to pick up {strategy_id}', flush=True)
-    except Exception as e:
-        print(f'[Deploy] Could not restart paper trading service (non-fatal): {e}', flush=True)
-
-    # 5. Rebalance portfolio weights
-    try:
-        subprocess.run(
-            [python, str(project_dir / 'portfolio.py'), '--write'],
-            cwd=str(project_dir), timeout=60, capture_output=True, env=env,
-        )
-        print(f'[Deploy] Portfolio rebalanced.', flush=True)
-    except Exception as e:
-        print(f'[Deploy] Portfolio rebalance failed (non-fatal): {e}', flush=True)
-
-    return f'✅ Deployed <b>{strategy_id}</b> on {instrument}.\nPortfolio rebalanced.'
 
 
 def _handle_callback_query(callback_query: dict) -> None:

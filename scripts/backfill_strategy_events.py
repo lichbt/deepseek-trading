@@ -32,12 +32,6 @@ def parse_args():
     return parser.parse_args()
 
 
-def fetch_rows(conn, limit=None):
-    sql = "SELECT id, strategy_id, old_status, new_status, reason, changed_at FROM status_history"
-    if limit is not None:
-        sql += f" LIMIT {int(limit)}"
-    return conn.execute(sql)
-
 
 def build_event(row):
     history_id, strategy_id, old_status, new_status, reason, changed_at = row

@@ -38,14 +38,6 @@ import oanda_book_simulator as S  # noqa: E402
 import risk_model_sim as R  # noqa: E402
 
 
-def _flag(name, default='1'):
-    return os.getenv(name, default).strip().lower() not in ('0', 'false', 'no', 'off', '')
-
-
-def _scope(flag_name, instruments_env):
-    if not _flag(flag_name):
-        return 'off'
-    return os.getenv(instruments_env, '').strip() or 'all'
 
 
 def snapshot_from_result(result, start, end, initial_equity=100000.0, meta=None):

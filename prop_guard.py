@@ -279,10 +279,6 @@ def _fetch_balance_oanda():
         return None
 
 
-def _fetch_nav():
-    """Current account equity for the configured venue, or None on failure."""
-    return _fetch_nav_ctrader() if VENUE == 'ctrader' else _fetch_nav_oanda()
-
 
 def daily_base(balance, equity):
     """The5ers' daily-loss base: max(balance, equity) at midnight server time.
