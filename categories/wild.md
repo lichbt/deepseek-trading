@@ -7,4 +7,4 @@ WILD MODE: Ignore conventional strategy families. Propose something structurally
 
 ## GUIDANCE
 
-The protected exploration floor (every 8th iteration). No constraint family, no regime detector — the model is told to ignore conventional structure and propose something genuinely different (unusual timeframe, exotic entry/exit). Never an exploit slot; this is what keeps generation from collapsing to a monoculture.
+The protected exploration floor: dealt 3 of 31 slots plus the batch remainder (4 at 31), never exploit or focus. Each visit still pins one off-taxonomy mechanism (bar geometry, run length, level memory, session clock, exit-as-edge, etc.) while leaving timeframe free; the constraint sets the charter, the pin narrows the mechanism. This keeps generation from collapsing to a monoculture.

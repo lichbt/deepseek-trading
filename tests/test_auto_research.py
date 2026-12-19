@@ -312,14 +312,16 @@ class TestCreativeConstraints:
         def pins(inst, n):
             return [re.search(r'design the (\S+)', ar._calendar_mode_for(inst, v)).group(1)
                     for v in range(n)]
-        idx = pins('CN50_USD', 6)
-        # index: the three universal mechanisms, then all three index flows
-        assert set(idx[:3]) == {'turn-of-month-window', 'day-of-week-liquidity',
-                                'monthly-seasonality'}
+        idx = pins('CN50_USD', 8)
+        # index: the two universal mechanisms, then all three index flows
+        assert set(idx[:2]) == {'turn-of-month-window', 'monthly-seasonality'}
         assert {'month-end-index-rebalancing', 'quarterly-index-rebalance',
                 'options-expiry-positioning'} <= set(idx)
         fx = pins('EUR_USD', 8)
         assert 'month-end-fixing-flow' in fx
+        # the weekday-liquidity pin was removed: the category's own guidance says
+        # plain day-of-week seasonals have the worst holdout durability.
+        assert 'day-of-week-liquidity' not in fx
         # a currency pair is never asked for pension/index rebalancing
         assert not any('index-rebalanc' in p or 'quarterly' in p or 'expiry' in p for p in fx)
         assert 'futures-roll-or-expiry' in pins('WTICO_USD', 8)
