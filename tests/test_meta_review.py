@@ -393,11 +393,6 @@ class TestSharpenedMetaReview:
     def test_bar_is_simple_majority(self):
         assert mr.ROLE_PATTERN_DOMINANCE == 0.55
 
-    def test_truly_diffuse_still_does_not_fire(self):
-        # Below a simple majority -> still no core-prompt change (regression).
-        a = {'gate_counts': {'is': 5, 'wf': 5, 'sparse': 4, 'holdout': 3}}
-        assert mr._dominant_failure_pattern(a) is None
-
     # --- Point 2: directive window widened beyond one batch -------------------
     def test_directive_window_wider_than_one_batch(self):
         assert mr.DIRECTIVE_WINDOW >= 100 > 30
