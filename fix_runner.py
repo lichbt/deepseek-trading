@@ -901,9 +901,10 @@ def session_end(now, intervals, tzname='Europe/Bucharest'):
     """UTC instant the instrument's CURRENT trading session shuts, or None.
 
     `intervals` is the broker's own schedule as (start, end) seconds from Sunday
-    00:00 in `tzname` — `ProtoOASymbolByIdReq` returns exactly that. Read from
-    the venue rather than hard-coded because it is the thing that invalidated the
-    first version of this window.
+    00:00 in `tzname` — `ProtoOASymbolByIdReq` returns exactly that, alongside
+    `scheduleTimeZone`. Read both from the venue rather than hard-coded because
+    treating cTrader's America/New_York seconds as Europe/Bucharest shifted the
+    week and made Friday 21:15 UTC look shut (skipping roll/weekend flat).
     """
     from zoneinfo import ZoneInfo
     local = now.astimezone(ZoneInfo(tzname))
@@ -962,21 +963,26 @@ def roll_flat_due(now, latch_day, session_end_utc=None, have_schedule=False):
 _SESSION_CACHE = {}
 
 
-def _session_intervals(inst, adapter):
-    """The venue's own schedule for `inst`, cached for the process lifetime.
+def _session_schedule(inst, adapter):
+    """(intervals, schedule timezone) for `inst`, cached for the process lifetime.
 
-    Returns [] when it cannot be read, and the caller then falls back to the roll
-    alone — which is the OLD behaviour, so a schedule fetch that fails degrades
-    to a window that may be rejected, never to one that trades at the wrong time.
+    Returns ([], None) when it cannot be read, and the caller then falls back to
+    the roll alone — which is the OLD behaviour, so a schedule fetch that fails
+    degrades to a window that may be rejected, never to one that trades at the
+    wrong time.
     """
     if inst in _SESSION_CACHE:
         return _SESSION_CACHE[inst]
-    ivs = []
+    ivs, tz = [], None
     try:
-        if adapter is not None and hasattr(adapter, 'session_intervals'):
-            ivs = adapter.session_intervals() or []
+        if adapter is not None:
+            if hasattr(adapter, 'session_schedule'):
+                ivs, tz = adapter.session_schedule() or ([], None)
+            elif hasattr(adapter, 'session_intervals'):
+                ivs = adapter.session_intervals() or []
     except Exception as exc:
         print(f"  [roll-flat] schedule for {inst} unavailable: {exc}", file=sys.stderr)
+        ivs, tz = [], None
     # NEVER CACHE A FAILURE. The one call that matters happens inside the 20-minute
     # pre-roll window, and on 2026-12-09 the client was wedged when it ran: the empty
     # result was cached for the process lifetime, have_schedule went False, and the
@@ -984,8 +990,13 @@ def _session_intervals(inst, adapter):
     # close into a market that could only reject (23:50 Europe/Bucharest = 21:50 UTC).
     # A success is stable for the day and stays cached; a failure is retried.
     if ivs:
-        _SESSION_CACHE[inst] = ivs
-    return ivs
+        _SESSION_CACHE[inst] = (ivs, tz or 'Europe/Bucharest')
+        return _SESSION_CACHE[inst]
+    return [], None
+
+def _session_intervals(inst, adapter):
+    """Backward-compatible view for callers/tests that need only the intervals."""
+    return _session_schedule(inst, adapter)[0]
 
 
 def market_shut(inst, adapter, now):
@@ -999,10 +1010,10 @@ def market_shut(inst, adapter, now):
     Uses the same two pieces roll-flat does — the venue's own schedule and
     `session_end` — so there is one definition of "open" in this file, not two.
     """
-    ivs = _session_intervals(inst, adapter)
+    ivs, tz = _session_schedule(inst, adapter)
     if not ivs:
         return None
-    return session_end(now, ivs) is None
+    return session_end(now, ivs, tz) is None
 
 
 def _read_deferred():
@@ -1146,10 +1157,10 @@ def roll_flat_close(state, adapters, live, now=None):
     ends, have_schedule = [], False
     for inst in sorted(ROLL_FLAT_INSTS):
         ad = adapters['fix'].get(inst) if adapters else None
-        ivs = _session_intervals(inst, ad)
+        ivs, tz = _session_schedule(inst, ad)
         if ivs:
             have_schedule = True
-            e = session_end(now, ivs)
+            e = session_end(now, ivs, tz)
             if e:
                 ends.append(e)
     due, day = roll_flat_due(now, _read_roll_flat_latch(),
@@ -1232,10 +1243,10 @@ def weekend_flat_close(state, adapters, live, now=None):
     ends, have_schedule = [], False
     for inst in sorted(WEEKEND_FLAT_INSTS):
         ad = adapters['fix'].get(inst) if adapters else None
-        ivs = _session_intervals(inst, ad)
+        ivs, tz = _session_schedule(inst, ad)
         if ivs:
             have_schedule = True
-            e = session_end(now, ivs)
+            e = session_end(now, ivs, tz)
             if e:
                 ends.append(e)
     due, day = roll_flat_due(now, _read_weekend_flat_latch(),

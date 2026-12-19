@@ -154,24 +154,28 @@ class CTraderExecAdapter:
 
     # ── the venue's own trading schedule ─────────────────────────────────
 
-    def session_intervals(self):
-        """[(start_sec, end_sec)] from Sunday 00:00 in the schedule's timezone.
+    def session_schedule(self):
+        """([(start_sec, end_sec)], timezone) from Sunday 00:00 in that zone.
 
-        The venue publishes this and it is not guessable: the cash indices trade
-        01:05-23:50 Europe/Bucharest, while the swap roll follows the broker's
-        own America/New_York + 7h clock. Assuming they were the same window is
-        what made the first pre-roll close fire entirely inside the session
-        break, where every close was rejected (2026-08-10).
+        The venue publishes both the intervals and `scheduleTimeZone`. The zone
+        is NOT Europe/Bucharest: on 2026-12-18 cTrader returned America/New_York
+        for NAS100/DE30, and treating those seconds as Bucharest shifted the
+        whole week so Friday 21:15 UTC looked shut (and skipped roll/weekend flat).
         """
         req = ProtoOASymbolByIdReq()
         req.ctidTraderAccountId = self.client.account_id
         req.symbolId.append(self.symbol_id)
         res = self.client.send(req, timeout=15)
-        out = []
+        out, tz = [], None
         for sym in res.symbol:
+            tz = getattr(sym, 'scheduleTimeZone', None) or tz
             for iv in sym.schedule:
                 out.append((int(iv.startSecond), int(iv.endSecond)))
-        return out
+        return out, tz
+
+    def session_intervals(self):
+        """Backward-compatible view; callers that need the zone use session_schedule."""
+        return self.session_schedule()[0]
 
     # ── stops (attached, not standalone orders) ──────────────────────────
 
