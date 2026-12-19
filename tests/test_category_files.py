@@ -274,11 +274,12 @@ class TestRedundantGateDeadlock:
             # alongside a conjunct that does real work
             assert 'ONE conjunct' in c
 
-    def test_event_puts_the_timing_in_the_entry_not_the_filter(self):
+    def test_event_timing_site_follows_the_visit_pin(self):
         for c in self._both('event'):
-            assert 'ENTRY or FILTER' not in c
-            assert 'The ENTRY MUST reference at least one of' in c
+            assert 'GATE SITE pin decides' in c
+            assert 'The thesis MUST reference at least one of' in c
             assert 'ONE conjunct' in c
+            assert 'not put the timing in both places' in c
         # the schedule's is_event daily-pin greps for these literals — the
         # rewrite must not drop them (event.md header records this)
         for c in self._both('event'):

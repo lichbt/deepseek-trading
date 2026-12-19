@@ -1198,7 +1198,7 @@ _FALLBACK_CALENDAR = (
     ' If you use a weekday, the mapping is the bar\'s OPEN stamp — `6`=Mon, `0`=Tue, `1`=Wed, `2`=Thu, `3`=Fri — and `4`/`5` are EMPTY on FX/index/metals (measured 2019 H1: `4` → 0-5 bars, `5` → 0), so a `dow==4` "Friday" condition fires zero times; prefer `tdom`/`turn_of_month` for dated flows.'
 )
 _FALLBACK_EVENT = (
-    'EVENT-TIMING: build a TWO-SIDED edge whose ENTRY is gated on the US economic-release calendar using the injected columns days_to_event, days_since_event, event_window (TIMING ONLY — there is NO surprise/actual value). E.g. fade range extremes into pre-release compression (days_to_event<=2), or trade the post-release reaction when event_window==1 with a price/vol entry. The ENTRY MUST reference at least one of days_to_event / days_since_event / event_window by name. Put the event timing in the ENTRY and give the filter_condition a SEPARATE price/volatility condition: a second event column in the filter is almost always implied by the first (event_window==1 implies days_to_event<=5) and such a gate is REJECTED as redundant. You MAY repeat an event column as ONE conjunct provided a real gate sits beside it (`event_window==1 AND realized_vol > median`). A thesis that does NOT reference an event column is OFF-SPEC and will be DISCARDED — do NOT fall back to a price-only strategy. Design every window for DAILY bars (these columns are day-resolution). Do NOT AND the event gate with a weekday (`dow`) condition — the stamp mapping is not the intuitive one (6=Mon … 3=Fri, and 4/5 are empty) and pairing the two is what starves entries: 19 of the 24 event zero-signal deaths on 2026-09-28 carried a `dow`. SIGNAL STARVATION: the window is ALREADY the rare part — never AND it with a 10-bar extreme, a prior-close break or an ATR band; use ONE trigger that fires on most bars inside the window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR), and keep the volatility state in the filter.'
+    "EVENT-TIMING: build a TWO-SIDED edge timed by the US economic-release calendar using the injected columns days_to_event, days_since_event, event_window (TIMING ONLY — there is NO surprise/actual value). The thesis MUST reference at least one of days_to_event / days_since_event / event_window by name; this visit's GATE SITE pin decides whether the event timing sits in ENTRY or FILTER — follow the pin, and do not put the timing in both places. If the pin puts timing in filter_condition (filter-when), entry_condition MUST be a frequent price/vol trigger that fires inside that window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR); if the pin puts timing in entry_condition, filter_condition MUST add a SEPARATE price/volatility regime state. A second event column in the other condition is usually redundant (event_window==1 implies days_to_event<=5) and is REJECTED as a redundant gate. You MAY repeat an event column as ONE conjunct provided a real gate sits beside it (`event_window==1 AND realized_vol > median`). A thesis that does NOT reference an event column is OFF-SPEC and will be DISCARDED — do NOT fall back to a price-only strategy. Design every window for DAILY bars (these columns are day-resolution). Do NOT AND the event gate with a weekday (`dow`) condition — the stamp mapping is not the intuitive one (6=Mon … 3=Fri, and 4/5 are empty) and pairing the two is what starves entries: 19 of the 24 event zero-signal deaths on 2026-09-28 carried a `dow`. SIGNAL STARVATION: the window is ALREADY the rare part — never AND it with a 10-bar extreme, a prior-close break or an ATR band; use ONE trigger that fires on most bars inside the window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR), and keep the volatility state in the filter when the pin puts timing in the entry."
 )
 
 _FALLBACK_CREATIVE = [
@@ -1328,9 +1328,11 @@ _FALLBACK_GAP = (
     "takes a fifth of that), so pick ONE conditioning axis and keep the filter a BROAD regime "
     "state — three selective conditions multiplied together leaves single-digit signals over a "
     "decade.\n\n"
-    "FILTER_CONDITION (mandatory): a regime or liquidity state INDEPENDENT of the gap, never a "
+    "FILTER_CONDITION: a regime or liquidity state INDEPENDENT of the gap, never a "
     "restatement of its threshold — realized vol vs its 60-bar median, a trend-strength or "
     "efficiency-ratio gate, ADX(14) < 20 for range fades, or `close > SMA(200)` for continuation. "
+    "Exception: when this visit's AXIS pin is `size-only`, that pin suppresses the regime filter — "
+    "the percentile size gate is the whole condition; do not invent a filter. "
     "That last one plus a continuation entry on a drifting instrument is a long-bias trap: the "
     "validator REJECTS any strategy long more than 60% of its bars or structurally one-sided. "
     "`spread` exists ONLY under archetype \"spread\"; the frame is date/open/high/low/close and "
@@ -3088,10 +3090,6 @@ _CALENDAR_MECHANISMS = (
     ('turn-of-month-window', 'any',
      'the month-end/new-month window (tdom <= 3 or tdom_left <= 1): the documented '
      'turn-of-month drift, entered ON the window'),
-    ('day-of-week-liquidity', 'any',
-     'one SPECIFIC weekday liquidity effect with its reason stated (Friday close '
-     'flattening, or the Monday settlement of the weekend gap) — never a search for '
-     'whichever weekday backtests best'),
     ('monthly-seasonality', 'any',
      'a cal_month seasonal for THIS instrument with a stated reason (a harvest, a '
      'fiscal-year or a demand cycle), not a month that merely fitted'),
@@ -3323,7 +3321,11 @@ def _pair_mode_for(visit: int) -> str:
         _PAIR_CONSTRAINT
         + f"\n\nTHIS VISIT IS PINNED — one pair mechanism, no others. MECHANISM = "
           f"{name}: {prose}. Build the edge from this mechanism alone; do not fall "
-          f"back to a plain z-score fade of the raw ratio."
+          f"back to a plain z-score fade of the raw ratio. Keep it TRADEABLE and "
+          f"TWO-SIDED: use rolling estimates (never a static in-sample threshold), "
+          f"one independent price/vol regime filter, and exit when the spread/ratio "
+          f"reverts to its own rolling mean or crosses the lagged leg — not a bare "
+          f"bar count."
     )
 
 
@@ -3373,7 +3375,11 @@ def _wild_mode_for(visit: int) -> str:
         _WILD_CONSTRAINT
         + f"\n\nTHIS VISIT IS PINNED — be different in THIS direction: MECHANISM = "
           f"{name}: {prose}. Keep the unusual-timeframe freedom, but build this "
-          f"mechanism rather than reaching for RSI, Bollinger or a z-score."
+          f"mechanism rather than reaching for RSI, Bollinger or a z-score. Keep it "
+          f"TRADEABLE: one broad two-sided entry that fires in ordinary bars (not "
+          f"only rare events), at most one independent regime filter, and a "
+          f"mechanism exit reading the entry's own quantity — zero-signal is wild's "
+          f"dominant failure."
     )
 
 
@@ -3398,8 +3404,8 @@ def _wild_rotation_advance(next_index: int) -> None:
 # mechanisms (pre-event compression, post-event reaction) and its GUIDANCE warns
 # that gating the ENTRY on the calendar alone fires too rarely and lands on IS=0 —
 # the fix it prescribes is the event column as the FILTER and a price/vol trigger as
-# the ENTRY. The CONSTRAINT block says the opposite ("the ENTRY MUST reference at
-# least one of these"), and the model obeys the constraint: of 715 era generations,
+# the ENTRY or the FILTER by visit pin. The CONSTRAINT now follows the pin; historically
+# the model followed the old entry-only constraint: of 715 era generations,
 # 617 (86.3%) gate the ENTRY, 650 (90.9%) are the same two-sided fade of a range
 # extreme into the pre-event window, and the predicate is the doc's own worked
 # example (`days_to_event <= 2`, 146 rows). The one axis that separates outcomes is
@@ -3424,8 +3430,7 @@ _EVENT_GATE_SITES = (
     ('filter-when',
      'put the timing in filter_condition (WHEN the edge is live) and a PRICE/VOL '
      'trigger that fires often in entry_condition (WHAT) — this is event.md\'s own '
-     'fix for the "event column alone fires too rarely -> IS=0" failure, and it '
-     'OVERRIDES the "ENTRY MUST reference" line above'),
+     'fix for the "event column alone fires too rarely -> IS=0" failure'),
     ('entry-gated',
      'put the timing inside entry_condition itself, beside the price trigger — the '
      'incumbent shape, kept in the rotation so it stays measurable against the '

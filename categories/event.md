@@ -3,7 +3,7 @@
 
 ## CONSTRAINT
 
-EVENT-TIMING: build a TWO-SIDED edge whose ENTRY is gated on the US economic-release calendar using the injected columns days_to_event, days_since_event, event_window (TIMING ONLY — there is NO surprise/actual value). E.g. fade range extremes into pre-release compression (days_to_event<=2), or trade the post-release reaction when event_window==1 with a price/vol entry. The ENTRY MUST reference at least one of days_to_event / days_since_event / event_window by name. Put the event timing in the ENTRY and give the filter_condition a SEPARATE price/volatility condition: a second event column in the filter is almost always implied by the first (event_window==1 implies days_to_event<=5) and such a gate is REJECTED as redundant. You MAY repeat an event column as ONE conjunct provided a real gate sits beside it (`event_window==1 AND realized_vol > median`). A thesis that does NOT reference an event column is OFF-SPEC and will be DISCARDED — do NOT fall back to a price-only strategy. Design every window for DAILY bars (these columns are day-resolution). Do NOT AND the event gate with a weekday (`dow`) condition — the stamp mapping is not the intuitive one (6=Mon … 3=Fri, and 4/5 are empty) and pairing the two is what starves entries: 19 of the 24 event zero-signal deaths on 2026-09-28 carried a `dow`. SIGNAL STARVATION: the window is ALREADY the rare part — never AND it with a 10-bar extreme, a prior-close break or an ATR band; use ONE trigger that fires on most bars inside the window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR), and keep the volatility state in the filter.
+EVENT-TIMING: build a TWO-SIDED edge timed by the US economic-release calendar using the injected columns days_to_event, days_since_event, event_window (TIMING ONLY — there is NO surprise/actual value). The thesis MUST reference at least one of days_to_event / days_since_event / event_window by name; this visit's GATE SITE pin decides whether the event timing sits in ENTRY or FILTER — follow the pin, and do not put the timing in both places. If the pin puts timing in filter_condition (filter-when), entry_condition MUST be a frequent price/vol trigger that fires inside that window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR); if the pin puts timing in entry_condition, filter_condition MUST add a SEPARATE price/volatility regime state. A second event column in the other condition is usually redundant (event_window==1 implies days_to_event<=5) and is REJECTED as a redundant gate. You MAY repeat an event column as ONE conjunct provided a real gate sits beside it (`event_window==1 AND realized_vol > median`). A thesis that does NOT reference an event column is OFF-SPEC and will be DISCARDED — do NOT fall back to a price-only strategy. Design every window for DAILY bars (these columns are day-resolution). Do NOT AND the event gate with a weekday (`dow`) condition — the stamp mapping is not the intuitive one (6=Mon … 3=Fri, and 4/5 are empty) and pairing the two is what starves entries: 19 of the 24 event zero-signal deaths on 2026-09-28 carried a `dow`. SIGNAL STARVATION: the window is ALREADY the rare part — never AND it with a 10-bar extreme, a prior-close break or an ATR band; use ONE trigger that fires on most bars inside the window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR), and keep the volatility state in the filter when the pin puts timing in the entry.
 
 ## GUIDANCE
 
@@ -29,16 +29,23 @@ mechanisms:
   trade the drift or fade when `event_window == 1` or `days_since_event <= 1`.
 
 There is NO surprise/actual-value column (the free calendar gives timing only) —
-design around TIMING, not the released number. Direction/regime rules still apply:
-an event-timing gate is a `filter_condition` (WHEN the edge is live), not a
-one-sided bet — pair it with an entry that can fire both ways.
+design around TIMING, not the released number. Direction/regime rules still apply.
+The visit's GATE SITE pin decides where the timing lives:
+- `filter-when`: event window in `filter_condition` (WHEN), frequent price/vol
+  trigger in `entry_condition` (WHAT).
+- `entry-gated`: event window inside `entry_condition` beside the price trigger;
+  `filter_condition` is a separate price/volatility state.
+- `countdown-scaled`: distance to/since the event scales the price threshold or
+  position size rather than acting as a boolean gate.
+Never put the event timing in both fields — the second copy is a redundant gate.
 
 **⚠ Common failure (from live data): the event column ALONE fires too rarely →
 zero signals → IS=0.** Releases are ~monthly, so `days_to_event<=2` on its own
 gives only a handful of bars/year; layered with another filter it produces
-*nothing* and the strategy fails at the IS gate. Fix: use the event column as the
-`filter_condition` (WHEN) and put a PRICE/VOL trigger in `entry_condition` (WHAT)
-that fires often inside that window — the two multiply to enough trades. **Worked
-example:** `filter` = `event_window==1` (reaction window), `entry` = fade a
-1.5-ATR range-extreme LONG/SHORT, exit after 2 bars. Event strategies are pinned
-to DAILY (the columns are day-resolution — weekly makes them meaningless).
+*nothing* and the strategy fails at the IS gate. For `filter-when` pins, put the
+event column in `filter_condition` (WHEN) and a PRICE/VOL trigger in
+`entry_condition` (WHAT) that fires often inside that window — the two multiply
+to enough trades. **Worked example (`filter-when`):** `filter` = `event_window==1`
+(reaction window), `entry` = fade a 1.5-ATR range-extreme LONG/SHORT, exit after
+2 bars. Event strategies are pinned to DAILY (the columns are day-resolution —
+weekly makes them meaningless).
