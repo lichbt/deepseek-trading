@@ -1,0 +1,32 @@
+=== nas100usd_auto_20261206_203025_i13 ===
+status=passed  tf=D  archetype=macro
+rationale: Long-duration equities are valued off the real discount rate, so when the US real yield turns down from above its own trend the equity risk premium compresses and multiples expand, while a turn up from below its trend does the reverse — a two-sided duration-repricing channel rather than a standing beta tilt.
+IS/WF/HO: 0.41/0.89/0.54   PASS (D) | DSR=0.01(desc) | conc=45%
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  61%  long  49%  Sharpe  0.79  totRet    259%  conc  27%  +yrs 10/12  12mo ret +21.6%  26ytd ret +27.6%  maxDD  -18%
+RECENT30/36mo OK entries=30/329 since=2025-12-02 [entries] bars=271 ret=+25.3% GT=1.50 minGT=0.45
+per-year: {2015: 0, 2016: -6, 2017: 0, 2018: 8, 2019: 20, 2020: 3, 2021: 4, 2022: 18, 2023: 42, 2024: 19, 2025: 9, 2026: 28}
+ENTRY-OP  OK — long_entry & short_entry never both true (0/3099)
+
+-- long/short split --
+LONG   in-mkt  30%  long 100%  Sharpe  0.94  totRet    202%  conc  29%  +yrs 10/12  12mo ret +10.2%  26ytd ret +12.0%  maxDD  -15%
+SHORT  in-mkt  31%  long   0%  Sharpe  0.20  totRet     22%  conc 105%  +yrs  6/12  12mo ret  +7.0%  26ytd ret +10.5%  maxDD  -23%
+
+-- CURATION: 4 same-instrument incumbent(s) --
+nas100usd/i27 in-mkt  56%  long  87%  Sharpe  0.50  totRet     91%  conc  54%  +yrs  9/12  12mo ret  -5.9%  26ytd ret  -6.7%  maxDD  -24%
+       RECENT30/36mo DECAYED entries=30/282 since=2025-10-02 [entries] bars=314 ret=+3.8% GT=0.20 minGT=0.48
+       corr vs CAND: full +0.16  both-in-mkt +0.26  same-dir 65%
+nas100usd/_i1 in-mkt  50%  long 100%  Sharpe  0.67  totRet    136%  conc  26%  +yrs 10/12  12mo ret  +4.9%  26ytd ret  +4.0%  maxDD  -15%
+       RECENT30/36mo INSUFFICIENT in-window=15/30 (of 60 lifetime)
+       corr vs CAND: full -0.09  both-in-mkt -0.15  same-dir 48%
+nas100usd/_i6 in-mkt  21%  long  93%  Sharpe  0.40  totRet     37%  conc  42%  +yrs  8/12  12mo ret  -2.4%  26ytd ret  -2.4%  maxDD  -10%
+       RECENT30/36mo INSUFFICIENT in-window=16/30 (of 75 lifetime)
+       corr vs CAND: full +0.07  both-in-mkt +0.32  same-dir 60%
+nas100usd/_i4 in-mkt  64%  long  51%  Sharpe  0.69  totRet    201%  conc  24%  +yrs 10/12  12mo ret  +2.3%  26ytd ret  +5.5%  maxDD  -27%
+       RECENT30/36mo OK entries=30/266 since=2025-07-10 [entries] bars=374 ret=+17.8% GT=0.91 minGT=0.51
+       corr vs CAND: full +0.45  both-in-mkt +0.69  same-dir 85%

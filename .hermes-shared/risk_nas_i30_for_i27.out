@@ -1,0 +1,49 @@
+/Users/lich/deepseek-oanda-trading/venv/lib/python3.9/site-packages/urllib3/__init__.py:35: NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020
+  warnings.warn(
+  [cache] WARNING, --allow-stale given —
+SLEEVE CACHE DOES NOT MATCH THE LIVE BOOK
+  cache .hermes-shared/cache_nas_i30_for_i27.pkl (built 2026-12-21): 35 sleeves
+  live pipeline.db paper_trading: 35 sleeves
+  only in cache: ['nas100usd_auto_20261206_205218_i30']
+  only in book : ['nas100usd_auto_20261215_173559_i27']
+  rebuild: ./venv/bin/python scripts/build_sleeve_cache.py
+  COVERAGE WARNING — 1 sleeve(s) under 1825d of pre-start history:
+    ethusd_auto_20260717_195112_i23         1459d
+  warmup will differ from oanda_book_simulator; rebuild the cache with
+  scripts/build_sleeve_cache.py --start 2024-01-01
+venue ctrader   components none   guard off   swap CHARGED   weekend-flat NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,SPX500_USD,WTICO_USD+monday-reentry   roll-flat NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,SPX500_USD,WTICO_USD
+  bars                       770
+  end_equity                 199294.05
+  total_return               0.9929
+  sharpe                     2.9660
+  max_dd                     -0.0473
+  worst_day_close            -0.0175
+  worst_day_intraday         -0.0372
+  worst_day_intraday_worst1  -0.0167
+  days_past_halt_intraday    8
+  days_past_wall_intraday    2
+  n_halts_daily              0
+  halted_total               False
+  step_1_day                 193
+  step_2_day                 228
+  entries                    4931
+  swap_paid                  -25336.45
+  spread_paid                -8318.86
+  comm_paid                  -1802.55
+  per instrument      sleeves  entries          swap        spread          comm
+    EUR_USD              5      491         -7765          -330          -339
+    GBP_USD              5      815         -3975          -577          -590
+    AUD_USD              2      222         -3795          -219          -213
+    GBP_JPY              2      130         -3016          -192           -55
+    BTC_USD              1       70         -2781           -16          -117
+    EUR_GBP              1      168         -1578          -512          -229
+    ETH_USD              1      129         -1220           -60          -149
+    XCU_USD              2      132          -528          -324           -19
+    HK33_HKD             2      190          -298          -575             0
+    USD_JPY              1      139          -245            -5           -26
+    NZD_USD              1       58          -134          -172           -38
+    XAU_USD              1      148             0          -123           -28
+    NAS100_USD           4      970             0         -1180             0
+    SPX500_USD           2      426             0         -1559             0
+    DE30_EUR             4      666             0         -1654             0
+    AU200_AUD            1      177             0          -821             0

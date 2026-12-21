@@ -1,0 +1,140 @@
+{
+  "bars": 770,
+  "base_risk": 0.005,
+  "max_risk": 0.02,
+  "halt_fraction": 0.8,
+  "end_equity": 204514.00623547027,
+  "total_return": 1.0451400623547027,
+  "sharpe": 2.9637304976863237,
+  "max_dd": -0.05931042142349585,
+  "worst_day_close": -0.01748907129632411,
+  "worst_day_intraday": -0.03558219565109899,
+  "worst_day_intraday_worst1": -0.01660861642166067,
+  "days_past_halt_intraday": 12,
+  "days_past_wall_intraday": 2,
+  "entries": 5203,
+  "step_1_day": 193,
+  "step_2_day": 227,
+  "n_halts_daily": 0,
+  "halted_total": false,
+  "swap_paid": -25572.352914899686,
+  "spread_paid": -8878.75489171123,
+  "comm_paid": -1818.4663544873215,
+  "per_instrument": {
+    "NAS100_USD": {
+      "swap": 0.0,
+      "spread": -1717.1818696660498,
+      "comm": 0.0,
+      "entries": 1242,
+      "sleeves": 4
+    },
+    "EUR_USD": {
+      "swap": -7847.494000000002,
+      "spread": -332.56297364625,
+      "comm": -341.48,
+      "entries": 491,
+      "sleeves": 5
+    },
+    "USD_JPY": {
+      "swap": -246.6125000000001,
+      "spread": -5.147631557560805,
+      "comm": -26.599999999999998,
+      "entries": 139,
+      "sleeves": 1
+    },
+    "ETH_USD": {
+      "swap": -1231.3999999999999,
+      "spread": -60.53877705657001,
+      "comm": -150.53156334000002,
+      "entries": 129,
+      "sleeves": 1
+    },
+    "HK33_HKD": {
+      "swap": -300.7735871845894,
+      "spread": -579.238183198745,
+      "comm": 0.0,
+      "entries": 190,
+      "sleeves": 2
+    },
+    "XAU_USD": {
+      "swap": 0.0,
+      "spread": -124.50969034908935,
+      "comm": -28.201515367857144,
+      "entries": 148,
+      "sleeves": 1
+    },
+    "GBP_JPY": {
+      "swap": -3039.7192989711034,
+      "spread": -193.2265691008696,
+      "comm": -54.919999999999995,
+      "entries": 130,
+      "sleeves": 2
+    },
+    "GBP_USD": {
+      "swap": -4009.572000000002,
+      "spread": -582.0385407174641,
+      "comm": -594.9400000000002,
+      "entries": 815,
+      "sleeves": 5
+    },
+    "XCU_USD": {
+      "swap": -533.8344749999999,
+      "spread": -328.1554755161561,
+      "comm": -19.01799336517857,
+      "entries": 132,
+      "sleeves": 2
+    },
+    "SPX500_USD": {
+      "swap": 0.0,
+      "spread": -1530.8408228574574,
+      "comm": 0.0,
+      "entries": 426,
+      "sleeves": 2
+    },
+    "DE30_EUR": {
+      "swap": 0.0,
+      "spread": -1669.3484800301405,
+      "comm": 0.0,
+      "entries": 666,
+      "sleeves": 4
+    },
+    "AU200_AUD": {
+      "swap": 0.0,
+      "spread": -828.1038665840603,
+      "comm": 0.0,
+      "entries": 177,
+      "sleeves": 1
+    },
+    "AUD_USD": {
+      "swap": -3842.8479999999963,
+      "spread": -221.4899351212857,
+      "comm": -215.45999999999998,
+      "entries": 222,
+      "sleeves": 2
+    },
+    "BTC_USD": {
+      "swap": -2792.9999999999927,
+      "spread": -15.780846270985716,
+      "comm": -117.47528241428572,
+      "entries": 70,
+      "sleeves": 1
+    },
+    "NZD_USD": {
+      "swap": -135.98905374400005,
+      "spread": -174.05999999999995,
+      "comm": -38.68,
+      "entries": 58,
+      "sleeves": 1
+    },
+    "EUR_GBP": {
+      "swap": -1591.1100000000015,
+      "spread": -516.5312300385457,
+      "comm": -231.15999999999985,
+      "entries": 168,
+      "sleeves": 1
+    }
+  },
+  "not_offered": [],
+  "uncosted_commission": [],
+  "uncosted_swap": []
+}

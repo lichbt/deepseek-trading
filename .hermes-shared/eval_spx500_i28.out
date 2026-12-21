@@ -1,0 +1,26 @@
+=== spx500usd_auto_20261206_173822_i28 ===
+status=passed  tf=D  archetype=macro
+rationale: US equities discount rate tracks the Fed policy path; when the 2-year yield's 20-bar change turns down relative to the standing fed_rate, duration-sensitive index flow rotates in, and the reverse turn pushes it out — the differential's turn, not a standing tilt.
+IS/WF/HO: 0.81/0.52/0.43   PASS (D) | DSR=0.06(desc) | conc=49%
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  35%  long  51%  Sharpe  0.95  totRet    103%  conc  40%  +yrs 10/12  12mo ret  +8.7%  26ytd ret  +8.7%  maxDD  -14%
+RECENT30/36mo INSUFFICIENT in-window=17/30 (of 111 lifetime)
+per-year: {2015: 18, 2016: 11, 2017: 2, 2018: -4, 2019: 2, 2020: 1, 2021: -5, 2022: 24, 2023: 12, 2024: 1, 2025: 7, 2026: 9}
+ENTRY-OP  OK — long_cond & short_cond never both true (0/3098)
+
+-- long/short split --
+LONG   in-mkt  18%  long 100%  Sharpe  0.65  totRet     45%  conc  40%  +yrs  9/12  12mo ret  -0.0%  26ytd ret  -0.0%  maxDD   -9%
+SHORT  in-mkt  17%  long   0%  Sharpe  0.63  totRet     36%  conc  65%  +yrs  8/12  12mo ret  +8.8%  26ytd ret  +8.8%  maxDD  -11%
+
+-- CURATION: 2 same-instrument incumbent(s) --
+spx500usd/_i1 in-mkt  20%  long  78%  Sharpe  0.55  totRet     43%  conc  56%  +yrs  7/12  12mo ret +12.6%  26ytd ret +11.1%  maxDD  -14%
+       RECENT30/36mo OK entries=30/160 since=2024-12-09 [entries] bars=524 ret=+26.0% GT=1.74 minGT=0.33
+       corr vs CAND: full +0.01  both-in-mkt -0.03  same-dir 49%
+spx500usd/i25 in-mkt  43%  long  66%  Sharpe  0.80  totRet    112%  conc  43%  +yrs  9/12  12mo ret  -1.1%  26ytd ret  -1.1%  maxDD  -18%
+       RECENT30/36mo OK entries=30/195 since=2024-10-16 [entries] bars=562 ret=+10.3% GT=0.62 minGT=0.33
+       corr vs CAND: full +0.08  both-in-mkt +0.27  same-dir 60%
