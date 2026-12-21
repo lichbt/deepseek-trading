@@ -45,6 +45,8 @@ DEFAULT_FOCUS_SLOT_EVERY = 10
 KNOWN_BUCKETS = ('academic', 'asset', 'event', 'macro', 'standard', 'pair',
                  'nnfx', 'gap', 'calendar', 'wild')
 DEFAULT_BUCKET_WEIGHTS = {b: 4 for b in KNOWN_BUCKETS}
+BUCKET_WEIGHTS_MODES = ('baseline', 'target')
+DEFAULT_BUCKET_WEIGHTS_MODE = 'baseline'
 
 # Written by meta_review.write_saturation() at the end of every batch. Read at
 # CALL time so tests and .env take effect without a reimport. Missing file =>
@@ -60,18 +62,25 @@ class Steering:
 
     __slots__ = ('focus_instruments', 'avoid_instruments',
                  'focus_slot_every', 'timeframe_rotation', 'bucket_weights',
+                 'bucket_weights_mode', 'bucket_weights_raw', 'bucket_divisors',
                  'instrument_divisors')
 
     def __init__(self, focus_instruments=None, avoid_instruments=None,
                  focus_slot_every=DEFAULT_FOCUS_SLOT_EVERY,
                  timeframe_rotation=None, bucket_weights=None,
-                 instrument_divisors=None):
+                 instrument_divisors=None,
+                 bucket_weights_mode=DEFAULT_BUCKET_WEIGHTS_MODE):
         self.focus_instruments = list(focus_instruments or [])
         self.avoid_instruments = list(avoid_instruments or [])
         self.focus_slot_every = focus_slot_every
         self.timeframe_rotation = list(timeframe_rotation
                                        or DEFAULT_TIMEFRAME_ROTATION)
+        self.bucket_weights_mode = bucket_weights_mode
         self.bucket_weights = dict(bucket_weights or DEFAULT_BUCKET_WEIGHTS)
+        # Snapshot the hand-edited baseline and the saturation divisors so the
+        # batch log can show raw -> divisor -> effective without guessing.
+        self.bucket_weights_raw = dict(self.bucket_weights)
+        self.bucket_divisors = {}
         # {INSTRUMENT: d} — keep 1-in-d normal rotation slots; empty == plain
         # round-robin. Written from the saturation file, never hand-edited.
         self.instrument_divisors = dict(instrument_divisors or {})
@@ -82,6 +91,7 @@ class Steering:
                 f'every={self.focus_slot_every}, '
                 f'tf={self.timeframe_rotation}, '
                 f'weights={self.bucket_weights}, '
+                f'mode={self.bucket_weights_mode}, '
                 f'instrument_divisors={self.instrument_divisors})')
 
 
@@ -142,22 +152,31 @@ def _read_saturation() -> dict:
         return {}
 
 def _apply_saturation(s: Steering) -> Steering:
-    """Divide bucket/instrument weights by the recent-pass divisors.
+    """Apply saturation divisors to bucket/instrument weights (see docs above).
 
-    Written by meta_review.write_saturation(). A category that keeps passing is
-    damped so the next batch spreads its slots elsewhere; the floor stays 1 so
-    the family's pass RATE remains measurable (the reason bucket weights are
-    never zeroed). Unknown names are ignored, never fatal.
+    `bucket_weights_mode` owns the bucket conflict:
+      - 'baseline': hand weights are pre-saturation baselines; divide by the
+        recent-pass divisor (historical behavior, floor 1).
+      - 'target': hand weights are final effective weights; record divisors and
+        the effective report, but never divide them. One owner per allocation.
+
+    Instrument divisors still apply in both modes; they damp instruments, not
+    bucket shares, and are logged by effective_weights(). Unknown names ignored.
     """
     sat = _read_saturation()
+    s.bucket_weights_raw = dict(s.bucket_weights)
+    s.bucket_divisors = {}
     for bucket, div in (sat.get('bucket_divisor') or {}).items():
         if bucket not in s.bucket_weights:
             continue
         try:
-            div = max(1.0, float(div))
-            s.bucket_weights[bucket] = max(1, int(round(s.bucket_weights[bucket] / div)))
+            div = max(1, int(round(float(div))))
         except (TypeError, ValueError):
             continue
+        s.bucket_divisors[bucket] = div
+        if s.bucket_weights_mode == 'target':
+            continue
+        s.bucket_weights[bucket] = max(1, int(round(s.bucket_weights[bucket] / div)))
     for inst, div in (sat.get('instrument_divisor') or {}).items():
         if not isinstance(inst, str):
             continue
@@ -232,12 +251,39 @@ def load(path: Path = None) -> Steering:
             rotation = cleaned
 
     weights = _clean_bucket_weights(data.get('bucket_weights'))
+    mode = data.get('bucket_weights_mode', DEFAULT_BUCKET_WEIGHTS_MODE)
+    if isinstance(mode, str):
+        mode = mode.strip().lower()
+    if mode not in BUCKET_WEIGHTS_MODES:
+        _warn(f'bucket_weights_mode={mode!r} is not one of '
+              f'{BUCKET_WEIGHTS_MODES} — using {DEFAULT_BUCKET_WEIGHTS_MODE!r}')
+        mode = DEFAULT_BUCKET_WEIGHTS_MODE
 
     return _apply_saturation(Steering(
         focus_instruments=focus, avoid_instruments=avoid,
         focus_slot_every=every, timeframe_rotation=rotation,
-        bucket_weights=weights))
+        bucket_weights=weights, bucket_weights_mode=mode))
 
+
+def effective_weights(s: Steering = None, path: Path = None) -> Dict[str, Dict[str, int]]:
+    """{bucket: {raw, divisor, effective}} — the allocation actually used.
+
+    `s.bucket_weights` remains the effective dict consumed by the scheduler (and
+    by tests); this helper only makes the raw/divisor/effective arithmetic
+    inspectable for the per-batch log and A/B diagnostics.
+    """
+    if s is None:
+        s = load(path)
+    raw = getattr(s, 'bucket_weights_raw', s.bucket_weights)
+    divs = getattr(s, 'bucket_divisors', {})
+    return {
+        b: {
+            'raw': int(raw.get(b, DEFAULT_BUCKET_WEIGHTS.get(b, 4))),
+            'divisor': int(divs.get(b, 1)),
+            'effective': int(s.bucket_weights.get(b, 1)),
+        }
+        for b in KNOWN_BUCKETS
+    }
 
 def _clean_bucket_weights(raw) -> Dict[str, int]:
     """Coerce `bucket_weights` into {bucket: int weight >= 1}.
