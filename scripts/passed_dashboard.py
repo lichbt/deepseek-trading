@@ -230,11 +230,13 @@ def live_weights():
 
 
 def classify(data):
-    """Assign each row its STATUS-based tab. The done marks are applied in the
-    browser (localStorage), so `recent` here means "not in the book" — the page
-    moves a marked row from recent to passed client-side."""
+    """Assign each row its tab. Deployed sleeves (live in book weights) always
+    belong to deploy, even if their research status still says passed. The done
+    marks are applied in the browser (localStorage), so `recent` here means "not
+    in the book" — the page moves a marked row from recent to passed client-side."""
     for r in data:
-        r["tab"] = "deploy" if r["status"] in ("paper_trading", "incubating") else "recent"
+        r["tab"] = ("deploy" if r.get("runtime") or
+                    r["status"] in ("paper_trading", "incubating") else "recent")
     return data
 
 def rows(con, with_bt=True, src="research"):
@@ -540,8 +542,9 @@ def check(data, html):
                                "incubating") for r in data), "retired is off the page"
     assert all(r["tab"] in ("deploy", "recent") for r in data)
     assert all(r["tab"] == "deploy" for r in data
-               if r["status"] in ("paper_trading", "incubating"))
-    assert all(r["tab"] == "recent" for r in data if r["status"] not in
+               if r.get("runtime") or r["status"] in ("paper_trading", "incubating"))
+    assert all(r["tab"] == "recent" for r in data
+               if not r.get("runtime") and r["status"] not in
                ("paper_trading", "incubating"))
     assert summary(data)["running"] == sum(1 for r in data if r["runtime"])
     assert len({r["id"] for r in data}) == len(data)
@@ -561,8 +564,9 @@ def check(data, html):
     fake = classify([{"id": "x", "status": "passed"},
                      {"id": "y", "status": "paper_trading"},
                      {"id": "z", "status": "incubating"},
-                     {"id": "n", "status": "passed_but_fragile"}])
-    assert [r["tab"] for r in fake] == ["recent", "deploy", "deploy", "recent"]
+                     {"id": "n", "status": "passed_but_fragile"},
+                     {"id": "d", "status": "passed", "runtime": True}])
+    assert [r["tab"] for r in fake] == ["recent", "deploy", "deploy", "recent", "deploy"]
     print(f"check ok ({len(data)} sleeves)")
 
 
