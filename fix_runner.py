@@ -890,6 +890,14 @@ def flatten_all(state, adapters, live, why, only=None, tag='guard',
             ack = ad.close_position(st['pos_id'], st['units'], st['side'])
             if ack is None or ack.get('ord_status') in ('8', '4', 'C'):
                 why_no = _reject_text(ack)
+                if 'POSITION_NOT_FOUND' in why_no.upper():
+                    # Already gone at the venue (stop fired / manual). Nothing is
+                    # left to close or re-protect, and this is a stopped-out flat,
+                    # not a policy flat — preserve the signal exactly as reconcile
+                    # does so it does not re-enter until the strategy says so.
+                    closed.append(sid)
+                    state[sid] = FLAT(st['signal'])
+                    continue
                 # THE STOP IS ALREADY GONE. Observed live 2026-08-10: the pre-roll
                 # close ran inside the index session break, every close was
                 # rejected, and the position sat unstopped at the broker for

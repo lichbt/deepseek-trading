@@ -322,6 +322,44 @@ class TestARejectedCloseNeverLeavesTheStopOff:
         assert 'STOP NOT RE-ATTACHED' in failed[0][1]
 
 
+class TestPositionAlreadyGoneAtVenue:
+    """2026-12-21 5695009: close rejected POSITION_NOT_FOUND, then the retry path
+    tried to re-attach a stop to a position that no longer existed, reported
+    'STOP NOT RE-ATTACHED, software stop only', and kept alerting/retrying while
+    the window lasted. Already gone is a stopped-out flat, not a reject."""
+
+    def test_position_not_found_reconciles_to_preserved_signal_flat(self, tmp_path,
+                                                                    monkeypatch):
+        monkeypatch.setattr(fr, 'STATE_FILE', str(tmp_path / 's.json'))
+        book = {'de30_x': {'signal': -1, 'pos_id': '5695009', 'units': 1.0,
+                           'side': -1, 'stop': 20000.0, 'stop_ref': None,
+                           'inst': 'DE30_EUR'}}
+
+        class _Ad:
+            def __init__(self):
+                self.calls = []
+
+            def cancel_stop(self, ref, side):
+                self.calls.append('cancel'); return {'ord_status': '0'}
+
+            def close_position(self, pos_id, units, side):
+                self.calls.append('close')
+                return {'ord_status': '8',
+                        'reject': 'venue rejected: POSITION_NOT_FOUND Position not '
+                                  'found with id 5695009'}
+
+            def place_stop(self, pos_id, units, side, px):
+                self.calls.append('place_stop')
+                return {'ord_status': '0', 'ref': pos_id}
+
+        ad = _Ad()
+        closed, failed = fr.flatten_all(book, {'fix': {'DE30_EUR': ad}}, True,
+                                        'roll-flat 2026-12-21', only={'DE30_EUR'})
+        assert ad.calls == ['close']       # no futile stop re-attach
+        assert closed == ['de30_x'] and failed == []
+        assert book['de30_x']['signal'] == -1   # stopped-out flat, not FLAT(0)
+        assert not book['de30_x']['pos_id']
+
 class TestTheRejectReasonSurvives:
     """WHY the broker refused must reach the log line and the alert.
 
