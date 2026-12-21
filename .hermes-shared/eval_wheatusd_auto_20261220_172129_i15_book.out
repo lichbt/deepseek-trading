@@ -1,0 +1,52 @@
+=== wheatusd_auto_20261220_172129_i15 ===
+status=passed  tf=D  archetype=pair  instrument2=CORN_USD
+rationale: Wheat and corn share feed-grain demand and US acreage competition, so their price ratio oscillates within a stable band; when the ratio hits a rolling percentile extreme the substitution channel pulls it back toward its own rolling mean.
+IS/WF/HO: 0.90/0.83/0.79   PASS (D) | DSR=0.02(desc) | conc=41%
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+>>> HOLD CAP: max_bars=10 but longest single-direction run is 83 (54/159 runs over) -> DOES NOT BIND (entries chain)
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  64%  long  57%  Sharpe  0.41  totRet    114%  conc  46%  +yrs  9/12  12mo ret -34.4%  26ytd ret -34.4%  maxDD  -43%
+RECENT30/36mo DECAYED entries=30/159 since=2024-03-05 [entries] bars=702 ret=-20.2% GT=0.00 minGT=0.41
+per-year: {2015: 14, 2016: 20, 2017: 12, 2018: -13, 2019: 31, 2020: 21, 2021: -6, 2022: 12, 2023: 20, 2024: 12, 2025: 9, 2026: -34}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/3018)
+
+-- long/short split --
+LONG   in-mkt  37%  long 100%  Sharpe  0.51  totRet    129%  conc  31%  +yrs 10/12  12mo ret -11.4%  26ytd ret -11.4%  maxDD  -22%
+SHORT  in-mkt  28%  long   0%  Sharpe  0.03  totRet     -6%  conc nan%  +yrs  7/12  12mo ret -26.0%  26ytd ret -26.0%  maxDD  -35%
+
+-- CURATION: new instrument — correlation vs whole book --
+  [FRED] Fetching DFF (2014-11-02→2026-12-19)...
+  [FRED] Fetching DGS1MO (2014-11-02→2026-12-19)...
+  [FRED] Fetching DGS2 (2014-11-02→2026-12-19)...
+  [FRED] Fetching DGS10 (2014-11-02→2026-12-19)...
+  [FRED] Fetching T10Y2Y (2014-11-02→2026-12-19)...
+  [FRED] Fetching DGS30 (2014-11-02→2026-12-19)...
+  [FRED] Fetching DFII10 (2014-11-02→2026-12-19)...
+  [FRED] Fetching DFII20 (2014-11-02→2026-12-19)...
+  [FRED] Fetching CPIAUCSL (2014-11-02→2026-12-19)...
+  [FRED] Fetching DTWEXBGS (2014-11-02→2026-12-19)...
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRED] Fetching IRLTLT01AUM156N (2014-11-02→2026-12-19)...
+  [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRESHNESS] STALE release calendar empty — every news sleeve is flat
+  [FRED] Fetching ECBDFR (2014-11-02→2026-12-19)...
+  [FRED] Fetching IRLTLT01DEM156N (2014-11-02→2026-12-19)...
+  [FRED] Fetching CP0000EZ19M086NEST (2014-11-02→2026-12-19)...
+  [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+  [FRESHNESS] STALE release calendar empty — every news sleeve is flat
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRESHNESS] STALE release calendar empty — every news sleeve is flat
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  top |corr| both-in-mkt: [(0.09, 'EUR_GBP'), (0.08, 'ETH_USD'), (-0.07, 'GBP_JPY'), (-0.06, 'DE30_EUR'), (0.06, 'NAS100_USD')]
+  max |corr|: full 0.04  both-in-mkt 0.09
+       EUR_GBP/i22 full=+0.02 both-in-mkt=+0.09 same-dir=49% n=377  RECENT30/36mo OK entries=30/231 since=2025-10-27 [entries] bars=297 ret=+2.4% GT=1.17 minGT=0.27
+       ETH_USD/i23 full=+0.03 both-in-mkt=+0.08 same-dir=43% n=197  RECENT30/36mo OK entries=30/127 since=2025-06-09 [entries] bars=397 ret=+30.8% GT=0.63 minGT=0.40
+       GBP_JPY/_i5 full=-0.02 both-in-mkt=-0.07 same-dir=57% n=286  RECENT30/36mo INSUFFICIENT in-window=17/30 (of 71 lifetime)
+       DE30_EUR/i21 full=-0.03 both-in-mkt=-0.06 same-dir=54% n=955  RECENT30/36mo OK entries=30/202 since=2025-06-08 [entries] bars=392 ret=+42.3% GT=2.75 minGT=0.27
+       NAS100_USD/_i4 full=+0.04 both-in-mkt=+0.06 same-dir=53% n=1316  RECENT30/36mo OK entries=30/266 since=2025-07-10 [entries] bars=374 ret=+17.8% GT=0.91 minGT=0.51

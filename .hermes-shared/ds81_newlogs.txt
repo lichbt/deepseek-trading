@@ -1,0 +1,14 @@
+  [events] Consumer Price Index: fetch failed — HTTPSConnectionPool(host='api.stlouisfed.org', port=443): Read timed out. (read 
+fred releases 607
+VENUE=ctrader — volume specs from the venue for 27 instruments
+loaded 34 cTrader-tradeable sleeves; skipped 1: gbpusd_auto_20261220_194703_i25(no weight)
+RISK/trade=0.50% x BOOK_SCALE 1 = EFFECTIVE 0.500%  MAXRISK=2%  (set BASE_RISK / BOOK_SCALE in .env to change)
+[cTrader] authenticated account=48171893 env=liveVENUE=ctrader — execution over Open API, stops attached to positions
+
+VENUE=ctrader — venue carries 189 symbols: A,AAL,AAPL,AIG,AMZN,AUDCAD,AUDCHF,AUDDKK,AUDJPY,AUDNZD,AUDSEK,AUDSGD,AUDUSD,AUDZAR,AUS200,BA,BABA,BAC,BRENT,BRENT.t,BTCEUR,BTCUSD,C,CAC40,CADCHF,CADDKK,CADHKD,CADJPY,CADMXN,CADNOK,CADSEK,CADSGD,CHFJPY,CHFNOK,CHFPLN,CHFSEK,CHFSGD,CHFZAR,CHN50,CSCO,CUCUSD,CVX,DAX40,DAX40.t,DIS,DKKNOK,DKKSEK,DLPN,DOGUSD,ESX50,ETHEUR,ETHUSD,EURAUD,EURCAD,EURCHF,EURCNH,EURCZK,EURDKK,EURGBP,EURHKD,EURHUF,EURILS,EURJPY,EURMXN,EURNOK,EURNZD,EURPLN,EURRON,EURRUB,EURSEK,EURSGD,EURTRY,EURUSD,EURUSD.t,EURZAR,F,FDX,FNKO,GBPAUD,GBPCAD,GBPCHF,GBPDKK,GBPJPY,GBPNOK,GBPNZD,GBPPLN,GBPSEK,GBPSGD,GBPTRY,GBPUSD,GBPZAR,GE,GM,GOOGL,GS,H,HD,HKDJPY,HPQ,HSI50,IBM,ING,INTC,JNJ,JPM,JPN225,KO,LTCUSD,MA,MAR,MAT,MCD,META,MMM,MRK,MSFT,NAS100,NAS100.t,NDAQ,NET,NFLX,NGAS,NKE,NOKJPY,NOKSEK,NVDA,NZDCAD,NZDCHF,NZDJPY,NZDSEK,NZDSGD,NZDUSD,ORCL,PEP,PG,PLBY,SG30,SGDJPY,SOLUSD,SP500,SPA35,SPCX,T,TRYJPY,TSLA,UAL,UK100,UNH,US30,USDBRL,USDCAD,USDCHF,USDCNH,USDCZK,USDDKK,USDHKD,USDHUF,USDJPY,USDMXN,USDNOK,USDPLN,USDRON,USDRUB,USDSEK,USDSGD,USDTHB,USDTRY,USDZAR,USTUSD,V,VZ,WFC,WKHS,WMT,WTI,WTI.t,XAGEUR,XAGUSD,XAGUSD.t,XAUEUR,XAUUSD,XAUUSD.t,XOM,XPDEUR,XPDUSD,XPTEUR,XPTUSD,XRPUSD,ZARJPY
+RUNNER_MODE=cron — no pass on boot, no internal schedule; waiting on /data/trade_now (poll 60s)
+  [guard] ARMED — daily 3% / total 10%, halting at 80% of a limit (2.40% daily), sampling every 60s
+  [roll-flat] ARMED — closing AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,WTICO_USD,XAG_USD,XAU_USD (from env) in the 45 min before the broker's midnight (broker clock now 2026-12-21 02:58, day 2026-12-21); reopen is the next ordinary pass
+  [roll-flat] covers 5 of 34 loaded sleeves: AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,XAU_USD
+  [roll-flat] ⚠️  'WTICO_USD' matches no loaded sleeve — it is either not in the book or misspelled
+  [roll-flat] ⚠️  'XAG_USD' matches no loaded sleeve — it is either not in the book or misspelled

@@ -1,0 +1,20 @@
+=== gbpjpy_auto_20261220_155406_i31 ===
+status=passed  tf=W  archetype=standard
+rationale: Weekly GBP/JPY carries a persistent yen-funding drift (positive carry, positive ac1, negative skew = rare crashes), so a trivial two-sided entry harvested by a fixed multi-week hold with a first-2R partial scale-out and a trail scaled to realized move captures the drift and pays the wide weekly spread only once per month.
+IS/WF/HO: 3.42/1.13/0.99   PASS (W) | DSR=0.62(desc)
+>>> LOOK-AHEAD: flip=0% of 162 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  96%  long  65%  Sharpe  0.92  totRet     58%  conc 122%  +yrs  6/13  12mo ret  -3.5%  26ytd ret  -4.5%  maxDD  -23%
+RECENT30/36mo DECAYED entries=30/195 since=2025-02-14 [entries] bars=96 ret=-1.3% GT=0.00 minGT=0.57
+per-year: {2014: 0, 2015: 3, 2016: 58, 2017: 7, 2018: -6, 2019: -1, 2020: -12, 2021: 13, 2022: -7, 2023: 6, 2024: 12, 2025: -7, 2026: -5}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/625)
+
+-- long/short split --
+LONG   in-mkt  63%  long 100%  Sharpe  0.65  totRet     27%  conc  95%  +yrs  6/13  12mo ret  -3.1%  26ytd ret  -4.1%  maxDD  -19%
+SHORT  in-mkt  33%  long   0%  Sharpe  0.65  totRet     24%  conc 165%  +yrs  7/13  12mo ret  -0.4%  26ytd ret  -0.4%  maxDD  -20%
+
+-- CURATION: new instrument — correlation vs whole book --
+  top |corr| both-in-mkt: []
+  max |corr|: full n/a  both-in-mkt n/a

@@ -1,0 +1,19 @@
+bars 625 dates 2014-12-26 22:00:00 2026-12-11 22:00:00 heldlen 625 grosslen 624 netlen 625
+params {'scale_out_mult': 1.5, 'stop_mult': 1.5, 'time_stop_bars': 12, 'trail_mult': 2.0}
+sig counts {1: 394, -1: 209, 0: 22} held counts {1.0: 382, -1.0: 207, 0.0: 36}
+gross_with_stop        tot   122.06%  sharpe   1.52  ann  34.87%  maxDD -20.85%  n 624
+live_net               tot    58.12%  sharpe   0.92  ann  21.11%  maxDD -22.66%  n 625
+legacy_validator_net   tot   104.26%  sharpe   1.37  ann  31.49%  maxDD -21.28%  n 624
+_live_cost_net raw     tot    58.12%  sharpe   0.92  ann  21.14%  maxDD -22.66%  n 624
+events entries exits rev hold 8 7 186 395
+simple sum spread 2.0685150000000005 % comm 0.592030570379216 % swap -31.323499999999743 % total -28.662954429620523 %
+sum gross 86.3330050713795 % sum live_net 52.348959501000294 %
+sum cost vec -33.984045570379216 %
+gross sum 86.3330050713795 net sum 52.348959501000294 diff -33.984045570379216
+spread pct used 0.0001069 comm per unit 2e-05
+swap daily pct -0.0001586 short -0.00017411108000000002
+roll scope contains GBP_JPY? True
+live scopes ('NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,SPX500_USD,WTICO_USD', 'NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,SPX500_USD,WTICO_USD')
+gross {2015: 0.0, 2016: 0.0, 2017: 0.0, 2018: 0.0, 2019: 0.0, 2020: 0.0, 2021: 0.0, 2022: 0.0, 2023: 0.0, 2024: 0.0, 2025: 0.0, 2026: 0.0}
+net {2014: 0.0, 2015: 0.0, 2016: 0.0, 2017: 0.0, 2018: 0.0, 2019: 0.0, 2020: 0.0, 2021: 0.0, 2022: 0.0, 2023: 0.0, 2024: 0.0, 2025: 0.0, 2026: 0.0}
+gross total prod 1.22058289183967 net total prod 0.5812126742587562

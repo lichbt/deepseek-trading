@@ -1,0 +1,18 @@
+rules       daily -3.0%  total -10.0% (underwater)  consistency 50%  targets [0.1, 0.05]
+guard       halt -2.40%  slip 0.40%  p_miss 10%  post-halt flat 1d
+paths       20000  block 10
+input       current: 769 daily returns, worst -1.74%
+input       proposed: 769 daily returns, worst -2.72%
+
+--- guard: perfect ---
+   current | pass  99.89%  DQ-daily  0.00%  DQ-total  0.11%  timeout  0.00%  | days med  164  p75  214  p95  314
+           | maxDD  med  -2.89%  p95  -5.71%  p99  -7.40%  WORST -10.82%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.77  p5  1.36  p95  3.00  MAX 17.39
+  proposed | pass  96.67%  DQ-daily  0.00%  DQ-total  3.33%  timeout  0.00%  | days med  163  p75  226  p95  353
+           | maxDD  med  -4.31%  p95  -9.30%  p99 -10.42%  WORST -12.40%   (underwater from peak; THIS is the rule)
+           | profit factor  med  1.59  p5  1.21  p95  2.78  MAX 71.88
+
+  NOTE truncation only ever HELPS here. The real breaker also fires on
+  days that dip past the halt intraday and would have closed green,
+  locking the loss and paying a full set of re-entries. Not modelled —
+  every guarded figure above is better than reality.

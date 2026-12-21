@@ -1,0 +1,200 @@
+[cTrader] authenticated account=48171893 env=live
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:15:52.659632+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:16:54.659900+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:17:56.659853+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:18:58.657153+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:20:00.661861+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:21:02.660991+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:22:04.661359+00:00
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:23:06.660254+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:24:08.659577+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:25:10.659691+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:26:12.659978+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:27:14.659966+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:28:16.660625+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:29:18.659980+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:30:20.660607+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:31:22.659860+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:32:24.659293+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:33:26.660348+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:34:28.658624+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:35:30.660812+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:36:32.659702+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:37:34.660080+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:38:36.658806+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:39:38.659223+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:40:40.660534+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:41:42.657494+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:42:44.663433+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:43:46.660139+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:44:48.662855+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:45:50.657970+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:46:52.660278+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:47:54.659765+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:48:56.659314+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:49:58.659551+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:51:00.662842+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:52:02.661073+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:53:04.660734+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:54:06.659576+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:55:08.657385+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:56:10.659646+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:57:12.659913+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:58:14.658611+00:00
+  [roll-flat] window, not due (2026-12-19): ends=[] sched=True now=2026-12-19T21:59:16.660126+00:00
+  [defer] de30eur_auto_20260711_193840_i19 intent from broker day 2026-12-19 superseded (now 2026-12-20) — dropped
+  [reconcile] not needed — Open API equity is the broker's own balance
+[2026-12-20T01:15:38.661138] LIVE  equity=103588.87  sleeves=34  broker_positions=8
+  [FRED] Fetching DFF (2021-10-22→2026-12-19)...
+  [FRED] Fetching DGS1MO (2021-10-22→2026-12-19)...
+  [FRED] Fetching DGS2 (2021-10-22→2026-12-19)...
+  [FRED] Fetching DGS10 (2021-10-22→2026-12-19)...
+  [FRED] Fetching T10Y2Y (2021-10-22→2026-12-19)...
+  [FRED] Fetching DGS30 (2021-10-22→2026-12-19)...
+  [FRED] Fetching DFII10 (2021-10-22→2026-12-19)...
+  [FRED] Fetching DFII20 (2021-10-22→2026-12-19)...
+  [FRED] Fetching CPIAUCSL (2021-10-22→2026-12-19)...
+  [FRED] Fetching DTWEXBGS (2021-10-22→2026-12-19)...
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRED] Fetching ECBDFR (2021-10-22→2026-12-19)...
+  [FRED] Fetching IRLTLT01DEM156N (2021-10-22→2026-12-19)...
+  [FRED] Fetching CP0000EZ19M086NEST (2021-10-22→2026-12-19)...
+  [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRED] Fetching IRLTLT01AUM156N (2021-10-22→2026-12-19)...
+  [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [session] DE30_EUR market_shut=True at 01:16Z
+  de30eur_auto_20260711_193840_i19           DE30_EUR  sig +0->-1  DEFERRED open — DE30_EUR session shut; queued for its next open
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [equity] wrote /data/book_equity.html — 34 current sleeves (+10 closed, +22 unattributed), net +2217.59, +2.19%
+[cTrader] 3 consecutive request timeouts — discarding the connection so the next call rebuilds it ([Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+])
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+[cTrader] authenticated account=48171893 env=live
+  [equity] wrote /data/book_equity.html — 34 current sleeves (+10 closed, +22 unattributed), net +2217.59, +2.19%
+[cTrader] disconnected ([Failure instance: Traceback (failure with no frames): <class 'twisted.internet.error.ConnectionLost'>: Connection to the other side was lost in a non-clean fashion: Connection lost.
+]) — will reconnect and re-auth
+[cTrader] reconnect after a dropped session — holding the handshake 4.0s so a second client on this account is not evicted in return
+[cTrader] authenticated account=48171893 env=live
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:15:05.814431+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:16:07.814977+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:17:09.815815+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:18:11.813623+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:19:13.814341+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:20:15.815091+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:21:17.814882+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:22:19.844577+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:23:21.814682+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:24:23.814646+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:25:25.814142+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:26:27.813876+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:27:29.814726+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:28:31.814358+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:29:33.813424+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:30:35.814142+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:31:37.811387+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:32:39.814799+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:33:41.813568+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:34:43.814663+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:35:45.813487+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:36:47.813525+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:37:49.814605+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:38:51.811350+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:39:53.813084+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:40:55.813656+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:41:57.813464+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:42:59.820328+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:44:01.847312+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:45:03.816932+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:46:05.816399+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:47:07.813996+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:48:09.814422+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:49:11.815466+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:50:13.814344+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:51:15.814218+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:52:17.840758+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:53:19.812250+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:54:21.814111+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:55:23.815166+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:56:25.814624+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:57:27.813595+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:58:29.815338+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:59:31.815354+00:00
+  [defer] de30eur_auto_20260711_193840_i19 intent from broker day 2026-12-20 superseded (now 2026-12-21) — dropped
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]

@@ -1,0 +1,21 @@
+=== eurgbp_auto_20261220_182404_i30 ===
+status=passed  tf=D  archetype=standard
+rationale: EUR/GBP is a low-efficiency, positively skewed range pair where a close beyond the prior 20-bar closing range is more likely to revert than continue, so fading the extension in a calm-vol regime captures the range-bound behaviour.
+IS/WF/HO: 0.39/0.65/0.51   PASS (D) | DSR=0.01(desc) | conc=45%
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+>>> HOLD CAP: max_bars=5 but longest single-direction run is 23 (75/126 runs over) -> DOES NOT BIND (entries chain)
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  30%  long  58%  Sharpe  0.58  totRet     26%  conc  49%  +yrs  9/12  12mo ret  -1.8%  26ytd ret  -1.7%  maxDD   -4%
+RECENT30/36mo INSUFFICIENT in-window=29/30 (of 126 lifetime)
+per-year: {2015: 4, 2016: 4, 2017: -4, 2018: 5, 2019: 1, 2020: 8, 2021: -1, 2022: 4, 2023: 3, 2024: 1, 2025: 1, 2026: -2}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/3108)
+
+-- long/short split --
+LONG   in-mkt  17%  long 100%  Sharpe  0.41  totRet     13%  conc  85%  +yrs  7/12  12mo ret  -2.9%  26ytd ret  -2.8%  maxDD   -5%
+SHORT  in-mkt  13%  long   0%  Sharpe  0.40  totRet     11%  conc  64%  +yrs  9/12  12mo ret  +1.1%  26ytd ret  +1.1%  maxDD   -6%
+
+-- CURATION: new instrument — correlation vs whole book --
+  top |corr| both-in-mkt: []
+  max |corr|: full n/a  both-in-mkt n/a

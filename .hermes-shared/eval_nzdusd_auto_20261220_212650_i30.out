@@ -1,0 +1,20 @@
+=== nzdusd_auto_20261220_212650_i30 ===
+status=passed_but_fragile  tf=D  archetype=standard
+rationale: When realized volatility expands above its 60-bar median, leveraged carry and momentum accounts dominate NZD order flow, so range expansion against its own rolling quantile marks who is trading and persists directionally.
+IS/WF/HO: 0.40/0.73/0.55   PASS (D) | DSR=0.01(desc) | conc=55%
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  29%  long  48%  Sharpe  0.40  totRet     28%  conc  42%  +yrs 10/12  12mo ret  +2.1%  26ytd ret  +2.1%  maxDD   -7%
+RECENT30/36mo INSUFFICIENT in-window=29/30 (of 110 lifetime)
+per-year: {2015: 5, 2016: 1, 2017: 5, 2018: 1, 2019: 0, 2020: -3, 2021: 0, 2022: 7, 2023: 3, 2024: 3, 2025: 3, 2026: 2}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/3121)
+
+-- long/short split --
+LONG   in-mkt  14%  long 100%  Sharpe  0.22  totRet      9%  conc 110%  +yrs  6/12  12mo ret  -0.9%  26ytd ret  -0.9%  maxDD   -8%
+SHORT  in-mkt  15%  long   0%  Sharpe  0.34  totRet     17%  conc  62%  +yrs  7/12  12mo ret  +3.0%  26ytd ret  +3.0%  maxDD   -9%
+
+-- CURATION: new instrument — correlation vs whole book --
+  top |corr| both-in-mkt: []
+  max |corr|: full n/a  both-in-mkt n/a

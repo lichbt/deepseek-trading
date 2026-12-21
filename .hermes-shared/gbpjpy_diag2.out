@@ -1,0 +1,12 @@
+gross_with_stop: tot 122.06% CAGR 6.87% Sharpe52 0.69 maxDD -20.85% posyrs 0/12 top2conc 0%
+net_swap5d: tot 58.12% CAGR 3.89% Sharpe52 0.42 maxDD -22.66% posyrs 0/12 top2conc 0%
+  swap5 sum -33.98% totalcost -33.98%
+net_swap7d: tot 39.50% CAGR 2.81% Sharpe52 0.32 maxDD -23.97% posyrs 0/12 top2conc 0%
+  swap7 sum -46.51% totalcost -46.51%
+  gap5.0: spread 2.07pp comm 0.59pp swap -31.32pp
+  gap7.0: spread 2.07pp comm 0.59pp swap -43.85pp
+weeks held 589 of 625 years 12.01923076923077
+true weekly annualization factor old->true 2.2013981571160284
+legacy total 104.26032761393165 gross total 122.05828918396699 live5 total 58.12126742587562 live7 total 39.50325833196293
+legacy roll scope contains GBP_JPY True
+legacy commission 0.0

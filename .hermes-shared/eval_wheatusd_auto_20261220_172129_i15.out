@@ -1,0 +1,21 @@
+=== wheatusd_auto_20261220_172129_i15 ===
+status=passed  tf=D  archetype=pair  instrument2=CORN_USD
+rationale: Wheat and corn share feed-grain demand and US acreage competition, so their price ratio oscillates within a stable band; when the ratio hits a rolling percentile extreme the substitution channel pulls it back toward its own rolling mean.
+IS/WF/HO: 0.90/0.83/0.79   PASS (D) | DSR=0.02(desc) | conc=41%
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+>>> HOLD CAP: max_bars=10 but longest single-direction run is 83 (54/159 runs over) -> DOES NOT BIND (entries chain)
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  64%  long  57%  Sharpe  0.41  totRet    114%  conc  46%  +yrs  9/12  12mo ret -34.4%  26ytd ret -34.4%  maxDD  -43%
+RECENT30/36mo DECAYED entries=30/159 since=2024-03-05 [entries] bars=702 ret=-20.2% GT=0.00 minGT=0.41
+per-year: {2015: 14, 2016: 20, 2017: 12, 2018: -13, 2019: 31, 2020: 21, 2021: -6, 2022: 12, 2023: 20, 2024: 12, 2025: 9, 2026: -34}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/3018)
+
+-- long/short split --
+LONG   in-mkt  37%  long 100%  Sharpe  0.51  totRet    129%  conc  31%  +yrs 10/12  12mo ret -11.4%  26ytd ret -11.4%  maxDD  -22%
+SHORT  in-mkt  28%  long   0%  Sharpe  0.03  totRet     -6%  conc nan%  +yrs  7/12  12mo ret -26.0%  26ytd ret -26.0%  maxDD  -35%
+
+-- CURATION: new instrument — correlation vs whole book --
+  top |corr| both-in-mkt: []
+  max |corr|: full n/a  both-in-mkt n/a

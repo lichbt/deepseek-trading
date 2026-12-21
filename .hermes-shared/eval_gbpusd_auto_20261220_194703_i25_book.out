@@ -1,0 +1,31 @@
+=== gbpusd_auto_20261220_194703_i25 ===
+status=passed_but_fragile  tf=D  archetype=standard
+rationale: A daily roll gap in a continuously-traded FX pair that is still unfilled at the signal bar's close is an order-flow imbalance left by the 21:00/22:00 UTC boundary; when the tape is trending (high efficiency ratio) the imbalance continues rather than fades, and when it is choppy the gap is liquidity noise that fills back to the prior close.
+IS/WF/HO: 0.97/0.99/1.00   PASS (D) | DSR=0.10(desc) | conc=70%
+>>> LOOK-AHEAD: flip=0% of 240 -> PASS
+>>> DATA FRESHNESS: OK — every referenced supplementary feed is current.
+
+-- reconstruction (full-history, at best_params + live stop) --
+CAND   in-mkt  38%  long  53%  Sharpe  0.93  totRet     95%  conc  61%  +yrs 10/12  12mo ret  +5.1%  26ytd ret  +4.6%  maxDD  -11%
+RECENT30/36mo OK entries=30/754 since=2026-06-01 [entries] bars=144 ret=+3.5% GT=2.56 minGT=0.50
+per-year: {2015: 6, 2016: 23, 2017: 1, 2018: -1, 2019: 0, 2020: 34, 2021: 0, 2022: 0, 2023: -2, 2024: 1, 2025: 7, 2026: 5}
+ENTRY-OP  OK — entry_long & entry_short never both true (0/3110)
+
+-- long/short split --
+LONG   in-mkt  20%  long 100%  Sharpe  0.57  totRet     32%  conc  78%  +yrs  8/12  12mo ret  +1.9%  26ytd ret  +1.8%  maxDD  -10%
+SHORT  in-mkt  18%  long   0%  Sharpe  0.74  totRet     47%  conc  70%  +yrs  8/12  12mo ret  +3.1%  26ytd ret  +2.7%  maxDD   -5%
+
+-- CURATION: 4 same-instrument incumbent(s) --
+  [FRESHNESS] STALE release calendar empty — every news sleeve is flat
+gbpusd/_i5 in-mkt   0%  long   0%  Sharpe  0.00  totRet      0%  conc nan%  +yrs  0/12  12mo ret  +0.0%  26ytd ret  +0.0%  maxDD    0%
+       RECENT30/36mo INSUFFICIENT in-window=0/30 (of 0 lifetime)
+       corr vs CAND: full +nan  both-in-mkt +nan  same-dir 0%
+gbpusd/i25 in-mkt   0%  long   0%  Sharpe  0.00  totRet      0%  conc nan%  +yrs  0/12  12mo ret  +0.0%  26ytd ret  +0.0%  maxDD    0%
+       RECENT30/36mo INSUFFICIENT in-window=0/30 (of 0 lifetime)
+       corr vs CAND: full +nan  both-in-mkt +nan  same-dir 0%
+gbpusd/_i6 in-mkt  56%  long  45%  Sharpe  0.81  totRet     84%  conc  31%  +yrs 10/12  12mo ret  +5.2%  26ytd ret  +5.2%  maxDD   -8%
+       RECENT30/36mo OK entries=30/202 since=2024-11-20 [entries] bars=538 ret=+4.5% GT=0.44 minGT=0.35
+       corr vs CAND: full +0.10  both-in-mkt -0.04  same-dir 45%
+gbpusd/_i3 in-mkt   0%  long   0%  Sharpe  0.00  totRet      0%  conc nan%  +yrs  0/12  12mo ret  +0.0%  26ytd ret  +0.0%  maxDD    0%
+       RECENT30/36mo INSUFFICIENT in-window=0/30 (of 0 lifetime)
+       corr vs CAND: full +nan  both-in-mkt +nan  same-dir 0%

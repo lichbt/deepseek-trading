@@ -1,0 +1,120 @@
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+])
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[cTrader] authenticated account=48171893 env=live
+  [equity] wrote /data/book_equity.html — 34 current sleeves (+10 closed, +22 unattributed), net +2217.59, +2.19%
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[prop_guard] cTrader equity failed: cTrader request timed out: [Failure instance: Traceback: <class 'twisted.internet.defer.TimeoutError'>: (10, 'Deferred')
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:798:timeItOut
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:957:cancel
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:916:errback
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:984:_startRunCallbacks
+--- <exception caught here> ---
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:1078:_runCallbacks
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:809:convertCancelled
+/usr/local/lib/python3.11/site-packages/twisted/internet/defer.py:293:_cancelledToTimedOutError
+]
+[cTrader] disconnected ([Failure instance: Traceback (failure with no frames): <class 'twisted.internet.error.ConnectionLost'>: Connection to the other side was lost in a non-clean fashion: Connection lost.
+]) — will reconnect and re-auth
+[cTrader] reconnect after a dropped session — holding the handshake 4.0s so a second client on this account is not evicted in return
+[cTrader] authenticated account=48171893 env=live
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:15:05.814431+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:16:07.814977+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:17:09.815815+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:18:11.813623+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:19:13.814341+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:20:15.815091+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:21:17.814882+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:22:19.844577+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:23:21.814682+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:24:23.814646+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:25:25.814142+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:26:27.813876+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:27:29.814726+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:28:31.814358+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:29:33.813424+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:30:35.814142+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:31:37.811387+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:32:39.814799+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:33:41.813568+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:34:43.814663+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:35:45.813487+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:36:47.813525+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:37:49.814605+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:38:51.811350+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:39:53.813084+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:40:55.813656+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:41:57.813464+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:42:59.820328+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:44:01.847312+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:45:03.816932+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:46:05.816399+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:47:07.813996+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:48:09.814422+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:49:11.815466+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:50:13.814344+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:51:15.814218+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:52:17.840758+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:53:19.812250+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:54:21.814111+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:55:23.815166+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:56:25.814624+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:57:27.813595+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:58:29.815338+00:00
+  [roll-flat] window, not due (2026-12-20): ends=[] sched=True now=2026-12-20T21:59:31.815354+00:00
+  [defer] de30eur_auto_20260711_193840_i19 intent from broker day 2026-12-20 superseded (now 2026-12-21) — dropped
+  [events] Consumer Price Index: fetch failed — HTTPSConnectionPool(host='api.stlouisfed.org', port=443): Read timed out. (read 
+fred releases 607
+VENUE=ctrader — volume specs from the venue for 27 instruments
+loaded 34 cTrader-tradeable sleeves; skipped 1: gbpusd_auto_20261220_194703_i25(no weight)
+RISK/trade=0.50% x BOOK_SCALE 1 = EFFECTIVE 0.500%  MAXRISK=2%  (set BASE_RISK / BOOK_SCALE in .env to change)
+[cTrader] authenticated account=48171893 env=liveVENUE=ctrader — execution over Open API, stops attached to positions
+
+VENUE=ctrader — venue carries 189 symbols: A,AAL,AAPL,AIG,AMZN,AUDCAD,AUDCHF,AUDDKK,AUDJPY,AUDNZD,AUDSEK,AUDSGD,AUDUSD,AUDZAR,AUS200,BA,BABA,BAC,BRENT,BRENT.t,BTCEUR,BTCUSD,C,CAC40,CADCHF,CADDKK,CADHKD,CADJPY,CADMXN,CADNOK,CADSEK,CADSGD,CHFJPY,CHFNOK,CHFPLN,CHFSEK,CHFSGD,CHFZAR,CHN50,CSCO,CUCUSD,CVX,DAX40,DAX40.t,DIS,DKKNOK,DKKSEK,DLPN,DOGUSD,ESX50,ETHEUR,ETHUSD,EURAUD,EURCAD,EURCHF,EURCNH,EURCZK,EURDKK,EURGBP,EURHKD,EURHUF,EURILS,EURJPY,EURMXN,EURNOK,EURNZD,EURPLN,EURRON,EURRUB,EURSEK,EURSGD,EURTRY,EURUSD,EURUSD.t,EURZAR,F,FDX,FNKO,GBPAUD,GBPCAD,GBPCHF,GBPDKK,GBPJPY,GBPNOK,GBPNZD,GBPPLN,GBPSEK,GBPSGD,GBPTRY,GBPUSD,GBPZAR,GE,GM,GOOGL,GS,H,HD,HKDJPY,HPQ,HSI50,IBM,ING,INTC,JNJ,JPM,JPN225,KO,LTCUSD,MA,MAR,MAT,MCD,META,MMM,MRK,MSFT,NAS100,NAS100.t,NDAQ,NET,NFLX,NGAS,NKE,NOKJPY,NOKSEK,NVDA,NZDCAD,NZDCHF,NZDJPY,NZDSEK,NZDSGD,NZDUSD,ORCL,PEP,PG,PLBY,SG30,SGDJPY,SOLUSD,SP500,SPA35,SPCX,T,TRYJPY,TSLA,UAL,UK100,UNH,US30,USDBRL,USDCAD,USDCHF,USDCNH,USDCZK,USDDKK,USDHKD,USDHUF,USDJPY,USDMXN,USDNOK,USDPLN,USDRON,USDRUB,USDSEK,USDSGD,USDTHB,USDTRY,USDZAR,USTUSD,V,VZ,WFC,WKHS,WMT,WTI,WTI.t,XAGEUR,XAGUSD,XAGUSD.t,XAUEUR,XAUUSD,XAUUSD.t,XOM,XPDEUR,XPDUSD,XPTEUR,XPTUSD,XRPUSD,ZARJPY
+RUNNER_MODE=cron — no pass on boot, no internal schedule; waiting on /data/trade_now (poll 60s)
+  [guard] ARMED — daily 3% / total 10%, halting at 80% of a limit (2.40% daily), sampling every 60s
+  [roll-flat] ARMED — closing AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,WTICO_USD,XAG_USD,XAU_USD (from env) in the 45 min before the broker's midnight (broker clock now 2026-12-21 02:58, day 2026-12-21); reopen is the next ordinary pass
+  [roll-flat] covers 5 of 34 loaded sleeves: AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,XAU_USD
+  [roll-flat] ⚠️  'WTICO_USD' matches no loaded sleeve — it is either not in the book or misspelled
+  [roll-flat] ⚠️  'XAG_USD' matches no loaded sleeve — it is either not in the book or misspelled
+  [session] 1 instrument(s) SHUT at this pass: HK33_HKD  — deferred to their next open
+  [weekend-flat] ARMED — closing AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,WTICO_USD,XAG_USD,XAU_USD (from env) in the 45 min before the FRIDAY close (broker clock now 2026-12-21 02:58, weekday Mon); REOPEN at the first pass of the next broker week — each sleeve gets a fresh decision, not its Friday position back
+  [weekend-flat] latch on disk: closed btcusd_auto_20260708_115225_i9 on 2026-12-04 — reopen already consumed at 2026-12-06T22:00:08.674443+00:00 (1 reopened)
+  [weekend-flat] covers 5 of 34 loaded sleeves: AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,XAU_USD
+  [weekend-flat] ⚠️  'WTICO_USD' matches no loaded sleeve — it is either not in the book or misspelled
+  [weekend-flat] ⚠️  'XAG_USD' matches no loaded sleeve — it is either not in the book or misspelled
+  [weekend-flat] note: also in the roll-flat set (AU200_AUD,DE30_EUR,NAS100_USD,SPX500_USD,WTICO_USD,XAG_USD,XAU_USD) — on Fridays weekend-flat wins and those stay out; roll-flat closes them the other four days
+fred releases 760
+VENUE=ctrader — volume specs from the venue for 27 instruments
+loaded 35 cTrader-tradeable sleeves; skipped 0: 
+RISK/trade=0.50% x BOOK_SCALE 1 = EFFECTIVE 0.500%  MAXRISK=2%  (set BASE_RISK / BOOK_SCALE in .env to change)

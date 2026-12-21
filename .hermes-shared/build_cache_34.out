@@ -1,0 +1,72 @@
+/Users/lich/deepseek-oanda-trading/venv/lib/python3.9/site-packages/urllib3/__init__.py:35: NotOpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+, currently the 'ssl' module is compiled with 'LibreSSL 2.8.3'. See: https://github.com/urllib3/urllib3/issues/3020
+  warnings.warn(
+  [FRED] Fetching DFF (2018-11-03→2026-12-20)...
+  [FRED] Fetching DGS1MO (2018-11-03→2026-12-20)...
+  [FRED] Fetching DGS2 (2018-11-03→2026-12-20)...
+  [FRED] Fetching DGS10 (2018-11-03→2026-12-20)...
+  [FRED] Fetching T10Y2Y (2018-11-03→2026-12-20)...
+  [FRED] Fetching DGS30 (2018-11-03→2026-12-20)...
+  [FRED] Fetching DFII10 (2018-11-03→2026-12-20)...
+  [FRED] Fetching DFII20 (2018-11-03→2026-12-20)...
+  [FRED] Fetching CPIAUCSL (2018-11-03→2026-12-20)...
+  [FRED] Fetching DTWEXBGS (2018-11-03→2026-12-20)...
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRED] Fetching ECBDFR (2018-11-03→2026-12-20)...
+  [FRED] Fetching IRLTLT01DEM156N (2018-11-03→2026-12-20)...
+  [FRED] Fetching CP0000EZ19M086NEST (2018-11-03→2026-12-20)...
+  [Macro] Injected 13 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'ecb_rate', 'eu10y', 'eu_cpi']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [FRED] Fetching IRLTLT01AUM156N (2018-11-03→2026-12-20)...
+  [Macro] Injected 11 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy', 'au10y']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+  [Macro] Injected 10 columns: ['fed_rate', 'us1mo', 'us2y', 'us10y', 'us10y2y', 'us30y', 'us_real_yield', 'us_real_yield_20y', 'us_cpi', 'dxy']
+
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+COVERAGE WARNING — sleeve has less pre-start history than the warmup
+  sim start 2024-01-01, warmup 1825 days -> wanted data from 2019-01-02
+  ethusd_auto_20260717_195112_i23              ETH_USD      first bar 2020-01-02  coverage +1459 days
+  A sleeve in this list trades its early bars with UNWARMED indicators.
+  Shorten the window to the latest first-bar above, or accept it knowingly.
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+wrote .hermes-shared/cache_34.pkl  (7.3 MB)
+34 sleeves, 2024-01-01 -> 2026-12-20, warmup 1825d
+  au200aud_auto_20260817_153231_i10      AU200_AUD   ws=1.000
+  audusd_auto_20260806_110126_i15        AUD_USD     ws=1.000
+  audusd_auto_20260821_174731_i6         AUD_USD     ws=1.000
+  btcusd_auto_20260708_115225_i9         BTC_USD     ws=1.000
+  de30eur_auto_20260623_163152_i1        DE30_EUR    ws=1.000
+  de30eur_auto_20260711_193840_i19       DE30_EUR    ws=1.000
+  de30eur_auto_20260730_192353_i5        DE30_EUR    ws=1.000
+  de30eur_auto_20261128_165228_i21       DE30_EUR    ws=1.000
+  ethusd_auto_20260717_195112_i23        ETH_USD     ws=1.000
+  eurgbp_auto_20261115_210806_i22        EUR_GBP     ws=1.000
+  eurusd_auto_20260602_190013_i1         EUR_USD     ws=1.000
+  eurusd_auto_20260911_173623_i9         EUR_USD     ws=1.000
+  eurusd_auto_20260920_214552_i10        EUR_USD     ws=1.000
+  eurusd_auto_20261113_193513_i18        EUR_USD     ws=1.000
+  eurusd_auto_20261116_215728_i1         EUR_USD     ws=1.000
+  gbpjpy_auto_20260622_173325_i5         GBP_JPY     ws=1.000
+  gbpjpy_auto_20261030_165551_i6         GBP_JPY     ws=1.000
+  gbpusd_auto_20260731_000523_i5         GBP_USD     ws=1.000
+  gbpusd_auto_20260912_161156_i25        GBP_USD     ws=1.000
+  gbpusd_auto_20261006_105308_i6         GBP_USD     ws=1.000
+  gbpusd_auto_20261121_160815_i3         GBP_USD     ws=1.000
+  hk33hkd_auto_20260907_173717_i12       HK33_HKD    ws=1.000
+  hk33hkd_auto_20260920_175023_i15       HK33_HKD    ws=1.000
+  nas100usd_auto_20260615_164540_i1      NAS100_USD  ws=1.000
+  nas100usd_auto_20260914_213856_i6      NAS100_USD  ws=1.000
+  nas100usd_auto_20261114_153208_i4      NAS100_USD  ws=1.000
+  nas100usd_auto_20261215_173559_i27     NAS100_USD  ws=1.000
+  nzdusd_auto_20260916_220457_i25        NZD_USD     ws=1.000
+  spx500usd_auto_20260817_190519_i1      SPX500_USD  ws=1.000
+  spx500usd_auto_20261122_160237_i25     SPX500_USD  ws=1.000
+  usdjpy_auto_20261117_205111_i16        USD_JPY     ws=1.000
+  xauusd_auto_20260611_211801_i9         XAU_USD     ws=1.000
+  xcuusd_auto_20260606_222204_i27        XCU_USD     ws=1.000
+  xcuusd_auto_20260920_201747_i5         XCU_USD     ws=1.000
