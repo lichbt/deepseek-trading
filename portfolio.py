@@ -55,7 +55,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from data_fetcher import get_candles_date_range
 from pipeline_utils import compute_net_strategy_returns, compute_gt_score, init_db
-from supplementary_data import inject_supplementary_data
+from supplementary_data import inject_supplementary_data, stale_feed
 from validator import get_dev_window
 
 # ---------------------------------------------------------------------------
@@ -782,6 +782,27 @@ def missing_active_strategies(strategies: List[Dict], returns_dict: Dict[str, pd
     return [r["id"] for r in strategies if r["id"] not in returns_dict]
 
 
+def ensure_event_calendar(strategies: List[Dict]) -> None:
+    """Best-effort refresh of the FRED release calendar when a news sleeve needs it.
+
+    News sleeves gate on days_to_event; with no calendar the column is neutral-filled
+    at 60, every signal is zero and all of them fail reconstruction, aborting the
+    whole rebalance (seen 2026-12-21: 6/39 missing, all news). Same cache refresh
+    that book_watch does — a stale feed must be loud, not a cryptic partial book.
+    """
+    is_news = lambda r: ((r.get("archetype") or _infer_archetype(r.get("code") or ""))
+                         == "news")
+    if not any(is_news(r) for r in strategies):
+        return
+    try:
+        import fred_events
+        if not fred_events.calendar_fresh():
+            print("  [FRESHNESS] event calendar stale/missing — refreshing release dates")
+            fred_events.refresh_release_dates()
+    except Exception as e:
+        print(f"  [FRESHNESS] release calendar refresh failed: {e}", file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Portfolio combiner — correlation & allocation safety net")
     parser.add_argument("--start",        default=DEFAULT_START, help="Backtest start date (YYYY-MM-DD)")
@@ -812,6 +833,8 @@ def main() -> None:
         bp_ok  = bool(json.loads(r.get("best_params") or "{}"))
         bp_str = "✓ params" if bp_ok else "✗ no params"
         print(f"  {r['id'][:52]:<52} [{r['timeframe']:>2}]  WF={r['walk_forward_gt_score']:.3f}  {bp_str}")
+
+    ensure_event_calendar(strategies)
 
     # 2. Build returns
     data_start = (pd.Timestamp(args.start) - pd.Timedelta(days=args.warmup_days)).strftime("%Y-%m-%d") if args.kelly else args.start
@@ -858,6 +881,9 @@ def main() -> None:
                f"— refusing to overwrite portfolio_state.json with a partial book "
                f"(kept last-good weights). Missing: "
                f"{', '.join(_short(m, 28) for m in missing)}")
+        stale = list(dict.fromkeys(stale_feed()))
+        if stale:
+            msg += f". Stale feed: {'; '.join(stale)}"
         print(f"\n🚨 ABORT: {msg}")
         try:
             from telegram_bot import notify_html
