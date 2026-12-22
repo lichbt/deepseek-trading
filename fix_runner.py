@@ -463,10 +463,11 @@ def _rolling_kelly(raw):
 def load_sleeves():
     """paper_trading sleeves whose instrument cTrader offers, with portfolio scaling.
 
-    Called at boot and on an explicit SIGHUP live reload (deploy_book_local swaps
-    /data/pipeline.db and /data/portfolio_state.json, both symlinked into /app,
-    then signals), NOT per pass. Re-reading every pass would add silent-resize
-    hazards; a signal is the human/deploy checkpoint that a new book is ready.
+    Called ONCE at boot (and on an explicit SIGHUP live reload — deploy_book_local
+    swaps /data/pipeline.db and /data/portfolio_state.json, both symlinked into
+    /app, then signals), NOT per pass. This reads /app/portfolio_state.json, which
+    is the mounted/IMAGE book state; re-reading every pass would add silent-resize
+    hazards, so a signal is the human/deploy checkpoint that a new book is ready.
     """
     wdict = json.load(open(os.path.join(os.path.dirname(__file__),'portfolio_state.json')))
     N, W = wdict['n_strategies'], wdict['weights']
@@ -480,15 +481,17 @@ def load_sleeves():
     out, skipped = [], []
     for row in P.load_strategies():
         sid = row['id']
-        if row['status'] != 'paper_trading' or (row['timeframe'] or 'D') != 'D':
+        if row['status'] != 'paper_trading':
             continue
+        tf = row['timeframe'] or 'D'
+        if tf not in ('D', 'W'):
+            skipped.append((sid, f'{tf} timeframe not supported')); continue
         inst = row.get('instrument') or P._infer_instrument(sid)  # DB column is authoritative;
         if inst not in _FIX_SYMBOL_ID:                            # infer only as fallback
-
             skipped.append((sid, f'{inst} not on cTrader')); continue
         if sid not in W:
             skipped.append((sid, 'no weight')); continue
-        out.append(dict(sid=sid, inst=inst, code=row['code'],
+        out.append(dict(sid=sid, inst=inst, tf=tf, code=row['code'],
                         params=json.loads(row['best_params'] or '{}'),
                         arch=P._infer_archetype(row['code'], row.get('archetype') or 'standard'),
                         instrument2=row.get('instrument2'),
@@ -557,12 +560,14 @@ def _corr_scale(sleeve, state):
 def latest(sleeve):
     """Return (signal, close, atr, kelly) from recent candles, or None on error."""
     inst = sleeve['inst']
+    tf = sleeve.get('tf') or 'D'
     end = (datetime.utcnow()-timedelta(days=1)).strftime('%Y-%m-%d')
-    start = (datetime.utcnow()-timedelta(days=1825)).strftime('%Y-%m-%d')
-    df = get_candles_date_range(inst, start, end, granularity='D').reset_index(drop=True)
+    start = ('2015-01-01' if tf == 'W'
+             else (datetime.utcnow()-timedelta(days=1825)).strftime('%Y-%m-%d'))
+    df = get_candles_date_range(inst, start, end, granularity=tf).reset_index(drop=True)
     df['date'] = pd.to_datetime(df['date'])
     if sleeve['arch'] != 'standard':
-        df = inject_supplementary_data(df, sleeve['arch'], inst, sleeve['instrument2'], start, end, 'D')
+        df = inject_supplementary_data(df, sleeve['arch'], inst, sleeve['instrument2'], start, end, tf)
     sig = np.asarray(sleeve['fn'](df, sleeve['params'])).astype(float)
     raw = (pd.Series(sig).shift(1).fillna(0).values * df['close'].pct_change().fillna(0).values)
     return int(np.sign(sig[-1])), float(df['close'].iloc[-1]), float(_atr(df)), _rolling_kelly(raw)
