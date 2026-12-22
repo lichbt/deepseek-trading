@@ -256,3 +256,17 @@ def test_drop_stale_flat_bars_removes_repeated_constant_candles():
     out = S._drop_stale_flat_bars(df)
     assert out['close'].tolist() == [104.0, 119.0]
     assert len(out) == 2
+
+
+def test_ct_spec_includes_unmapped_but_available(monkeypatch, tmp_path):
+    """LTC_USD lives in unmapped_but_available; ignoring that section makes the
+    simulator treat it as not offered and drop every entry (flat 0% equity)."""
+    (tmp_path / "ctrader_symbols.json").write_text(json.dumps({
+        "instruments": {"EUR_USD": {"min_volume": 100000, "step_volume": 100000}},
+        "unmapped_but_available": {"LTC_USD": {"min_volume": 1, "step_volume": 1}},
+    }))
+    monkeypatch.setattr(obs, "__file__", str(tmp_path / "oanda_book_simulator.py"))
+    monkeypatch.setattr(obs, "_CT_SPEC", None)
+    spec = obs._ct_spec()
+    assert spec["EUR_USD"] == (1000.0, 1000.0)
+    assert spec["LTC_USD"] == (0.01, 0.01)
