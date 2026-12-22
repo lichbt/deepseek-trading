@@ -667,9 +667,10 @@ def _ct_spec():
     global _CT_SPEC
     if _CT_SPEC is None:
         path = Path(__file__).with_name("ctrader_symbols.json")
-        data = json.loads(path.read_text())["instruments"]
+        raw = json.loads(path.read_text())
         _CT_SPEC = {k: (v["min_volume"] / 100.0, v["step_volume"] / 100.0)
-                    for k, v in data.items()}
+                    for sec in ("instruments", "unmapped_but_available")
+                    for k, v in raw.get(sec, {}).items()}
     return _CT_SPEC
 
 
