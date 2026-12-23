@@ -423,7 +423,11 @@ SELF_CRITIQUE_MAX_TOKENS_NO_THINK = 700
 # theses; per-iteration fallback regenerated at ~11,992). 14,000 restores
 # ~1.9k of headroom; tests/test_category_files.py still fails first on creep.
 # Override per-deploy with PROMPT_TOKEN_LIMIT.
-PROMPT_TOKEN_LIMIT = int(os.getenv('PROMPT_TOKEN_LIMIT', '14000'))
+# Raised 14,000 -> 16,000 (2026-12-22): static constraint-library blocks for the
+# six fixed-base families live once in the cached system prompt and moved their
+# text out of every user chunk; the remaining user payload + system estimate
+# peaked at 14,230 on the heaviest chunk.
+PROMPT_TOKEN_LIMIT = int(os.getenv('PROMPT_TOKEN_LIMIT', '16000'))
 
 
 def _critique_max_tokens(model: str) -> int:
@@ -2232,6 +2236,38 @@ def _get_thesis_rules() -> str:
     return "\n".join(out_lines).strip()
 
 
+_CONSTRAINT_LIBRARY_FAMILIES = ('gap', 'nnfx', 'calendar', 'event', 'pair', 'wild')
+
+def _constraint_library():
+    """(id, static base text) pairs cached once in the thesis system prompt.
+
+    Only families whose CONSTRAINT is a fixed base plus an appended per-visit
+    pin belong here; template-substituted families (macro/asset/academic) stay
+    inline in the user message so the model never has to fill placeholders.
+    """
+    entries = [(fam.upper(), _category_constraint(fam))
+               for fam in _CONSTRAINT_LIBRARY_FAMILIES]
+    entries += [(f'STANDARD_{i}', text)
+                for i, text in enumerate(_STANDARD_CONSTRAINTS)]
+    return entries
+
+def _constraint_library_block() -> str:
+    entries = _constraint_library()
+    if not entries:
+        return ''
+    return ("\n\nCONSTRAINT LIBRARY — when an ITEM says to see an [ID] here, "
+            "follow the matching block exactly:\n"
+            + "\n\n".join(f'[{cid}]\n{text}' for cid, text in entries))
+
+def _constraint_ref(constraint: str, entries=None) -> str:
+    """Replace a library family's static base with a short [ID] reference."""
+    for cid, text in (entries if entries is not None else _constraint_library()):
+        if constraint == text:
+            return f'see [{cid}] in system CONSTRAINT LIBRARY'
+        if constraint.startswith(text + '\n'):
+            return f'see [{cid}] in system CONSTRAINT LIBRARY' + constraint[len(text):]
+    return constraint
+
 _CODEGEN_TEMPLATE_CACHE = None
 
 
@@ -2696,11 +2732,14 @@ def _extract_code_blocks(text: str) -> Dict[str, Any]:
 
 
 # ── Batched codegen (2026-12-19) ─────────────────────────────────────────────
-# One LLM call can code 4 independent theses because the ~3.1k-token static rules
-# are paid once instead of four times. Expected saving: ~4x codegen prompt
-# tokens and ~4x codegen latency. The per-item output format is still the exact
-# two fenced blocks the single path uses, just preceded by a `### ITEM k` marker.
-CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '4')))
+# One LLM call can code several independent theses because the ~3.1k-token
+# static rules are cached once instead of re-sent per spec. 4 -> 8 -> 11
+# (2026-12-22): usage.jsonl showed ~2.3k uncached tokens per request regardless
+# of prompt layout (provider/prefix overhead), so larger batches cut the
+# uncached tail roughly a third while keeping output within the 240s timeout.
+# The per-item output format is the exact two fenced blocks the single path
+# uses, just preceded by a `### ITEM k` marker.
+CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '11')))
 CODEGEN_BATCH_CONCURRENCY = max(1, int(os.getenv('CODEGEN_BATCH_CONCURRENCY', '3')))
 _CODE_BATCH_HEADER = (
     "You are a quantitative trading strategy coder. You will receive N independent "
@@ -4516,8 +4555,9 @@ def _generate_thesis_batch(
     # the instrument's measured in-sample structure so the model designs FOR it.
     # Rendered per sub-batch chunk (local 1-based numbering within each call).
     def _render_items(sched_slice):
+        entries = _constraint_library()
         return "\n".join(
-            f'{idx}. Instrument={inst} | {"[WILD] " if wild else ""}CONSTRAINT: {constraint}'
+            f'{idx}. Instrument={inst} | {"[WILD] " if wild else ""}CONSTRAINT: {_constraint_ref(constraint, entries)}'
             + (f' | TIMEFRAME: {tf} (design ALL conditions for {tf} bars)' if tf else '')
             + (f' | REGIME DETECTOR (filter_condition MUST use this detector, as an INDEPENDENT'
                f' gate — the entry_condition must NOT be built from {detector}): {detector}'
@@ -4608,6 +4648,7 @@ def _generate_thesis_batch(
         '"exit_condition":"exit when z-score crosses 0",'
         '"param_hints":{"lookback":[40,60,80],"z_thresh":[1.5,2.0]}}\n'
         "Omit instrument2 entirely for single-instrument strategies."
+        + _constraint_library_block()
     )
 
     # ---- SUB-BATCHED generation (2026-07-02) ----
@@ -7138,12 +7179,7 @@ Examples:
   BAD:  entry = (rsi < 30) and (close > ema)       → ValueError
   GOOD: entry = (rsi < 30) & (close > ema)         → correct
   BAD:  sig = long_entry and uptrend and vol_ok     → ValueError
-  GOOD: sig = (long_entry) & (uptrend) & (vol_ok)  → correct
-
-Output EXACTLY two fenced blocks and no extra text — a ```python block holding the
-full corrected generate_signals(df, params) function, then a ```json block holding
-{{"param_grid": {{"lookback": [10, 20]}}, "archetype": "standard"}}. A bare JSON
-object with the code inside it is NOT parseable and is dropped as a failed call."""
+  GOOD: sig = (long_entry) & (uptrend) & (vol_ok)  → correct"""
 
                     fix_result = generate_code_via_openrouter(
                         fix_prompt,
@@ -7238,11 +7274,7 @@ MANDATORY FIX:
    - Reduce any autocorrelation/kurtosis threshold by at least 50%
    - Reduce any rolling window by 50% in the smallest value
 2. Put the LOOSEST threshold FIRST in every param_grid list
-3. Never AND more than 2 conditions simultaneously in the entry signal
-
-Output EXACTLY two fenced blocks and no extra text — a ```python block holding the
-loosened generate_signals(df, params) function, then a ```json block holding
-{{"param_grid": {{"lookback": [10, 20]}}, "archetype": "standard"}}."""
+3. Never AND more than 2 conditions simultaneously in the entry signal"""
                     sig_fix = generate_code_via_openrouter(
                         loose_prompt,
                         system_prompt=(_static_rules if _static_rules else None),
