@@ -356,9 +356,67 @@ class TestPositionAlreadyGoneAtVenue:
         closed, failed = fr.flatten_all(book, {'fix': {'DE30_EUR': ad}}, True,
                                         'roll-flat 2026-12-21', only={'DE30_EUR'})
         assert ad.calls == ['close']       # no futile stop re-attach
-        assert closed == ['de30_x'] and failed == []
+        assert closed == [] and failed == []
         assert book['de30_x']['signal'] == -1   # stopped-out flat, not FLAT(0)
         assert not book['de30_x']['pos_id']
+
+    def test_weekend_flat_position_not_found_is_not_reopened_on_monday(
+            self, tmp_path, monkeypatch):
+        """A position already stopped out before Friday weekend-flat must NOT
+        enter the weekend latch's `closed` list, or Monday's weekend_flat_reopen
+        would clear FLAT(signal) -> FLAT(0) and re-open a stopped-out trade."""
+        from datetime import datetime, timezone
+        monkeypatch.setattr(fr, 'STATE_FILE', str(tmp_path / 's.json'))
+        wf_latch = tmp_path / 'wf.json'
+        monkeypatch.setattr(fr, 'WEEKEND_FLAT_FILE', str(wf_latch))
+        monkeypatch.setattr(fr, 'WEEKEND_FLAT', True)
+        monkeypatch.setattr(fr, 'WEEKEND_FLAT_REENTRY', True)
+        monkeypatch.setattr(fr, 'WEEKEND_FLAT_INSTS', {'DE30_EUR'})
+        monkeypatch.setattr(fr, '_SESSION_CACHE', {})
+
+        book = {
+            'de30_stopped': {'signal': -1, 'pos_id': '5695009', 'units': 1.0,
+                             'side': -1, 'stop': 20000.0, 'stop_ref': '5695009',
+                             'inst': 'DE30_EUR'},
+            'de30_open': {'signal': 1, 'pos_id': '5695010', 'units': 1.0,
+                          'side': 1, 'stop': 19500.0, 'stop_ref': '5695010',
+                          'inst': 'DE30_EUR'},
+        }
+
+        class _Ad:
+            def __init__(self):
+                self.place_stops = []
+
+            def cancel_stop(self, ref, side):
+                return {'ord_status': '0'}
+
+            def close_position(self, pos_id, units, side):
+                if pos_id == '5695009':
+                    return {'ord_status': '8',
+                            'reject': 'venue rejected: POSITION_NOT_FOUND 5695009'}
+                return {'ord_status': '2'}
+
+            def place_stop(self, pos_id, units, side, px):
+                self.place_stops.append(pos_id)
+                return {'ord_status': '0', 'ref': pos_id}
+
+        ad = _Ad()
+        # Friday 2026-12-18 21:45 UTC = 23:45 Europe/Bucharest (America/New_York+7h),
+        # inside the pre-roll close window (grace=5m, lead=45m before 22:00 UTC).
+        fri = datetime(2026, 12, 18, 21, 45, tzinfo=timezone.utc)
+        res = fr.weekend_flat_close(book, {'fix': {'DE30_EUR': ad}}, True, now=fri)
+        assert res == (['de30_open'], [])
+        assert ad.place_stops == []
+        assert book['de30_stopped']['signal'] == -1 and not book['de30_stopped']['pos_id']
+        assert book['de30_open']['signal'] == 1 and not book['de30_open']['pos_id']
+        assert wf_latch.exists()
+
+        # Monday 2026-12-21 00:15 UTC: reopen only the sleeve weekend-flat actually closed.
+        mon = datetime(2026, 12, 21, 0, 15, tzinfo=timezone.utc)
+        reopened = fr.weekend_flat_reopen(book, True, now=mon)
+        assert reopened == ['de30_open']
+        assert book['de30_open']['signal'] == 0       # handed back to strategy
+        assert book['de30_stopped']['signal'] == -1   # still surrendered (stopped out)
 
 class TestTheRejectReasonSurvives:
     """WHY the broker refused must reach the log line and the alert.

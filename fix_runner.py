@@ -895,7 +895,13 @@ def flatten_all(state, adapters, live, why, only=None, tag='guard',
                     # left to close or re-protect, and this is a stopped-out flat,
                     # not a policy flat — preserve the signal exactly as reconcile
                     # does so it does not re-enter until the strategy says so.
-                    closed.append(sid)
+                    # Do NOT append to `closed`: weekend_flat_reopen uses the
+                    # latch's `closed` list as the authority for what to clear to
+                    # FLAT(0) on Monday, and re-opening a stopped-out sleeve would
+                    # violate that invariant. Leaving `failed` empty still lets
+                    # roll-flat / weekend-flat latch cleanly.
+                    print(f"  [{tag}] {sid} already gone at venue ({why_no}) — "
+                          f"reconciled flat, signal preserved")
                     state[sid] = FLAT(st['signal'])
                     continue
                 # THE STOP IS ALREADY GONE. Observed live 2026-08-10: the pre-roll
