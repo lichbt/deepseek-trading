@@ -125,7 +125,8 @@ for i, r in enumerate(rows, 1):
         if not inst:
             raise RuntimeError('instrument unresolvable from id — skipped, not guessed')
         tf = r['timeframe'] or 'D'
-        arch = _infer_archetype(r['code'], r['archetype'] or 'standard')
+        arch = _infer_archetype(r['code'], r['archetype'] or 'standard',
+                                instrument2=r['instrument2'])
         dev_start, dev_end = V.get_dev_window(inst)
 
         full = get_candles_date_range(inst, dev_start, V.HOLDOUT_START, granularity=tf)

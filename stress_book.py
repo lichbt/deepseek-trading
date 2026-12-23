@@ -147,7 +147,8 @@ def reconstruct():
             df = get_candles_date_range(inst, ds, now, granularity="D").reset_index(drop=True)
             df["date"] = pd.to_datetime(df["date"])
             archetype = P._infer_archetype(row["code"],
-                                           row.get("archetype") or "standard")
+                                           row.get("archetype") or "standard",
+                                           instrument2=row.get("instrument2"))
             if archetype != "standard":
                 df = inject_supplementary_data(
                     df, archetype, inst, row.get("instrument2"),
