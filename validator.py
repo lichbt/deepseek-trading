@@ -1537,6 +1537,13 @@ def validate_strategy(candidate: dict, skip_insert: bool = False) -> tuple:
                     full_data, archetype, instrument, instrument2,
                     dev_start, wf_end, tf
                 )
+        except Exception as e:
+            msg = f'FAIL: Data fetch error for full_data [{tf}]: {e}'
+            print(f"  {msg}")
+            record_validation(strategy_id, {}, 0.0, 0.0, 0.0, msg)
+            return False, msg
+
+        try:
             # The loop's holdout STOPS at LOCKED_HOLDOUT_START — the most recent
             # window is locked away (see final_holdout.py) so it can't be mined.
             ho_end = LOCKED_HOLDOUT_START

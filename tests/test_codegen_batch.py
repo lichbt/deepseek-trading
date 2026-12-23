@@ -34,6 +34,147 @@ def test_extract_code_batch_without_markers_falls_back_to_pairs():
     assert out[1]['param_grid'] == {'n': [20]}
 
 
+def test_extract_code_batch_partial_marker_failure_does_not_shift_slots():
+    """If ITEM 2 fails to parse while ITEM 1 and ITEM 3 succeed, slot 2 must
+    stay None (never shifted to receive ITEM 3's code)."""
+    broken_item_2 = "### ITEM 2\n```python\ndef generate_signals(df, params):\n    return 0\n```\n```json\n{bad json\n```"
+    text = _item(1) + "\n" + broken_item_2 + "\n" + _item(3)
+    out = ar._extract_code_batch(text, 3)
+    assert out[0] is not None and '0 + 1' in out[0]['code']
+    assert out[1] is None
+    assert out[2] is not None and '0 + 3' in out[2]['code']
+
+
+def test_extract_code_batch_markerless_wrong_count_returns_none():
+    """Without markers, a truncated response with fewer than n pairs must not
+    guess which slots matched."""
+    text = (
+        "```python\ndef generate_signals(df, params):\n    return df['close'] * 0 + 1\n```\n"
+        "```json\n{\"param_grid\": {\"n\": [10]}}\n```"
+    )
+    assert ar._extract_code_batch(text, 2) == [None, None]
+
+
+def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
+    block = (
+        "```python\ndef generate_signals(df, params):\n"
+        "    z = (df['spread'] - df['spread'].rolling(20).mean()) / df['spread'].rolling(20).std()\n"
+        "    return (z < -2).astype(int) - (z > 2).astype(int)\n```\n"
+        "```json\n{\"param_grid\": {\"n\": [20]}, \"archetype\": \"pair\", \"instrument2\": \"XAG_USD\"}\n```"
+    )
+    cand = ar._extract_code_blocks(block)
+    assert cand['instrument2'] == 'XAG_USD'
+    assert cand['archetype'] == 'pair'
+
+    # Pair strategy using only df['spread'] must NOT be hijacked into OANDA bid-ask 'spread'
+    assert ar._infer_archetype(cand['code'], declared='pair') == 'pair'
+    assert ar._infer_archetype(cand['code'], declared='standard', instrument2='XAG_USD') == 'pair'
+    # Plain OANDA spread strategy (not declared pair, no instrument2) still maps to 'spread'
+    assert ar._infer_archetype(cand['code'], declared='standard') == 'spread'
+
+    import portfolio
+    import live_test
+    assert portfolio._infer_archetype(cand['code'], declared='pair') == 'pair'
+    assert live_test._infer_archetype(cand['code'], declared='pair') == 'pair'
+
+    prompt, _tf, _static = ar._build_codegen_prompt(
+        {'timeframe': 'D', 'strategy_family': 'cross-market', 'rationale': 'gold/silver',
+         'instrument2': 'XAG_USD'},
+        'XAU_USD',
+    )
+    assert 'XAG_USD' in prompt
+
+
+def test_validate_code_preserves_scalar_stateful_loop_if_conditions():
+    """Stateful numpy loops using `if not in_pos and long_entry[i] and trend_ok[i]:`
+    must neither be rewritten to `&` nor falsely rejected as Series boolean misuse."""
+    code = (
+        "import pandas as pd\n"
+        "import numpy as np\n"
+        "def generate_signals(df, params):\n"
+        "    close = df['close'].to_numpy()\n"
+        "    long_entry = (df['close'] > df['close'].rolling(10).mean()).to_numpy()\n"
+        "    trend_ok = (df['close'] > df['close'].rolling(50).mean()).to_numpy()\n"
+        "    pos = np.zeros(len(close), dtype=int)\n"
+        "    in_pos = False\n"
+        "    for i in range(len(close)):\n"
+        "        if not in_pos and long_entry[i] and trend_ok[i]:\n"
+        "            in_pos = True\n"
+        "            pos[i] = 1\n"
+        "    return pd.Series(pos, index=df.index)\n"
+    )
+    err, cleaned = ar._validate_code(code)
+    assert err is None
+    assert 'if not in_pos and long_entry[i] and trend_ok[i]:' in cleaned
+
+
+def test_validate_basic_signals_breaks_fast_on_timeout(monkeypatch):
+    import contextlib
+    import pandas as pd
+    import data_fetcher as df_mod
+
+    df = pd.DataFrame({
+        'date': pd.date_range('2019-01-01', periods=60, freq='D'),
+        'open': 1.0, 'high': 1.1, 'low': 0.9, 'close': 1.0,
+    })
+    monkeypatch.setattr(df_mod, 'get_candles_date_range', lambda *a, **k: df)
+
+    calls = {'n': 0}
+
+    @contextlib.contextmanager
+    def instant_timeout():
+        calls['n'] += 1
+        raise TimeoutError('Strategy call exceeded 30s timeout')
+        yield
+
+    monkeypatch.setattr(ar.pu, '_strategy_timeout', instant_timeout)
+    code = (
+        "import pandas as pd\n"
+        "def generate_signals(df, params):\n"
+        "    return pd.Series(0, index=df.index)\n"
+    )
+    err = ar._validate_basic_signals(code, {'n': [5, 10, 15, 20, 25]},
+                                     instrument='EUR_USD', timeframe='D')
+    assert err is not None and 'TimeoutError' in err
+    # Must stop after the first timeout rather than burning 30 combos
+    assert calls['n'] == 1
+
+
+def test_validator_full_data_failure_returns_clean_fail_not_unboundlocal(monkeypatch):
+    import pandas as pd
+    import validator as V
+
+    dev_df = pd.DataFrame({
+        'date': pd.date_range('2015-01-01', periods=150, freq='D'),
+        'open': 1.0, 'high': 1.1, 'low': 0.9, 'close': 1.0,
+    })
+    fetch_calls = {'n': 0}
+
+    def fake_fetch(*a, **k):
+        fetch_calls['n'] += 1
+        if fetch_calls['n'] == 1:
+            return dev_df
+        raise RuntimeError('OANDA 502 on full_data')
+
+    recorded = []
+    monkeypatch.setattr(V, 'get_candles_date_range', fake_fetch)
+    monkeypatch.setattr(V, 'record_validation', lambda *a, **k: recorded.append(a))
+
+    cand = {
+        'strategy_id': 'test_full_fail_1',
+        'code': "import pandas as pd\ndef generate_signals(df, params):\n    return pd.Series(0, index=df.index)\n",
+        'param_grid': {'n': [10]},
+        'rationale': 'test',
+        'instrument': 'EUR_USD',
+        'timeframe': 'D',
+        'archetype': 'standard',
+    }
+    passed, msg = V.validate_strategy(cand, skip_insert=True)
+    assert passed is False
+    assert 'full_data' in msg and 'OANDA 502' in msg
+    assert len(recorded) == 1 and recorded[0][0] == 'test_full_fail_1'
+
+
 def test_batch_codegen_uses_one_call_for_two_specs(monkeypatch):
     calls = []
 

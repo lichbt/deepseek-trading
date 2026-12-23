@@ -605,7 +605,7 @@ def _infer_archetype(code: str, declared: str = 'standard') -> str:
     if 'close_leg2' in refs:
         return 'pair'
     if 'spread' in refs:
-        return 'spread'
+        return 'pair' if declared == 'pair' else 'spread'
     return declared or 'standard'
 
 
