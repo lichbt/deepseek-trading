@@ -6,11 +6,13 @@
 # Usage: scripts/sync_passed_dashboard.sh [extra dashboard args, e.g. --open]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mkdir -p reports
 SNAP=reports/book_snapshot.db
+STATE=reports/book_state.json
 
 scp -q -o ClearAllForwardings=yes -o BatchMode=yes \
   ds81:/srv/ctrader/data/pipeline.db "$SNAP"
 scp -q -o ClearAllForwardings=yes -o BatchMode=yes \
-  ds81:/srv/ctrader/data/portfolio_state.json portfolio_state.json
+  ds81:/srv/ctrader/data/portfolio_state.json "$STATE"
 
-exec ./venv/bin/python scripts/passed_dashboard.py --book-db "$SNAP" "$@"
+exec ./venv/bin/python scripts/passed_dashboard.py --book-db "$SNAP" --state "$STATE" "$@"
