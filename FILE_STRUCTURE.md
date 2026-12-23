@@ -1,8 +1,7 @@
 # File Structure
 
-Overview of the repository layout. For operational runbooks see [`AGENTS.md`](AGENTS.md)
-(production deploy & monitoring on ds81) and [`CLAUDE.md`](CLAUDE.md) (binding decisions
-and sleeve-ops skill entry point).
+Overview of the repository layout. For agent instructions, production deploy, monitoring
+on ds81, and sleeve operations see [`AGENTS.md`](AGENTS.md).
 
 ## Core Research & Validation
 
