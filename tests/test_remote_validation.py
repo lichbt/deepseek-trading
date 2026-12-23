@@ -348,7 +348,7 @@ def test_worker_http_health_and_validation_errors(monkeypatch):
         srv.server_close()
 
 
-def test_worker_subprocess_exec_one_isolates_and_returns_result(monkeypatch):
+def test_worker_subprocess_exec_one_isolates_and_returns_result():
     """Real --exec-one child subprocess validates a bad-code candidate and stamps hash."""
     cand = {
         'strategy_id': 'subproc_syntax_err_test',
@@ -365,17 +365,29 @@ def test_worker_subprocess_exec_one_isolates_and_returns_result(monkeypatch):
     V.verify_remote_payload(cand, res, expected_hash=V._BOOT_VALIDATOR_HASH)
 
 
-def test_worker_subprocess_timeout_kills_process_group_and_returns_504(monkeypatch):
-    """A hung child subprocess is SIGKILLed on JOB_TIMEOUT, releases its slot, and returns 504."""
+def test_worker_subprocess_timeout_kills_process_group_and_returns_504(tmp_path, monkeypatch):
+    """A hung child (>64KB payload, SIGTERM-ignoring + grandchild) is SIGKILLed and returns 504."""
     import subprocess as sp
     real_popen = sp.Popen
     spawned = []
+    job_dirs = []
+    gc_pid_file = tmp_path / 'grandchild.pid'
 
     def fake_popen(cmd, **kwargs):
-        # Ignore SIGTERM and sleep forever so only process-group SIGKILL stops it.
+        # Record job_dir from --result-file so we can assert temp-dir cleanup.
+        res_idx = cmd.index('--result-file') + 1
+        job_dirs.append(Path(cmd[res_idx]).parent)
+        # Ignore SIGTERM and spawn a grandchild that also ignores SIGTERM.
         hang_cmd = [
             sys.executable, '-c',
-            'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)',
+            (
+                'import signal, subprocess, sys, time; '
+                'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                'gc = subprocess.Popen([sys.executable, "-c", '
+                '"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"]); '
+                f'open({str(gc_pid_file)!r}, "w").write(str(gc.pid)); '
+                'time.sleep(60)'
+            ),
         ]
         p = real_popen(hang_cmd, **kwargs)
         spawned.append(p)
@@ -393,7 +405,10 @@ def test_worker_subprocess_timeout_kills_process_group_and_returns_504(monkeypat
     t.start()
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
     try:
-        body = json.dumps({'candidate': {'strategy_id': 'hang_test'}}).encode('utf-8')
+        # >64KB candidate payload proves file-backed IPC never blocks on a 64KB pipe buffer
+        body = json.dumps({
+            'candidate': {'strategy_id': 'hang_test', 'pad': 'x' * 80_000}
+        }).encode('utf-8')
         conn.request('POST', '/validate', body=body,
                      headers={'Content-Type': 'application/json'})
         resp = conn.getresponse()
@@ -402,6 +417,11 @@ def test_worker_subprocess_timeout_kills_process_group_and_returns_504(monkeypat
         assert 'timeout' in payload['error'].lower()
         assert len(spawned) == 1
         assert spawned[0].poll() is not None
+        assert len(job_dirs) == 1 and not job_dirs[0].exists()
+        if gc_pid_file.exists():
+            gc_pid = int(gc_pid_file.read_text().strip())
+            with pytest.raises(ProcessLookupError):
+                os.kill(gc_pid, 0)
         # Slot must be released immediately after timeout cleanup
         assert RW._SLOTS.acquire(blocking=False) is True
         RW._SLOTS.release()
@@ -409,3 +429,11 @@ def test_worker_subprocess_timeout_kills_process_group_and_returns_504(monkeypat
         conn.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_read_tail_bytes_truncates_large_log(tmp_path):
+    p = tmp_path / 'big.log'
+    p.write_bytes(b'A' * 100 + b'TAIL')
+    out = RW._read_tail_bytes(str(p), limit=10)
+    assert 'truncated 94 bytes' in out
+    assert out.endswith('AAAAAATAIL')

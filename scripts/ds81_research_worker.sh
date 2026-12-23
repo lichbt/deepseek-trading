@@ -13,6 +13,10 @@ if [ -z "$PYTHON" ]; then
     PYTHON="/home/btl/deepseek-trading/venv/bin/python"
   fi
 fi
+if [ ! -x "$PYTHON" ]; then
+  echo "ERROR: worker python not executable: $PYTHON" >&2
+  exit 1
+fi
 mkdir -p "$WORKER_DIR/.auto-research-logs"
 cd "$WORKER_DIR" || exit 1
 exec flock -n .worker.lock sh -c '

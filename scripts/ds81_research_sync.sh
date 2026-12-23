@@ -7,8 +7,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Sync into a dedicated non-git worker dir on ds81 so rsync --delete never
 # dirties ds81's /home/btl/deepseek-trading git checkout.
 REMOTE="${DS81_WORKER_DIR:-/home/btl/deepseek-trading-worker}"
+case "$REMOTE" in
+  *[[:space:]\;\'\"\`\$\(\)]*)
+    echo "ERROR: unsafe DS81_WORKER_DIR: $REMOTE" >&2
+    exit 1
+    ;;
+esac
 R="ssh -o ClearAllForwardings=yes -o BatchMode=yes"
-$R ds81 "mkdir -p $REMOTE/.cache/oanda $REMOTE/.auto-research-logs $REMOTE/scripts"
+$R ds81 "mkdir -p '$REMOTE/.cache/oanda' '$REMOTE/.auto-research-logs' '$REMOTE/scripts'"
 rsync -az --delete \
   --exclude '.git/' --exclude 'venv/' --exclude '.cache/' \
   --exclude '.auto-research-logs/' --exclude '.auto-research-candidates/' \
@@ -33,8 +39,8 @@ for db in pipeline.db trials.db macro_data.db; do
   fi
 done
 rsync -az --exclude '*.tmp' -e "$R" "$ROOT/.cache/oanda/" "ds81:$REMOTE/.cache/oanda/"
-# Restart ONLY the Python worker process (never the flock/sh supervisor whose
-# cmdline also contains "scripts/research_worker.py"); ds81_research_worker.sh
-# respawns it cleanly within ~5s with the newly synced modules.
-$R ds81 "pkill -f '^[^ ]*python[^ ]* (-u )?scripts/research_worker\.py\$' || true"
+# Restart ONLY the HTTP worker parent process (never the flock/sh supervisor,
+# whose cmdline ends in `done`, and never an in-flight `--exec-one` child);
+# ds81_research_worker.sh respawns it cleanly within ~5s.
+$R ds81 "pkill -f 'scripts/research_worker\.py\$' || true"
 echo "synced research code/data snapshot to ds81:$REMOTE (worker reloaded)"
