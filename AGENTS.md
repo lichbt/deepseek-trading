@@ -20,8 +20,9 @@ from it lives here. Code-level docs: `ARCHITECTURE.md`, `CONFIGURATION.md`, `FIL
   FRED calendar refresh before rebalance; book equity page backtest stitching; passed-dashboard
   deploy tab; cTrader volume specs include `unmapped_but_available`.
 - Auto-research is hybrid: Mac owns `pipeline.db` and writes; ds81 runs a stateless validation
-  worker (`scripts/research_worker.py`, supervisor `scripts/ds81_research_worker.sh`, code/data
-  snapshot pushed with `scripts/ds81_research_sync.sh`).
+  worker out of `/home/btl/deepseek-trading-worker` (`scripts/research_worker.py` with per-job
+  subprocess isolation, supervisor `scripts/ds81_research_worker.sh`, code/data snapshot pushed
+  with `scripts/ds81_research_sync.sh`).
 
 ## Deploy a book change
 
