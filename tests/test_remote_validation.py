@@ -346,3 +346,66 @@ def test_worker_http_health_and_validation_errors(monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_worker_subprocess_exec_one_isolates_and_returns_result(monkeypatch):
+    """Real --exec-one child subprocess validates a bad-code candidate and stamps hash."""
+    cand = {
+        'strategy_id': 'subproc_syntax_err_test',
+        'instrument': 'EUR_USD',
+        'timeframe': 'D',
+        'rationale': 'syntax error subprocess isolation check',
+        'code': 'def generate_signals(df, params):\n    return (((\n',
+        'param_grid': {'n': [10]},
+    }
+    res = RW._run_validation_subprocess(cand, timeout=30)
+    assert res['passed'] is False
+    assert 'Code error' in res['message']
+    assert res['validator_hash'] == V._BOOT_VALIDATOR_HASH
+    V.verify_remote_payload(cand, res, expected_hash=V._BOOT_VALIDATOR_HASH)
+
+
+def test_worker_subprocess_timeout_kills_process_group_and_returns_504(monkeypatch):
+    """A hung child subprocess is SIGKILLed on JOB_TIMEOUT, releases its slot, and returns 504."""
+    import subprocess as sp
+    real_popen = sp.Popen
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        # Ignore SIGTERM and sleep forever so only process-group SIGKILL stops it.
+        hang_cmd = [
+            sys.executable, '-c',
+            'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)',
+        ]
+        p = real_popen(hang_cmd, **kwargs)
+        spawned.append(p)
+        return p
+
+    monkeypatch.setattr(RW.subprocess, 'Popen', fake_popen)
+    monkeypatch.setattr(RW, 'JOB_TIMEOUT', 1)
+    monkeypatch.setattr(RW, 'TOKEN', '')
+    monkeypatch.setattr(RW, 'MAX_BODY_BYTES', 1024 * 1024)
+    monkeypatch.setattr(RW, '_SLOTS', threading.BoundedSemaphore(1))
+
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), RW.Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        body = json.dumps({'candidate': {'strategy_id': 'hang_test'}}).encode('utf-8')
+        conn.request('POST', '/validate', body=body,
+                     headers={'Content-Type': 'application/json'})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode('utf-8'))
+        assert resp.status == 504
+        assert 'timeout' in payload['error'].lower()
+        assert len(spawned) == 1
+        assert spawned[0].poll() is not None
+        # Slot must be released immediately after timeout cleanup
+        assert RW._SLOTS.acquire(blocking=False) is True
+        RW._SLOTS.release()
+    finally:
+        conn.close()
+        srv.shutdown()
+        srv.server_close()

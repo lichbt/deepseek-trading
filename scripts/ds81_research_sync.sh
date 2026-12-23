@@ -4,7 +4,9 @@
 # Run manually or schedule before the nightly research window.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REMOTE=/home/btl/deepseek-trading
+# Sync into a dedicated non-git worker dir on ds81 so rsync --delete never
+# dirties ds81's /home/btl/deepseek-trading git checkout.
+REMOTE="${DS81_WORKER_DIR:-/home/btl/deepseek-trading-worker}"
 R="ssh -o ClearAllForwardings=yes -o BatchMode=yes"
 $R ds81 "mkdir -p $REMOTE/.cache/oanda $REMOTE/.auto-research-logs $REMOTE/scripts"
 rsync -az --delete \
