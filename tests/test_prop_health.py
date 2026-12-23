@@ -122,9 +122,20 @@ def test_unreadable_deployment_stays_unknown():
                   POD_JSON='', DEPLOY_ERR='sudo: a password is required')
     assert _by_name(ph.check_pod(snap, NOW), 'pod').status == ph.UNKNOWN
 
-def test_repeated_restarts_warn():
-    snap = _probe(POD_JSON='service-abc-xyz|Running|7|2026-09-04T12:00:00Z;')
+def test_repeated_restarts_warn_when_recent():
+    snap = _probe(POD_JSON='service-abc-xyz|Running|7|2026-09-16T08:00:00Z;')
     assert _by_name(ph.check_pod(snap, NOW), 'pod').status == ph.WARN
+
+
+def test_repeated_restarts_warn_when_start_time_unknown():
+    snap = _probe(POD_JSON='service-abc-xyz|Running|7|;')
+    assert _by_name(ph.check_pod(snap, NOW), 'pod').status == ph.WARN
+
+
+def test_old_recovered_restarts_do_not_page_forever():
+    """RestartCount is cumulative; after 8h of clean uptime it stops warning."""
+    snap = _probe(POD_JSON='service-abc-xyz|Running|7|2026-09-04T12:00:00Z;')
+    assert _by_name(ph.check_pod(snap, NOW), 'pod').status == ph.OK
 
 
 # --- runner ----------------------------------------------------------------

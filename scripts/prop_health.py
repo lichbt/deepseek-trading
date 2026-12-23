@@ -230,7 +230,9 @@ def check_pod(snap, now):
         up_h = (now - started).total_seconds() / 3600.0
         detail += f', up {up_h / 24:.1f}d' if up_h >= 24 else f', up {up_h:.1f}h'
     detail += f', restarts {restarts}'
-    if restarts > 2:
+    # RestartCount is cumulative: warn only while the restarts are recent, or a
+    # single recovered incident pages every 4h forever (ds81 2026-12-17).
+    if restarts > 2 and (started is None or up_h < 8):
         return [Check('pod', WARN, detail + ' — repeated restarts; read the pod log')]
     return [Check('pod', OK, detail)]
 
