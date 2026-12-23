@@ -24,7 +24,7 @@ Reference any of these in `entry_condition` / `filter_condition` and the code
 generator sets `archetype: "news"` so they're present. Two classic, opposite
 mechanisms:
 - **Pre-event compression** — vol/positioning contracts as `days_to_event` → 0
-  (e.g. fade range extremes when `days_to_event <= 2`).
+  (e.g. fade short-horizon moves when `days_to_event <= 2`).
 - **Post-event reaction** — the print lands and the market over/under-reacts;
   trade the drift or fade when `event_window == 1` or `days_since_event <= 1`.
 
@@ -35,8 +35,8 @@ The visit's GATE SITE pin decides where the timing lives:
   trigger in `entry_condition` (WHAT).
 - `entry-gated`: event window inside `entry_condition` beside the price trigger;
   `filter_condition` is a separate price/volatility state.
-- `countdown-scaled`: distance to/since the event scales the price threshold or
-  position size rather than acting as a boolean gate.
+- `countdown-scaled`: distance to/since the event scales the price threshold
+  rather than acting as a boolean gate.
 Never put the event timing in both fields — the second copy is a redundant gate.
 
 **⚠ Common failure (from live data): the event column ALONE fires too rarely →
@@ -46,6 +46,6 @@ gives only a handful of bars/year; layered with another filter it produces
 event column in `filter_condition` (WHEN) and a PRICE/VOL trigger in
 `entry_condition` (WHAT) that fires often inside that window — the two multiply
 to enough trades. **Worked example (`filter-when`):** `filter` = `event_window==1`
-(reaction window), `entry` = fade a 1.5-ATR range-extreme LONG/SHORT, exit after
-2 bars. Event strategies are pinned to DAILY (the columns are day-resolution —
+(reaction window), `entry` = go LONG when `close > SMA(3)` / SHORT when `close < SMA(3)`,
+exit when `close` crosses `SMA(3)` or after 2 bars. Event strategies are pinned to DAILY (the columns are day-resolution —
 weekly makes them meaningless).

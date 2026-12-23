@@ -616,27 +616,35 @@ class TestMacroRotation:
         assert 'real-yield level' in c or 'us_real_yield' in c
         assert 'ASSIGNED DRIVER' in c
 
-    def test_macro_constraint_unpinned_when_n_is_none(self):
-        """Backward-compatible: no driver counter -> the {driver} token fills to
-        empty (no crash), so callers that don't rotate still work."""
-        c = ar._macro_constraint_for('EUR_USD')
-        assert '{driver}' not in c              # token always filled (to '')
+    def test_macro_constraint_failsoft_never_interpolates_none(self, monkeypatch):
+        """When n is None or no driver is expressible, {driver} fills to '' rather than 'None'."""
+        assert '{driver}' not in ar._macro_constraint_for('EUR_USD')
+        monkeypatch.setattr(ar, '_macro_driver_for', lambda inst, n: None)
+        out = ar._macro_constraint_for('EUR_USD', 0)
+        assert ': None' not in out and '{driver}' not in out
 
     def test_macro_driver_gated_on_available_columns(self):
-        """A driver whose required columns are absent must be skipped forward, not
-        assigned — the same guard as _academic_anomalies_for (no nz_rate)."""
-        # NZD_USD has no home-currency rate/yield, so a 'rate-differential carry'
-        # driver (which needs ecb_rate/eu10y-style columns) must not be handed out.
-        # Walk through the full list and confirm _macro_driver_for never returns
-        # a differential/carry driver for NZD_USD.
-        from macro_fetcher import list_available_columns
-        nzd_cols = set(list_available_columns('NZD_USD').keys())
-        for n in range(20):
-            driver = ar._macro_driver_for('NZD_USD', n)
-            if driver is None:
-                continue
-            # none of NZD_USD's drivers may require a home rate differential
-            assert 'differential' not in driver.lower(), f'n={n} driver={driver}'
+        """A driver whose required columns are absent must be excluded, and pure-US
+        drivers must not be blocked on non-FX instruments by substring collisions."""
+        from collections import Counter
+        # NZD_USD / XAU_USD have no home-currency rate/10y column: neither carry
+        # nor policy-divergence may be handed out, and all 6 US-only drivers
+        # (including term premium and front-end) must be drawn uniformly.
+        for inst in ('NZD_USD', 'USD_CHF', 'XAU_USD', 'BTC_USD'):
+            draws = [ar._macro_driver_for(inst, n) for n in range(12)]
+            assert all(d is not None for d in draws)
+            assert all('differential' not in d.lower() and 'divergence' not in d.lower()
+                       for d in draws), (inst, draws)
+            counts = Counter(draws)
+            assert len(counts) == 6, (inst, counts)
+            assert set(counts.values()) == {2}, (inst, counts)
+            joined = ' '.join(counts).lower()
+            assert 'us30y' in joined and 'us1mo' in joined, (inst, joined)
+        # USD_JPY (jp10y) and AUD_USD (au10y) have a foreign 10y yield and must
+        # receive all 8 drivers including carry and policy-divergence.
+        for inst in ('USD_JPY', 'AUD_USD', 'EUR_USD'):
+            draws = [ar._macro_driver_for(inst, n) for n in range(8)]
+            assert len(set(draws)) == 8, (inst, draws)
 
     def test_infer_archetype_from_code_overrides_bad_tag(self):
         """The code-gen LLM mis-tags macro strategies as 'standard'. The
@@ -710,7 +718,7 @@ class TestAssetModeRotation:
         the LLM tries to implement it by inventing event-tag columns
         (cot_report_change, china_cpi_release, etc.) and the strategy fails
         0-signal. See forever_20260525_092056.log for the regression."""
-        DATE_HINTS = ('month', 'day_of_week', 'day_of_month', 'hour',
+        DATE_HINTS = ('month', 'day_of_week', 'day_of_month', 'dt.day',
                       'last 3 trading days', 'weekend', 'shift(1)')
         for inst, concepts in ar._ASSET_MODE_CONCEPTS.items():
             for c in concepts:
@@ -790,17 +798,14 @@ class TestAssetModeRotation:
 
     def test_instrument_offset_prevents_lock_step(self):
         """At the same seed, different instruments must NOT all land on the
-        same concept index — the per-instrument ord-sum offset is what stops
-        every asset slot in a batch picking position 0 in lock-step."""
+        same concept index via _asset_mode_for."""
         seed = 100
-        # Concept index each instrument lands on
-        def idx(inst):
-            concepts = ar._ASSET_MODE_CONCEPTS[inst]
-            inst_offset = sum(ord(c) for c in inst)
-            return (seed + inst_offset) % len(concepts)
-        indices = {inst: idx(inst) for inst in
-                   ('AUD_USD', 'XAU_USD', 'NATGAS_USD', 'BTC_USD', 'LTC_USD')}
-        # At least two distinct indices across these 5 instruments
+        indices = {}
+        for inst in ('AUD_USD', 'XAU_USD', 'NATGAS_USD', 'BTC_USD', 'LTC_USD'):
+            out = ar._asset_mode_for(inst, seed=seed)
+            indices[inst] = next(
+                idx for idx, c in enumerate(ar._ASSET_MODE_CONCEPTS[inst]) if c in out
+            )
         assert len(set(indices.values())) >= 2, (
             f'all instruments lock-step on the same index: {indices}'
         )
@@ -834,17 +839,6 @@ class TestAssetModeRotation:
             asset = [s for s in sch if ar._slot_label(s[1], s[2]) == 'ASSET']
             assert asset, n
             assert {s[5] for s in asset} == {'D'}, [(s[0], s[5]) for s in asset]
-
-    def test_asset_does_not_override_wild_or_macro(self):
-        """Priority: wild > macro > asset. Iter 15 (%5==0 AND %3==0) must be
-        macro, not asset. Iter 40 (%8==0 AND %5==0) must be wild, not asset."""
-        for i in (15, 30, 45):
-            wild  = (i % 8 == 0)
-            macro = (i % 3 == 0) and not wild
-            assert macro, f'iter {i} expected macro priority'
-        for i in (40,):
-            wild = (i % 8 == 0)
-            assert wild, f'iter {i} expected wild priority'
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1045,6 +1039,31 @@ class TestValidateThesis:
     def test_multi_month_calendar_window_passes(self):
         t = _good_thesis(entry_condition='cal_month in {11,12,1} and close > SMA(20)')
         assert ar._validate_thesis(t) is None
+
+    @pytest.mark.parametrize('pin', [
+        'baseline=ema-slope|confirmation=roc|volatility-filter=none',
+        'axis=size-only|exit=half-fill',
+    ])
+    @pytest.mark.parametrize('raw_filter', ['', 'None', 'No filter', 'No vol filter', 'N/A'])
+    def test_ungated_pin_accepts_short_or_empty_filter(self, pin, raw_filter):
+        t = _good_thesis(filter_condition=raw_filter, _pinned=pin)
+        assert ar._validate_thesis(t) is None
+        assert t['filter_condition'] == ar._UNGATED_FILTER_SENTINEL
+
+    @pytest.mark.parametrize('pin', [
+        'baseline=ema-slope|confirmation=roc|volatility-filter=none',
+        'axis=size-only|exit=half-fill',
+    ])
+    def test_ungated_pin_skips_fabricated_codegen_default_filter(self, pin):
+        prompt, _tf, _static = ar._build_codegen_prompt(
+            _good_thesis(filter_condition='', _pinned=pin), 'EUR_USD'
+        )
+        assert 'ATR above 20-bar median' not in prompt
+        assert 'intentionally ungated' in prompt
+
+    def test_non_ungated_slot_still_rejects_empty_filter(self):
+        t = _good_thesis(filter_condition='None', _pinned='axis=volatility-regime|exit=half-fill')
+        assert ar._validate_thesis(t) is not None
 
     def test_not_a_dict_rejected(self):
         err = ar._validate_thesis("not a dict")
@@ -1893,6 +1912,45 @@ class TestPinnedChoiceFidelity:
         # unpinned families and non-event pins cost nothing
         assert ar._pin_thesis_check('', bad) == ''
         assert ar._pin_thesis_check(ar._pin_tag(ar._gap_mode_for('EUR_USD', 0)), bad) == ''
+        # rationale prose mentioning event_window must NOT mask an entry using the wrong window
+        post_entry = ar._pin_tag(ar._event_mode_for(4))
+        wrong_window = {
+            'rationale': 'Trades pre-release compression while avoiding event_window whipsaw.',
+            'entry_condition': 'go LONG when days_to_event <= 2 and close > SMA(3)',
+            'filter_condition': 'ATR(14) > its 50-bar median',
+            'exit_condition': 'exit when close crosses SMA(3)',
+        }
+        assert 'never reads' in ar._pin_thesis_check(post_entry, wrong_window)
+
+    def test_validate_code_rejects_multi_archetype_column_mixing(self):
+        mixed = (
+            "def generate_signals(df, params):\n"
+            "    return ((df['us10y'] > 3) & (df['turn_of_month'] == 1) & (df['close'] > 0)).astype(int)\n"
+        )
+        err, _ = ar._validate_code(mixed)
+        assert err and 'multiple supplementary archetypes' in err
+        # Regression: `df['bogus'] == 1` must NOT be treated as a write_ref
+        bogus_eq = (
+            "def generate_signals(df, params):\n"
+            "    return ((df['bogus_col'] == 1) & (df['close'] > 0)).astype(int)\n"
+        )
+        err_bogus, _ = ar._validate_code(bogus_eq)
+        assert err_bogus and 'bogus_col' in err_bogus
+        pair_ok = (
+            "def generate_signals(df, params):\n"
+            "    return ((df['close'] / df['close_leg2'] > df['spread'].rolling(20).mean())).astype(int)\n"
+        )
+        err_ok, _ = ar._validate_code(pair_ok)
+        assert err_ok is None
+
+    def test_apply_thesis_quality_v2_resets_pin_names_cache(self):
+        try:
+            ar._apply_thesis_quality_v2(True)
+            assert 'session-clock' not in ar._pin_known_names()
+            ar._apply_thesis_quality_v2(False)
+            assert 'session-clock' in ar._pin_known_names()
+        finally:
+            ar._apply_thesis_quality_v2(True)
 
 
 class TestCodegenRepairCarriesTheContract:

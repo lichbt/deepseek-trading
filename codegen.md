@@ -165,11 +165,12 @@ Series and AND it into the entry.
 
 Available df columns by archetype (choose one, set "archetype" key in JSON):
 - standard  : close, open, high, low, date  (default — use pandas/numpy only)
-- macro     : above + US series (always) fed_rate, us10y, us_real_yield, us_cpi, dxy
+- macro     : above + US series (always): fed_rate, us1mo, us2y, us10y, us10y2y, us30y,
+              us_real_yield, us_real_yield_20y, us_cpi, dxy
               + home-currency series for the instrument: ecb_rate/eu10y/eu_cpi (EUR),
-              uk10y/uk_cpi (GBP), jp10y (JPY), au10y (AUD)
+              boe_rate/uk10y/uk_cpi (GBP), jp10y/jp_cpi (JPY), au10y (AUD), ch_cpi (CHF)
               (use when entry/filter depend on interest rates, yields, or CPI;
-              reference only the columns listed above — others inject as NaN)
+              reference only the columns available for the instrument — others inject as NaN)
 - session   : above + session ('London','New_York','Asian','Overlap','Closed')
 - calendar  : above + dow (bar-OPEN stamp: 6=Mon, 0=Tue, 1=Wed, 2=Thu, 3=Fri; 4/5 empty on
               FX/index/metals; 0..6 on crypto), cal_month (1..12), tdom (trading day of month,

@@ -500,7 +500,9 @@ JEV_TRIAGE_LOG = os.getenv(
 JEV_NOVELTY_FEEDBACK = os.getenv('JEV_NOVELTY_FEEDBACK', '1') != '0'
 JEV_NOVELTY_MAX = int(os.getenv('JEV_NOVELTY_MAX', '6'))
 JEV_NOVELTY_CHAR_CAP = int(os.getenv('JEV_NOVELTY_CHAR_CAP', '110'))
-JEV_NOVELTY_TOKEN_HEADROOM = int(os.getenv('JEV_NOVELTY_TOKEN_HEADROOM', '11500'))
+JEV_NOVELTY_TOKEN_HEADROOM = int(
+    os.getenv('JEV_NOVELTY_TOKEN_HEADROOM', str(PROMPT_TOKEN_LIMIT - 500))
+)
 # Regenerate-on-block: when Jev flags a thesis as a near-duplicate, ask for a
 # DIFFERENT mechanism for the same slot instead of just skipping it. Measured
 # 2026-10-02 on a 70-row labelled sample: block-band precision 40/40, so the flag
@@ -1236,7 +1238,8 @@ _FALLBACK_MACRO = (  # {instrument} {cols} {driver} tokens
     "no same-day reactions — use persistent conditions and slow differentials. "
     "This is a macro-archetype strategy.\n\n"
     "ASSIGNED DRIVER (build the edge on THIS, not a default): {driver}\n\n"
-    "Use home+US columns TOGETHER for a differential (never one side); for "
+    "For differential/divergence drivers, use home+US columns TOGETHER (never one "
+    "side); for US-only level/curve drivers, use the assigned US series; for "
     "curve/term structure use us10y2y or us10y-us2y and trade the spread's TURN. "
     "Two-sided (long AND short) — one-sided macro→LONG is beta and is rejected."
 )
@@ -1246,7 +1249,10 @@ _FALLBACK_ASSET = (  # {instrument} {chosen} tokens; the literal braces are inte
     'feature: "{chosen}". The parenthesised expression in that feature '
     "is the date pattern to implement — copy it literally into the "
     "ENTRY_CONDITION (the calendar pattern is the entry TRIGGER) using "
-    "pd.to_datetime(df['date']).dt to extract month/day_of_week/day_of_month/hour. "
+    "pd.to_datetime(df['date']).dt to extract month/day_of_week/day "
+    "(never .dt.day_of_month which raises AttributeError, and never hour — "
+    "asset slots are daily bars stamped at bar OPEN: 6=Mon, 0=Tue, 1=Wed, "
+    "2=Thu, 3=Fri; 4/5 are empty on OANDA daily). "
     "The filter_condition MUST be a SEPARATE price/volatility regime gate "
     "(e.g. an ATR-vs-median vol regime, or trend-strength) — it must NOT "
     "restate the calendar pattern; a filter that repeats the entry's date "
@@ -1266,14 +1272,15 @@ _FALLBACK_ASSET = (  # {instrument} {chosen} tokens; the literal braces are inte
 _FALLBACK_CALENDAR = (
     "CALENDAR/SEASONAL: design a TWO-SIDED edge from a dated institutional flow with a "
     "NAMED origin (month-end index/pension rebalancing, turn-of-month retirement inflows, "
-    "options-expiry positioning, day-of-week liquidity). Build it from the calendar columns "
+    "options-expiry positioning, futures roll, or multi-month seasonality). Build it from the calendar columns "
     "(dow, cal_month, tdom, tdom_left, turn_of_month) — NOT df.index. Name the flow and a "
     "falsifiable window; do NOT fish for the best weekday. The calendar window is the ENTRY "
     "trigger. The filter_condition MUST add a SEPARATE price/volatility regime condition "
     "(e.g. realized vol vs its median, ATR-vs-median, trend strength) — restating the "
     "entry's calendar window as the filter is a redundant gate and is REJECTED. You MAY "
     "repeat the window as ONE conjunct provided a real gate sits beside it "
-    "(`turn_of_month==1 AND realized_vol > median`). Aim for balanced long/short occurrence."
+    "(`turn_of_month==1 AND realized_vol > median`). Aim for balanced long/short occurrence "
+    "(the validator hard-rejects calendar strategies whose minor side is <20% of active bars)."
     ' If you use a weekday, the mapping is the bar\'s OPEN stamp — `6`=Mon, `0`=Tue, `1`=Wed, `2`=Thu, `3`=Fri — and `4`/`5` are EMPTY on FX/index/metals (measured 2019 H1: `4` → 0-5 bars, `5` → 0), so a `dow==4` "Friday" condition fires zero times; prefer `tdom`/`turn_of_month` for dated flows.'
 )
 _FALLBACK_EVENT = (
@@ -1330,7 +1337,7 @@ _FALLBACK_NNFX = (
     '\n' +
     '' +
     '\n' +
-    '3. OPTIONAL VOLATILITY/STRUCTURE FILTER — only when it does not starve entries: Bollinger-width percentile, realized-volatility percentile, or ATR percentile. Do not require this fourth gate.' +
+    '3. OPTIONAL VOLATILITY/STRUCTURE FILTER — only when it does not starve entries: Bollinger-width vs its 60-bar median, realized-volatility vs its 60-bar median, or ATR vs its 60-bar median. Do not require this fourth gate; when omitted or pinned to `none`, set `filter_condition` to `"None — intentionally ungated per slot pin"`.' +
     '\n' +
     '' +
     '\n' +
@@ -1345,27 +1352,13 @@ _FALLBACK_NNFX = (
     'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). SIGNAL STARVATION: implement the volatility layer as a comparison against its own rolling MEDIAN — never a quantile above 0.5, never a cross on the volatility series — and add no other gate.'
 )
 _FALLBACK_ACADEMIC = (
-    "ACADEMIC RECALL MODE: draw on documented pre-2020 academic finance literature. Your assigned "
-    "anomaly for this slot is: {anomaly}. Build the thesis on THAT anomaly — a thesis that is not a "
-    "time-series implementation of it is OFF-SPEC and will be DISCARDED. The rationale MUST begin "
-    "with the literal prefix `ACADEMIC(<anomaly name>): ` and then state in one sentence why the "
-    "anomaly exists (the behavioural or structural mechanism) and its known decay or regime "
-    "dependency. SINGLE INSTRUMENT ONLY — there is no cross-section, so do not propose ranking a "
-    "universe, decile sorts, long-short baskets, betting-against-beta or per-name earnings drift; "
-    "implement the TIME-SERIES form. If the anomaly is macro-driven (carry, value/PPP, policy "
-    "divergence, real yields) you must reference one or more of these EXACT macro columns, the ONLY "
-    "ones available for {instrument}: {cols} — inventing a column name will fail the strategy — and "
-    "declare a macro-archetype strategy; macro values carry real-world publication lags, so design "
-    "around persistent conditions, not same-day reactions. If it is price-based, use OHLC only and "
-    "declare a standard-archetype strategy. Encode the documented regime dependency as the "
-    "filter_condition and prefer a two-sided edge. SIGNAL STARVATION is how this category fails: a "
-    "slow anomaly (12-1 momentum, long-term reversal, PPP value, policy divergence) is a STATE — put "
-    "it in filter_condition and put a PRICE/VOL trigger that fires often inside that state in "
-    "entry_condition, never two slow selective conditions multiplied together, and keep the total "
-    "lookback well under half the available history. HARD LIMITS: deterministic vectorized code, at "
-    "most 4 tunable parameters, at most 200 original grid combinations, never .rolling(...).apply(). "
-    "The validator owns the ATR stop via compute_returns_with_stop; generated code must not "
-    "implement trailing-stop state, per-bar position loops, or entry-price tracking."
+    "ACADEMIC RECALL MODE: you are a quantitative researcher drawing on documented pre-2020 academic finance literature. Your assigned anomaly for this slot is: {anomaly}. Build the thesis on THAT anomaly — do not substitute another one, and do not fall back to a generic indicator strategy. A thesis that is not a time-series implementation of the assigned anomaly is OFF-SPEC and will be DISCARDED.\n\n"
+    "The `rationale` field MUST begin with the literal prefix `ACADEMIC(<anomaly name>): ` and then, in one sentence, state (a) WHY the anomaly exists — the behavioural or structural mechanism, not a restatement of the rule — and (b) its known decay or regime dependency (when the literature says it stops working). Follow this SHAPE, substituting your assigned anomaly — do not copy the placeholder, and do not switch to whatever anomaly an example names: `ACADEMIC(<Assigned Anomaly>): <one clause naming the behavioural or structural reason participants leave this return on the table>, which <one clause naming the regime or period where the literature says it stops working>, so the filter gates on <that condition>.`\n\n"
+    "SINGLE INSTRUMENT ONLY — there is no cross-section here. Every strategy trades ONE instrument's own history, so cross-sectional forms are impossible: do NOT propose ranking a universe, sorting deciles, long-short baskets, betting-against-beta across names, or per-name earnings drift. Implement the TIME-SERIES form of the anomaly on this instrument.\n\n"
+    "If the assigned anomaly is driven by macro data (carry, value/PPP, policy divergence, real yields), you MUST reference one or more of these EXACT macro columns, which are the ONLY ones available for {instrument}: {cols}. Do NOT invent a column name outside that list — it will not be injected and the strategy will fail. Declare this a macro-archetype strategy when you use them. Macro values arrive with real-world PUBLICATION lags (daily rates/yields ~1 day, dollar index ~1 week, CPI and monthly series ~6 weeks), so design around persistent conditions and slow-moving differentials, never same-day reactions. For turn-of-month calendar anomalies, use the calendar columns (`turn_of_month`/`tdom`/`tdom_left`) and declare a calendar-archetype strategy. If the anomaly is price-based (momentum, reversal, breakout, volatility), use OHLC only and declare a standard-archetype strategy.\n\n"
+    "The published version of an anomaly is a starting point, not the strategy: state the regime dependency the literature documents and encode it as the `filter_condition`. Prefer a two-sided edge — the time-series form of most of these anomalies flips sign, and a one-sided long-only version of a drifting instrument is a beta harvest, not the anomaly.\n\n"
+    "⚠ SIGNAL STARVATION is how this category actually fails (observed live 2026-08-09): a 12-1 momentum thesis on daily bars used a 252-bar lookback AND a \"realized vol below its median\" filter, and produced 0 signals across every parameter combination — the strategy was discarded before it was ever scored. A long lookback consumes most of the sample before the first signal can fire, and a second selective filter on top leaves nothing. So: when your anomaly is SLOW (12-1 momentum, long-term reversal, PPP value, policy divergence), put the anomaly itself in `filter_condition` — it is the STATE that says when the edge is live — and put a PRICE/VOL trigger that fires often inside that state in `entry_condition`. Do NOT stack a second selective filter on top of a slow anomaly. Keep the total lookback well under half the available history, and prefer a lookback expressed in bars that the timeframe can actually supply.\n\n"
+    "HARD LIMITS: deterministic vectorized code, at most 4 tunable parameters, at most 200 original grid combinations. Never call `.rolling(...).apply(...)`; use `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. The validator owns the ATR stop through `compute_returns_with_stop` — generated code MUST NOT implement trailing-stop state, per-bar position loops, or entry-price tracking."
 )
 # GAP CATEGORY (2026-08-27). Free-form gap theses have been generated ~1,980
 # times (any "gap" in the rationale) for ZERO passes, so this slot is deliberately
@@ -1392,7 +1385,7 @@ _FALLBACK_GAP = (
     "is a beta harvest in costume.\n\n"
     "SIZE IS A PERCENTILE OF THE INSTRUMENT'S OWN |gap_atr|, NEVER A FIXED ATR MULTIPLE: median "
     "|gap_atr| is 0.02-0.12 and p90 only 0.08-0.37, so `|gap_atr| > 1.5` selects FOUR BARS IN "
-    "ELEVEN YEARS. Write `gap_atr > gap_atr.rolling(N).quantile(0.8)`; any absolute floor stays "
+    "ELEVEN YEARS. Write `gap_atr.abs() > gap_atr.abs().rolling(N).quantile(0.8)`; any absolute floor stays "
     "under 0.5.\n\n"
     "EXECUTION FACT: the gap bar's own open-to-close fill is NOT capturable — entry is at the "
     "CLOSE of the signal bar, so a gap seen at bar t's open is entered after that fill and earns "
@@ -1409,11 +1402,13 @@ _FALLBACK_GAP = (
     "decade.\n\n"
     "FILTER_CONDITION: a regime or liquidity state INDEPENDENT of the gap, never a "
     "restatement of its threshold — realized vol vs its 60-bar median, a trend-strength or "
-    "efficiency-ratio gate, ADX(14) < 20 for range fades, or `close > SMA(200)` for continuation. "
+    "efficiency-ratio gate, ADX(14) < 20 for range fades, or `abs(close - SMA(200)) / ATR(14)` "
+    "for trend extension. Never gate on a directional filter like `close > SMA(200)` — paired "
+    "with a continuation entry on a drifting instrument it is a long-bias trap: the validator "
+    "REJECTS any strategy long more than 60% of its bars or structurally one-sided. "
     "Exception: when this visit's AXIS pin is `size-only`, that pin suppresses the regime filter — "
-    "the percentile size gate is the whole condition; do not invent a filter. "
-    "That last one plus a continuation entry on a drifting instrument is a long-bias trap: the "
-    "validator REJECTS any strategy long more than 60% of its bars or structurally one-sided. "
+    "the percentile size gate is the whole condition; do not invent a filter, and set "
+    "`filter_condition` to `\"None — intentionally ungated per slot pin\"`. "
     "`spread` exists ONLY under archetype \"spread\"; the frame is date/open/high/low/close and "
     "macro columns (rates, yields, CPI, DXY) are NOT available in gap mode — any column you did "
     "not request fails at signal-check.\n\n"
@@ -1530,64 +1525,63 @@ _MACRO_DRIVERS = [
     ("front-end / cash rate", "the FRONT end (us1mo, fed_rate) and short-rate expectations as a carry-cost / funding condition"),
 ]
 
-# A driver that needs a column the instrument does not carry cannot be assigned,
-# else the model invents the column and KeyErrors at signal-check — the exact
-# failure _academic_anomalies_for guards (nz_rate on NZD pairs). The gating is a
-# predicate over the WORDS the driver prose names, so a new driver only has to
-# name the column it needs. Gating by column PRESENCE (not merely FX-ness) means
-# a non-FX commodity that has Fed columns still gets US-level drivers, while the
-# carry/policy-divergence drivers stay on the pairs+instruments that carry a
-# home-currency rate.
-def _macro_driver_expressed(driver_prose: str, cols) -> bool:
-    needed = []
-    for colname, pat in (
-        ('us_real_yield', 'us_real_yield'),
-        ('dxy', 'DXY'),
-        ('us10y2y', 'us10y2y'),
-        ('us2y', 'us2y'),
-        ('us30y', 'us30y'),
-        ('us_real_yield_20y', 'us_real_yield_20y'),
-        ('us1mo', 'us1mo'),
-        ('fed_rate', 'fed_rate'),
-        ('us_cpi', 'us_cpi'),
-        ('_rate', 'policy-rate'),        # a home policy rate (ecb_rate/boe_rate/…)
-        ('10y', '10y-yield'),            # a home 10y yield (eu10y/uk10y/…)
-    ):
-        low = driver_prose.lower()
-        if pat in low or colname in low:
-            needed.append(colname)
-    # 'us10y - us2y' needs BOTH series present; 'us10y2y' is a single injected
-    # column and works alone. Everything else needs just the one column.
-    if 'curve slope' in driver_prose or 'us10y - us2y' in driver_prose:
-        needed = ['us10y', 'us2y']
-    if not needed:
-        return True                        # a driver naming only universal columns
+# Explicit per-driver column requirements. Replaces substring sniffing over
+# prose (which broke four ways: `'10y'` matched "distinct from the 10y level"
+# and blocked `term premium` on 24/31 instruments; `'_rate'` matched inside
+# `fed_rate` and blocked `front-end` on 26/31; `policy-divergence` matched
+# nothing and fired on gold/BTC/indices; `rate-differential carry` ANDed
+# `_rate` + `10y` instead of ORing them, blocking USD_JPY/AUD_USD).
+def _has_foreign_macro(cols, suffixes) -> bool:
+    return any(c.endswith(suffixes) and not c.startswith(('us', 'fed', 'dxy'))
+               for c in cols)
+
+
+_MACRO_DRIVER_REQS = {
+    "real-yield level":            lambda c: 'us_real_yield' in c,
+    "dollar regime":               lambda c: 'dxy' in c,
+    "rate-differential carry":     lambda c: _has_foreign_macro(c, ('_rate', '10y')),
+    "yield-curve slope":           lambda c: 'us10y2y' in c or {'us10y', 'us2y'} <= c,
+    "policy-divergence regime":    lambda c: _has_foreign_macro(c, ('_rate', '10y')),
+    "inflation / real-rate drift": lambda c: 'us_cpi' in c,
+    "term premium / long-end":     lambda c: 'us30y' in c or 'us_real_yield_20y' in c,
+    "front-end / cash rate":       lambda c: 'us1mo' in c or 'fed_rate' in c,
+}
+_MACRO_PROSE_TO_LABEL = {prose: label for label, prose in _MACRO_DRIVERS}
+
+
+def _macro_driver_expressed(driver_prose: str, cols, label: Optional[str] = None) -> bool:
     cset = set(cols)
-    # Multi-word colnames are also present as their FRED abbreviation? No: cols
-    # are the exact injected column names (fed_rate, us10y, uk10y, ...). Match a
-    # 'home rate' requirement against any *_rate that isn't fed_rate.
-    if '_rate' in needed and not any(c.endswith('_rate') and c != 'fed_rate' for c in cset):
-        return False
-    if '10y' in needed and not any(c.endswith('10y') and c != 'us10y' for c in cset):
-        return False
-    direct = [n for n in needed if n not in ('_rate', '10y')]
-    return all(n in cset for n in direct)
+    key = label if label is not None else _MACRO_PROSE_TO_LABEL.get(driver_prose)
+    if key in _MACRO_DRIVER_REQS:
+        return bool(_MACRO_DRIVER_REQS[key](cset))
+    # Ad-hoc prose fallback: require any exact macro column tokens mentioned.
+    try:
+        from macro_fetcher import ALL_MACRO_COLS
+    except Exception:
+        ALL_MACRO_COLS = frozenset()
+    tokens = set(re.findall(r'\b[a-z][a-z0-9_]*\b', (driver_prose or '').lower()))
+    needed = tokens & set(ALL_MACRO_COLS)
+    return all(col in cset for col in needed)
 
 
 def _macro_driver_for(instrument: str, n: int) -> Optional[str]:
     """The pin driver PROSE for macro slot `n` on this instrument, or None if no
     driver is expressible (then fall back to the un-pinned constraint). `n` is a
-    CONTINUOUS counter (see _macro_constraint_for), so the walk covers the tail."""
+    CONTINUOUS counter (see _macro_constraint_for), indexed into this
+    instrument's EXPRESSIBLE list (never skip-forward, which piles skipped slots
+    onto the next driver and re-creates monoculture)."""
     try:
         from macro_fetcher import list_available_columns
         cols = sorted(list_available_columns(instrument).keys())
     except Exception:
         cols = []                      # fail-soft: no gating, caller falls back
-    for step in range(len(_MACRO_DRIVERS)):
-        label, prose = _MACRO_DRIVERS[(n + step) % len(_MACRO_DRIVERS)]
-        if _macro_driver_expressed(prose, cols):
-            return prose
-    return None
+    expressible = [
+        prose for label, prose in _MACRO_DRIVERS
+        if _macro_driver_expressed(prose, cols, label=label)
+    ]
+    if not expressible:
+        return None
+    return expressible[n % len(expressible)]
 
 
 def _macro_constraint_for(instrument: str, n: int = None) -> str:
@@ -1598,7 +1592,7 @@ def _macro_constraint_for(instrument: str, n: int = None) -> str:
     # the fix that broke the real-yield/DXY/carry monoculture.
     from macro_fetcher import list_available_columns
     cols = sorted(list_available_columns(instrument).keys())
-    driver = _macro_driver_for(instrument, n) if n is not None else ''
+    driver = (_macro_driver_for(instrument, n) or '') if n is not None else ''
     return _category_constraint('macro', instrument=instrument, cols=cols, driver=driver)
 
 
@@ -1864,8 +1858,15 @@ def _academic_constraint_for(instrument: str, n: int, timeframes=None) -> str:
 def _assigned_academic_anomaly(constraint: str) -> Optional[str]:
     """The canonical anomaly this slot was assigned, or None for a non-academic
     slot. Never parses the rationale — see above."""
+    text = constraint or ''
+    m = re.search(r'Your assigned anomaly for this slot is:\s*([^.\n]+)', text)
+    if m:
+        assigned = m.group(1).strip()
+        for a in sorted(_ACADEMIC_ANOMALIES, key=len, reverse=True):
+            if a == assigned or a in assigned:
+                return a
     for a in sorted(_ACADEMIC_ANOMALIES, key=len, reverse=True):
-        if a in (constraint or ''):
+        if a in text:
             return a
     return None
 
@@ -2044,35 +2045,36 @@ def _exploit_batch_period(max_iterations: int) -> int:
 # 5 is empty (measured on EUR_USD/SPX500/HK33), so the three concepts that used to
 # say day_of_week==4 — the two NFP-Friday windows and the AUD Friday spillover —
 # selected NOTHING and would have failed at IS=0 the moment this slot was revived.
-# The paired day_of_month bounds shifted with them (<=7 -> <=6): the stamp of a
-# first-Friday session carries the Thursday's day-of-month.
+# First-Friday / first-Tuesday sessions whose 1st falls on Fri/Tue carry the
+# previous month's last calendar day on their bar-OPEN stamp, so bounds use
+# `(date+1d).dt.day<=7` (shifted to the session date) rather than `dt.day<=6`.
 _ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
-    # FX majors — deterministic date patterns only
-    'EUR_USD':   ['NFP Friday window (first Friday of month — day_of_week==3 AND day_of_month<=6)',
+    # FX majors — deterministic daily date patterns only (pandas .dt.day / .dt.day_of_week)
+    'EUR_USD':   ['NFP Friday window (first Friday of month — day_of_week==3 AND (date+1d).dt.day<=7)',
                   'Month-end portfolio rebalance flow (last 3 trading days of the month)',
-                  'Mid-month US-data cluster (CPI/PPI/retail roughly day_of_month 10-18)'],
+                  'Mid-month US-data cluster (CPI/PPI/retail roughly dt.day 10-18)'],
     'GBP_USD':   ['Month-end UK fixing flow (last 3 trading days of the month)',
-                  'Mid-month UK-data cluster (day_of_month 14-18)',
+                  'Mid-month UK-data cluster (dt.day 14-18)',
                   'Weekend re-pricing (Friday-close vs Monday-open gap)'],
-    'USD_JPY':   ['BoJ-meeting-window proxy (~day_of_month 5 — month-start vol)',
+    'USD_JPY':   ['BoJ-meeting-window proxy (~dt.day 5 — month-start vol)',
                   'Month-end Japanese repatriation flow (last 3 trading days)',
                   'Quarter-end JPY-flow (month in 3,6,9,12 AND last week)'],
     'USD_CHF':   ['Month-end repatriation flow (last 3 trading days)',
-                  'Month-start CHF safe-haven/repatriation flow (day_of_month<=5)'],
-    'AUD_USD':   ['RBA first-Tuesday meeting (day_of_week==0 AND day_of_month<=6)',
-                  'Mid-month commodity-data window (day_of_month 10-18)',
+                  'Month-start CHF safe-haven/repatriation flow (dt.day<=5)'],
+    'AUD_USD':   ['RBA first-Tuesday meeting (day_of_week==0 AND (date+1d).dt.day<=7)',
+                  'Mid-month commodity-data window (dt.day 10-18)',
                   'Quarter-end commodity export rebalancing (month in 3,6,9,12 AND last 3 trading days)'],
-    'NZD_USD':   ['Mid-month commodity/dairy data window (day_of_month 10-18)',
+    'NZD_USD':   ['Mid-month commodity/dairy data window (dt.day 10-18)',
                   'Quarter-end NZ repatriation flow (month in 3,6,9,12 AND last 3 trading days)'],
     'EUR_GBP':   ['Month-end ratio rebalance (last 3 trading days)',
                   'Quarter-end ratio rebalance (month in 3,6,9,12 AND last 3 trading days)'],
     'EUR_JPY':   ['Month-end carry-trade rebalance (last 3 trading days)',
-                  'Month-start JPY repatriation flow (day_of_month<=6)'],
+                  'Month-start JPY repatriation flow (dt.day<=6)'],
     'GBP_JPY':   ['Quarter-end carry rebalance (month in 3,6,9,12 AND last week)',
                   'Month-end UK fixing flow (last 3 trading days)'],
     # Metals
-                  'XAU_USD':   ['Month-end ETF rebalance (last 3 trading days)',
-                  'NFP-Friday gold reaction (first Friday — day_of_week==3 AND day_of_month<=6)'],
+    'XAU_USD':   ['Month-end ETF rebalance (last 3 trading days)',
+                  'NFP-Friday gold reaction (first Friday — day_of_week==3 AND (date+1d).dt.day<=7)'],
     'XAG_USD':   ['Month-end industrial rebalance (last 3 trading days)',
                   'Quarter-end industrial-demand rebalance (month in 3,6,9,12 AND last 3 trading days)'],
     # Energy
@@ -2080,7 +2082,7 @@ _ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
                   'Driving season seasonal-rise (month in 5,6,7,8)',
                   'Hurricane-season vol regime (month in 6,7,8,9,10,11)',
                   'Weekend re-pricing (Friday-close vs Monday-open gap)'],
-    'BCO_USD':   ['European-session vs US-session range (hour 6-12 vs 13-21 UTC, intraday)',
+    'BCO_USD':   ['Mid-month OPEC/IEA report window (dt.day 10-16)',
                   'Month-end roll window (last 3 trading days)',
                   'Weekend re-pricing (Fri close vs Mon open)'],
     'NATGAS_USD':['EXTREME winter heating season (month in 11,12,1,2 — seasonal-avg rise)',
@@ -2088,18 +2090,18 @@ _ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
                   'Summer cooling-demand window (month in 7,8)',
                   'Hurricane-season Gulf-of-Mexico (month in 6,7,8,9,10,11 — vol regime)'],
     # Grains — USDA WASDE date-pattern + planting/harvest by month
-    'CORN_USD':  ['USDA WASDE day-of-month window (day_of_month in 10,11,12,13,14)',
+    'CORN_USD':  ['USDA WASDE day-of-month window (dt.day in 10,11,12,13,14)',
                   'Planting-season vol (month in 4,5)',
                   'Harvest-pressure season (month in 9,10,11)'],
-    'SOYBN_USD': ['USDA WASDE day-of-month window (day_of_month in 10,11,12,13,14)',
+    'SOYBN_USD': ['USDA WASDE day-of-month window (dt.day in 10,11,12,13,14)',
                   'US harvest season (month in 9,10,11)',
                   'Brazil harvest season (month in 2,3,4 — Southern Hemisphere)'],
-    'WHEAT_USD': ['USDA WASDE day-of-month window (day_of_month in 10,11,12,13,14)',
+    'WHEAT_USD': ['USDA WASDE day-of-month window (dt.day in 10,11,12,13,14)',
                   'Northern-Hemisphere harvest (month in 6,7,8)',
                   'Winter-wheat planting season (month in 9,10)'],
-    # Crypto — 24/7 date/hour-pattern microstructure
+    # Crypto — OANDA daily stamps land on {0,1,2,3,6} (Sun open..Thu open)
     'BTC_USD':   ['Weekend gap re-pricing after the Sunday open (open - close.shift(1) on day_of_week==6)',
-                  'Weekend vs weekday volatility regime (weekend = day_of_week in {4,5})',
+                  'Post-weekend Sunday-open vs midweek volatility regime (day_of_week==6 vs day_of_week in {0,1,2})',
                   'Month-end / quarter-end rebalance (last 3 trading days)'],
     'ETH_USD':   ['Weekend gap re-pricing after the Sunday open (open - close.shift(1) on day_of_week==6)',
                   'Month-end rebalance (last 3 trading days)',
@@ -3176,13 +3178,13 @@ _NNFX_CONFIRMATIONS = _NNFX_CONFIRMATIONS_V2 if THESIS_QUALITY_V2 else _NNFX_CON
 # 9% when the filter was 'none'. Keep the three filters measurable but deal 'none'
 # every other phase so half the NNFX slots stay tradeable.
 _NNFX_VOL_FILTERS_V2 = (
-    ('none', 'NO volatility filter — the two layers above ARE the whole design'),
+    ('none', 'NO volatility filter — the two layers above ARE the whole design; set filter_condition to "None — intentionally ungated per slot pin"'),
     ('Bollinger-width-above-its-60bar-median',
      'the Bollinger bandwidth above its own 60-bar median (about half the bars)'),
-    ('none', 'NO volatility filter — the two layers above ARE the whole design'),
+    ('none', 'NO volatility filter — the two layers above ARE the whole design; set filter_condition to "None — intentionally ungated per slot pin"'),
     ('realized-vol-above-its-60bar-median',
      '20-bar realized volatility above its own 60-bar median (about half the bars)'),
-    ('none', 'NO volatility filter — the two layers above ARE the whole design'),
+    ('none', 'NO volatility filter — the two layers above ARE the whole design; set filter_condition to "None — intentionally ungated per slot pin"'),
     ('ATR-above-its-60bar-median',
      'ATR(14) above its own 60-bar median (about half the bars)'),
 )
@@ -3373,7 +3375,8 @@ _GAP_CONSTRAINT = _category_constraint('gap')    # categories/gap.md
 _GAP_AXES = (
     ('size-only', 'any',
      'the percentile size gate ALONE — no regime filter, no trend gate, no second '
-     'condition. This is the axis that cures starvation; add nothing to it'),
+     'condition. This is the axis that cures starvation; add nothing to it and set '
+     'filter_condition to "None — intentionally ungated per slot pin"'),
     ('unfilled-at-signal-close', 'any',
      'whether the gap is STILL UNFILLED at the close of the signal bar (price never '
      'reached the prior close), as the one condition beside the size gate'),
@@ -3543,9 +3546,10 @@ def _wild_mechanisms(use_v2: bool):
          ('the session clock itself (the hour of the bar, or the bar\'s position in its '
           'own week): the edge is WHEN the trade is taken. Pick an intraday timeframe')),
         ('exit-as-edge',
-         'a deliberately trivial entry whose entire edge is in an EXOTIC exit schedule '
-         '— a hard time-stop, a partial scale-out schedule, or a trail scaled by '
-         'realized move rather than by ATR'),
+         'a deliberately trivial entry whose entire edge is in an EXOTIC causal exit '
+         'rule — a volatility-adaptive target, a breakeven/MFE-scaled trail rather '
+         'than a fixed ATR stop, or a mechanism exit paired with a tight timeout '
+         '(note: signals are {-1, 0, 1} so no partial scale-outs and no bare bar-count exits)'),
         ('two-scale-divergence',
          'the same instrument disagreeing with itself across two scales — a fast and a '
          'slow reading of the same series (resample the series you have; do not ask for '
@@ -3559,6 +3563,7 @@ def _apply_thesis_quality_v2(flag: bool) -> None:
     """Switch the thesis-quality A/B bundle in-process (A/B controller)."""
     global THESIS_QUALITY_V2, _ASSET_MODE_CONCEPTS, _NNFX_CONFIRMATIONS
     global _NNFX_VOL_FILTERS, _NNFX_COMBOS, _CALENDAR_MECHANISMS, _WILD_MECHANISMS
+    global _PIN_NAMES_CACHE
     flag = bool(flag)
     THESIS_QUALITY_V2 = flag
     _ASSET_MODE_CONCEPTS = (_ASSET_MODE_CONCEPTS_V2 if flag
@@ -3573,6 +3578,7 @@ def _apply_thesis_quality_v2(flag: bool) -> None:
                             else _CALENDAR_MECHANISMS_LEGACY)
     _WILD_MECHANISMS = (_WILD_MECHANISMS_V2 if flag
                         else _WILD_MECHANISMS_LEGACY)
+    _PIN_NAMES_CACHE = None
 
 
 def _wild_mode_for(visit: int) -> str:
@@ -3648,8 +3654,8 @@ _EVENT_GATE_SITES = (
      'others rather than being silently dropped'),
     ('countdown-scaled',
      'make the DISTANCE the variable instead of a boolean gate: widen or tighten the '
-     'price threshold, or scale the position, as days_to_event falls / '
-     'days_since_event rises'),
+     'price threshold as days_to_event falls / days_since_event rises (signals stay '
+     'in {-1, 0, 1}, so scale the entry threshold, not position size)'),
 )
 
 
@@ -3672,7 +3678,7 @@ def _event_mode_for(visit: int) -> str:
         + f"\n\nTHIS VISIT IS PINNED — one window and one gate site, no others. "
           f"WINDOW = {window}: {window_prose}. GATE SITE = {site}: {site_prose}. "
           f"ALSO declare the single conditioning axis beside the window by name "
-          f"(volatility/ATR, price-level range extreme, or trend/efficiency-ratio) "
+          f"(volatility/ATR, short-horizon price momentum/reversion, or trend/efficiency-ratio) "
           f"so it can be checked against the code. Use days_to_event / "
           f"event_window / days_since_event for timing only — the released number "
           f"is not in the data, so never claim to trade a surprise or an actual."
@@ -3710,13 +3716,14 @@ def _event_rotation_advance(next_index: int) -> None:
 _MECH_CONSTRAINTS = {
     'calendar': (
         "CALENDAR-TIMING: build an edge whose ENTRY is gated on the trading "
-        "calendar — trade the turn-of-month and month-end rebalancing flow, the "
-        "day-of-week week-day effect, or a seasonal/expiry pattern. The "
-        "entry_condition MUST reference calendar timing by name (month-end, "
-        "turn-of-month, day-of-week, or seasonality). Give the filter_condition a "
-        "separate price gate — a calendar condition that is merely implied by "
-        "another is redundant. Design every window for DAILY bars, and make the "
-        "exit a fixed horizon tied to the calendar pattern you chose."
+        "calendar — trade the turn-of-month and month-end rebalancing flow, a "
+        "futures roll/expiry window, or a multi-month seasonal pattern. The "
+        "entry_condition MUST reference calendar timing by name (turn_of_month, "
+        "tdom, tdom_left, or cal_month in {...}). Give the filter_condition a "
+        "separate price/volatility gate — a calendar condition that is merely "
+        "implied by another is redundant. Design every window for DAILY bars, "
+        "and pair any bar-count timeout with a mechanism exit (indicator cross "
+        "or level reclaimed) rather than a bare fixed horizon."
     ),
     'cross-market': (
         "CROSS-MARKET: design an edge whose signal comes from the RELATIONSHIP "
@@ -3730,15 +3737,15 @@ _MECH_CONSTRAINTS = {
         "lead-lag or divergence mechanism is OFF-SPEC and DISCARDED."
     ),
     'event': (
-        "EVENT-DRIVEN: build a TWO-SIDED edge whose ENTRY is gated on a "
-        "scheduled release or announcement — FOMC decisions, NFP, a CPI release, "
-        "or a central-bank statement. Use the injected timing columns "
-        "days_to_event / days_since_event / event_window. The ENTRY MUST "
-        "reference at least one of these by name, and the timing must sit in the "
-        "ENTRY while the filter_condition carries a separate price gate. Same-day "
-        "reactions to the headline are not observable — design around the "
-        "pre-release compression window or the post-release drift, not the "
-        "printed number itself. Design every window for DAILY bars."
+        "EVENT-DRIVEN: build a TWO-SIDED edge timed by a scheduled release — "
+        "NFP, a CPI release, GDP, PPI, or PCE. Use the injected timing columns "
+        "days_to_event / days_since_event / event_window. The thesis MUST "
+        "reference at least one of these by name (in filter_condition with a "
+        "frequent price trigger in entry_condition, or in entry_condition with "
+        "a separate price gate in filter_condition — never duplicated alone in "
+        "both). Same-day reactions to the headline are not observable — design "
+        "around the pre-release compression window or the post-release drift, "
+        "not the printed number itself. Design every window for DAILY bars."
     ),
     'volatility': (
         "VOLATILITY-REGIME: build an edge from the structure of volatility itself "
@@ -3747,9 +3754,9 @@ _MECH_CONSTRAINTS = {
         "entry_condition MUST reference a volatility measure by name (realized "
         "volatility, ATR, or a compression metric). Give the filter_condition a "
         "separate condition so the regime switch is not the only gate. Make the "
-        "exit rule explicit about when the move has run out of expansion. This is "
-        "a volatility-archetype: the edge is in how quickly and how far price "
-        "moves, not in its direction."
+        "exit rule explicit about when the move has run out of expansion. Use "
+        "standard OHLC data (archetype 'standard'): the edge is in how quickly "
+        "and how far price moves, not in its direction."
     ),
     'flow': (
         "ORDER-FLOW: build an edge from market microstructure — trade an "
@@ -3757,20 +3764,22 @@ _MECH_CONSTRAINTS = {
         "blow where the book thins. The entry_condition MUST reference order "
         "flow or liquidity structure by name (order flow, imbalance, or the "
         "spread). Give the filter_condition a separate price condition so the "
-        "imbalance is not the only gate. This is a flow-archetype: the edge is "
-        "in the auction mechanics and where resting orders sit, not in a "
-        "directional opinion or a reversal call."
+        "imbalance is not the only gate. Use standard OHLC (or archetype "
+        "'spread' when reading bid-ask spread): the edge is in the auction "
+        "mechanics and where resting orders sit, not in a directional opinion "
+        "or a reversal call."
     ),
     'carry/macro': (
         "MACRO-CARRY: design a strategy whose edge is the carry — the rate "
         "differential across currency pairs, the real-yield gap, a policy shift, "
         "or a DXY regime move. entry_condition or filter_condition MUST reference "
-        "one or more EXACT macro columns (carry, yield, real yield, DXY, or "
-        "CPI), which are the ONLY ones available for this instrument. Do NOT "
-        "reference a macro column outside that list — inventing one fails the "
-        "strategy. Macro values arrive with real publication lags (rates and "
-        "yields ~1 day late, CPI ~6 weeks late) — design around persistent, "
-        "slow-moving conditions, not same-day reactions. This is a macro-archetype."
+        "one or more EXACT available macro columns (e.g. fed_rate, us10y, "
+        "us10y2y, us_real_yield, us_cpi, dxy, plus any home-currency series "
+        "available for this instrument). Do NOT invent a macro column outside "
+        "the available list — inventing one fails the strategy. Macro values "
+        "arrive with real publication lags (rates and yields ~1 day late, CPI "
+        "~6 weeks late) — design around persistent, slow-moving conditions, not "
+        "same-day reactions. This is a macro-archetype."
     ),
     'mean-reversion': (
         "MEAN-REVERSION: build an edge that fades overreaction — enter against an "
@@ -3779,9 +3788,9 @@ _MECH_CONSTRAINTS = {
         "MUST bound the extreme explicitly (a z-score, percentile, or distance "
         "from a moving band) and exit once the move has exhausted itself. Give "
         "the filter_condition a separate condition so the revert trigger is not "
-        "the only gate. This is a mean-reversion archetype: the edge is that "
-        "stretched prices snap back to their typical level, not that they keep "
-        "running away."
+        "the only gate. Use standard OHLC data (archetype 'standard'): the edge "
+        "is that stretched prices snap back to their typical level, not that "
+        "they keep running away."
     ),
     'trend': (
         "TREND-FOLLOWING: build an edge that rides momentum — enter with the "
@@ -3791,9 +3800,9 @@ _MECH_CONSTRAINTS = {
         "measure by name (a breakout level, a momentum filter, or a "
         "moving-average relationship) and the exit MUST be a trailing rule that "
         "holds while the move persists. Give the filter_condition a separate "
-        "condition so the trend trigger is not the only gate. This is a "
-        "trend-archetype: the edge is that established moves keep going, not that "
-        "stretched prices snap back."
+        "condition so the trend trigger is not the only gate. Use standard OHLC "
+        "data (archetype 'standard'): the edge is that established moves keep "
+        "going, not that stretched prices snap back."
     ),
 }
 
@@ -4103,6 +4112,7 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
     creative_positions = []
     n_exploit = 0
     n_focus = 0
+    n_asset = 0
     n_standard = 0   # ordinal of the standard bucket's slots within THIS batch
     n_nonwild = 0    # ordinal of non-wild slots, so the focus cadence skips WILD
     # None => production: resume the persistent walk and write it back below.
@@ -4265,7 +4275,10 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
                 "built-in drawdown control — regime gating, tighter ATR stops, "
                 "smaller position size, shorter holds."
             )
-            detector = _REGIME_DETECTORS[i % len(_REGIME_DETECTORS)]
+            detector = _REGIME_DETECTORS[
+                (n_exploit_cycle // _exploit_batch_period(max_iterations) + n_exploit)
+                % len(_REGIME_DETECTORS)
+            ]
         elif macro:
             # Own persistent tf walk. Macro used to take its tf from the CREATIVE
             # walk's counter expression, which only worked because a creative slot
@@ -4275,8 +4288,11 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
             # gcd(3, len(tf_rotation)) == 1, so macro reaches every timeframe.
             macro_tf = tf_rotation[n_macro % len(tf_rotation)]
             constraint = _macro_constraint_for(inst, n_macro)
+            # Continuous persistent index (phase +2) instead of `i % 7`: under
+            # the 10-bucket deal `i` restarts at 1 every batch and welded each
+            # bucket to only 3 of 7 detectors. gcd(3, 7) == 1 covers all 7.
+            detector = _REGIME_DETECTORS[(n_macro + 2) % len(_REGIME_DETECTORS)]
             n_macro += 1
-            detector = _REGIME_DETECTORS[i % len(_REGIME_DETECTORS)]
         elif calendar:
             # Pinned per visit and filtered by instrument class: the model's own
             # favourite was turn-of-month on 774 of 776 generations, and it was
@@ -4297,7 +4313,8 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
             detector = None    # the multi-layer filter IS the regime gate
         elif asset:
             constraint = asset_constraint
-            detector = _REGIME_DETECTORS[i % len(_REGIME_DETECTORS)]
+            detector = _REGIME_DETECTORS[(n_asset + pool_offset) % len(_REGIME_DETECTORS)]
+            n_asset += 1
         elif academic:
             constraint = _academic_constraint_for(inst, n_academic, tf_rotation)
             # One slot, one stride: the anomaly is indexed off THIS instrument's
@@ -4318,8 +4335,8 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
             # converts at twice the rate. Mechanism and timeframe advance on
             # different moduli, so they cross rather than weld.
             constraint = _pair_mode_for(n_pair)
+            detector = _REGIME_DETECTORS[(n_pair + 6) % len(_REGIME_DETECTORS)]
             n_pair += 1
-            detector = _REGIME_DETECTORS[i % len(_REGIME_DETECTORS)]
         elif gap:
             # Pinned axis + exit: the model used a vol-regime filter in 95% of
             # generations and a prior-close fill target in 98.5%, so three of the
@@ -4340,8 +4357,25 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
             # persistent walk (_creative_rotation_offset), so the list is covered
             # across batches instead of within one.
             creative_n = n_creative
-            constraint = _STANDARD_CONSTRAINTS[creative_n % len(_STANDARD_CONSTRAINTS)]
-            detector = _REGIME_DETECTORS[i % len(_REGIME_DETECTORS)]
+            c_idx = creative_n % len(_STANDARD_CONSTRAINTS)
+            c_cycle = creative_n // len(_STANDARD_CONSTRAINTS)
+            constraint = _STANDARD_CONSTRAINTS[c_idx]
+            # Standard items that dictate their own filter (mean-reversion +
+            # momentum filter; vol/calendar gate banning autocorr/ER) get no
+            # external detector override. Items banning autocorrelation or using
+            # volatility state in entry exclude the conflicting detector, and
+            # indexing by (c_idx + c_cycle + 4) visits every compatible detector
+            # evenly without mod-9 aliasing.
+            if ('momentum-confirming in filter' in constraint
+                    or 'Gate the edge with a volatility regime' in constraint):
+                detector = None
+            else:
+                compat = list(_REGIME_DETECTORS)
+                if 'Do NOT use mean-reversion, skewness, or autocorrelation' in constraint:
+                    compat = [d for d in compat if 'autocorrelation' not in d.lower()]
+                if 'trigger must read a volatility STATE' in constraint:
+                    compat = [d for d in compat if 'realized volatility' not in d.lower()]
+                detector = compat[(c_idx + c_cycle + 4) % len(compat)]
             n_creative += 1
             # len(schedule) is the index this iteration's tuple is ABOUT to get.
             creative_positions.append(len(schedule))
@@ -4451,6 +4485,14 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
             if family in _MECH_DAY_RESOLUTION:
                 d_tf = 'D'          # see _MECH_DAY_RESOLUTION
                 d_detector = None   # the calendar/event window IS the regime gate
+            else:
+                # Re-derive a fresh detector so converting STANDARD_6/STANDARD_8
+                # (whose detector is None) never leaves a non-day directed slot
+                # without a regime gate, and avoid vol-on-vol for 'volatility'.
+                _d_compat = ([d for d in _REGIME_DETECTORS
+                              if 'realized volatility' not in d.lower()]
+                             if family == 'volatility' else _REGIME_DETECTORS)
+                d_detector = _d_compat[(pool_offset + k + 3) % len(_d_compat)]
             schedule[pos] = (d_inst, directed_constraint, d_wild, d_i, d_detector, d_tf)
             # The creative constraint this slot was holding is NOT rendered, so
             # the persistent walk must not count it. Advancing by a slot that was
@@ -4773,7 +4815,8 @@ def _generate_thesis_batch(
         # exactly as before. A silently-killed chunk costs a whole sub-batch.
         if _avoid_block:
             _with_avoid = chunk_prompt.replace("\nITEMS:\n", _avoid_block + "\nITEMS:\n", 1)
-            if _estimate_tokens(_with_avoid) < JEV_NOVELTY_TOKEN_HEADROOM:
+            _total_est = _estimate_tokens(batch_system) + _estimate_tokens(_with_avoid)
+            if _total_est < min(JEV_NOVELTY_TOKEN_HEADROOM, PROMPT_TOKEN_LIMIT - 250):
                 chunk_prompt = _with_avoid
             else:
                 print("  [Batch thesis] novelty-avoid block dropped: chunk near token guard",
@@ -5012,13 +5055,38 @@ def _validate_code(code: str) -> tuple:
         'close_leg2',                                       # pair archetype
     }) | ALL_MACRO_COLS | CALENDAR_COLS                    # macro + calendar archetypes
     all_refs  = set(re.findall(r'df\[["\'](\w+)["\']\]', code_clean))
-    write_refs = set(re.findall(r'df\[["\'](\w+)["\']\]\s*=', code_clean))
+    write_refs = set(re.findall(r'df\[["\'](\w+)["\']\]\s*=(?!=)', code_clean))
     external_reads = all_refs - write_refs
     bad_cols = external_reads - _VALID_DF_COLS
     if bad_cols:
         return (
             f'references non-OHLC columns not available in dataframe: {sorted(bad_cols)}',
             code
+        )
+    # inject_supplementary_data only injects ONE supplementary archetype per
+    # strategy. Code that mixes columns from two supplementary archetypes (e.g.
+    # macro + calendar, or pair + calendar) passes the flat whitelist above and
+    # then KeyErrors at signal-check/validation. Reject early so repair fixes it.
+    _NEWS_COLS = frozenset({'days_to_event', 'days_since_event', 'event_window'})
+    _supp_groups = []
+    if external_reads & ALL_MACRO_COLS:
+        _supp_groups.append('macro')
+    if external_reads & CALENDAR_COLS:
+        _supp_groups.append('calendar')
+    if 'session' in external_reads:
+        _supp_groups.append('session')
+    if external_reads & _NEWS_COLS:
+        _supp_groups.append('news')
+    if 'close_leg2' in external_reads:
+        _supp_groups.append('pair')
+    elif 'spread' in external_reads:
+        # `spread` belongs to either pair (with close_leg2) or spread archetype
+        _supp_groups.append('spread')
+    if len(_supp_groups) > 1:
+        return (
+            f'mixes columns from multiple supplementary archetypes {_supp_groups} — '
+            f'pick ONE archetype only (only one supplementary group is injected)'
+            , code
         )
     if 'import talib' in code_clean:
         return ('uses talib — compute indicators with pandas/numpy only (no talib or ta library)', code)
@@ -5393,6 +5461,21 @@ def _infer_instrument2(text: str, primary: str) -> Optional[str]:
     return _PAIR_DEFAULT.get(primary)                           # curated fallback
 
 
+_NO_FILTER_PINS = frozenset({'volatility-filter=none', 'axis=size-only'})
+_UNGATED_FILTER_RE = re.compile(
+    r'^\s*(?:none|no\s+(?:regime\s+|vol(?:atility)?\s+)?filter|n/a|ungated)\b', re.I
+)
+_UNGATED_FILTER_SENTINEL = 'None — intentionally ungated per slot pin'
+
+
+def _pin_allows_no_filter(pinned: str) -> bool:
+    """True when the slot's pin explicitly forbids adding a regime/vol filter."""
+    if not pinned:
+        return False
+    parts = {kv.strip().lower() for kv in str(pinned).split('|') if kv.strip()}
+    return bool(parts & _NO_FILTER_PINS)
+
+
 def _validate_thesis(thesis: dict) -> Optional[str]:
     """
     Validate a single thesis dict returned by the LLM.
@@ -5403,7 +5486,17 @@ def _validate_thesis(thesis: dict) -> Optional[str]:
     if not isinstance(thesis, dict):
         return 'thesis is not a dict'
 
-    # 1. Required string fields — must exist and be non-empty
+    # 1. Required string fields — must exist and be non-empty.
+    # Slots whose pin explicitly suppresses the filter (nnfx vol=none, gap
+    # size-only) allow an empty or short "none"/"no filter" sentinel and
+    # normalize it so downstream prompts/validators never fabricate a filter.
+    _ungated_ok = _pin_allows_no_filter(thesis.get('_pinned', ''))
+    if _ungated_ok:
+        _raw_f = thesis.get('filter_condition')
+        if _raw_f is None or (isinstance(_raw_f, str)
+                              and (not _raw_f.strip() or _UNGATED_FILTER_RE.match(_raw_f))):
+            thesis['filter_condition'] = _UNGATED_FILTER_SENTINEL
+
     required_str = [
         'strategy_family', 'timeframe',
         'rationale', 'entry_condition', 'filter_condition', 'exit_condition',
@@ -5530,7 +5623,7 @@ def _validate_thesis(thesis: dict) -> Optional[str]:
     return None  # thesis is valid
 
 
-_SELF_CRITIQUE_SYSTEM = 'You are a skeptical senior quant reviewing a junior researcher\'s strategy thesis BEFORE any code is written or backtested. Your ONLY job is to catch fatal DESIGN flaws — NOT to predict whether it will be profitable.\n\nFIRST, before judging anything, classify the entry direction. Getting this backwards is the single most common review error:\n- Buying when price makes a NEW LOW (below a rolling min, below a lower band, below the mean, after a down move) is MEAN-REVERSION / fading. So is selling a NEW HIGH.\n- Buying when price makes a NEW HIGH (above a rolling max, breaking out) is MOMENTUM / continuation. So is selling a new low.\nState this to yourself, then check it against the rationale. Do NOT call a fade a breakout.\n\nReject ONLY if the thesis has a clear, specific, fatal flaw in one of these FOUR categories. The list is EXHAUSTIVE — if your objection does not fit one of them, it is not grounds for rejection and you must PASS.\n\n1. MECHANISM: the rationale names no real economic driver. Reject when it is pure indicator confluence with no story at all ("a regression slope aligned with a Fisher transform captures conviction"), or when it describes a DIFFERENT market than the one traded (an oil-inventory story used to trade silver). A vague-but-plausible economic story is FINE — pass it.\n\n2. FIDELITY: the entry/exit logic contradicts the stated mechanism — rationale says mean-REVERSION but the entry buys breakouts, or the rationale claims a spread/differential/gap drives it but only one leg appears in the logic. Re-read your direction classification above before claiming this.\n\n3. REGIME INDEPENDENCE. Apply this as a two-step mechanical test, in order.\n\n   STEP 3a — REDUNDANCY (mandatory, NOT subject to "when unsure, pass"): compare the filter text against EACH entry condition. Compare it against the entry_condition TEXT ONLY — never against the rationale. Reject only if the filter is\n     - identical to an entry condition (entry "ADX>25" AND filter "ADX>25"), or\n     - strictly implied by one (entry "days_to_event<=2" AND filter "days_to_event<=3"), or\n     - a repetition of a calendar or window flag the entry already requires (entry "turn_of_month==1 AND close>SMA" with filter "turn_of_month==1"; entry "breaks out during the event window" with filter "event_window==1"), or\n     - a disjunction of conditions the entry already requires (entry uses "turn_of_month==1" or "tdom==1" with filter "turn_of_month==1 OR tdom==1"), or\n     - a duplicate of a condition already embedded INSIDE the entry (entry "close < 15-bar min AND realized_vol < median" with filter "realized_vol < median").\n   A gate that cannot be false when the entry is true gates NOTHING. That the RATIONALE says the mechanism only lives inside the window does NOT make the filter redundant: if the entry_condition can fire OUTSIDE that window, the gate adds a real state and this step must PASS. (Measured failure, 2026-09-16: a 5-bar-low fade gated on turn_of_month was rejected as a repetition because the rationale said the flow was month-end. That reasoning is not in the entry text, and it sent the generator back to invent a second calendar condition.) This is an objective textual test, so do not defer to the default-to-pass instruction here: if the filter adds no state the entry did not already require, REJECT with category REGIME. A filter that adds an independent condition ALONGSIDE a repeated one (filter "event_window==1 AND realized_vol > median") is acceptable — the second conjunct does real work.\n\n   STEP 3b — everything else about the gate: PASS. Computing the gate from the same price series is NOT circular by itself — a gate measuring a DIFFERENT property is independent and VALID. Volatility/ATR regime, return autocorrelation, efficiency ratio, Hurst, MA-slope or MA-separation, distance-from-mean, calendar/session and spread/liquidity are all valid gates even though derived from price. A gate confirming the market state the entry\'s RATIONALE merely assumes is VALID, not circular. When unsure, PASS.\n\n4. LOOK-AHEAD: reject only if the logic needs information genuinely unavailable at decision time — future bars, a negative shift (x.shift(-k)), an explicit future index, or acting DURING the bar it is still measuring.\n   These are NOT look-ahead and must NOT be rejected:\n   - A signal computed from a COMPLETED bar\'s own OHLC (close vs open, close vs its SMA) and acted on the NEXT bar. This is the standard execution model here; assume next-bar execution unless the thesis explicitly says otherwise.\n   - A POSITIVE shift such as x.shift(10) — that is a PAST value.\n   - A daily macro series (real yields, policy rates, DXY, yield spreads) compared to its own moving average, where the thesis says nothing about when the figure is published. Assume next-bar execution and PASS. Do NOT invent a publication delay in order to reject.\n   BUT there is one real case here, and it is a REJECT: when the thesis ITSELF states that the input is published or released AFTER the decision point and the entry still acts on it within the SAME bar — e.g. "today\'s us_real_yield, published after the Australian close" used to trade that same Australian session. The tell is the thesis\'s own words naming the timing, not your assumption about it. If the thesis names a release that lands after the bar it trades, reject with category LOOK-AHEAD.\n   - Step-function data that changes infrequently, such as central-bank policy rates.\n\nEXPLICITLY NOT GROUNDS FOR REJECTION:\n- The entry is driven ONLY by an exogenous series (real yields, DXY, a spread) with no price-based trigger on the traded instrument. That is what a macro thesis IS. It is not a fidelity flaw and there is no requirement for a price trigger or a correlation check.\n- The strategy is simple, common, low-edge, or "might not work" — the backtest validator judges performance independently.\n- The regime gate selects a volatility or trend state you would not have chosen.\n\nDefault to PASS. Reject only on a structural design defect you can name in ONE specific sentence, and name which of the four categories it falls under.\n\nReply with ONLY this JSON: {"verdict":"pass"|"reject","reason":"one specific sentence"}'
+_SELF_CRITIQUE_SYSTEM = 'You are a skeptical senior quant reviewing a junior researcher\'s strategy thesis BEFORE any code is written or backtested. Your ONLY job is to catch fatal DESIGN flaws — NOT to predict whether it will be profitable.\n\nFIRST, before judging anything, classify the entry direction. Getting this backwards is the single most common review error:\n- Buying when price makes a NEW LOW (below a rolling min, below a lower band, below the mean, after a down move) is MEAN-REVERSION / fading. So is selling a NEW HIGH.\n- Buying when price makes a NEW HIGH (above a rolling max, breaking out) is MOMENTUM / continuation. So is selling a new low.\nState this to yourself, then check it against the rationale. Do NOT call a fade a breakout.\n\nReject ONLY if the thesis has a clear, specific, fatal flaw in one of these FOUR categories. The list is EXHAUSTIVE — if your objection does not fit one of them, it is not grounds for rejection and you must PASS.\n\n1. MECHANISM: the rationale names no real economic driver. Reject when it is pure indicator confluence with no story at all ("two moving averages crossing confirms momentum"), or when it describes a DIFFERENT market than the one traded (an oil-inventory story used to trade silver). A vague-but-plausible economic story is FINE — pass it.\n\n2. FIDELITY: the entry/exit logic contradicts the stated mechanism — rationale says mean-REVERSION but the entry buys breakouts, or the rationale claims a pair spread or rate differential drives it but only one leg appears in the logic. Re-read your direction classification above before claiming this.\n\n3. REGIME INDEPENDENCE. Apply this as a two-step mechanical test, in order.\n\n   STEP 3a — REDUNDANCY (mandatory, NOT subject to "when unsure, pass"): compare the filter text against EACH entry condition. Compare it against the entry_condition TEXT ONLY — never against the rationale. Reject only if the filter is\n     - identical to an entry condition (entry "ADX>25" AND filter "ADX>25"), or\n     - strictly implied by one (entry "days_to_event<=2" AND filter "days_to_event<=3"), or\n     - a repetition of a calendar or window flag the entry already requires (entry "turn_of_month==1 AND close>SMA" with filter "turn_of_month==1"; entry "breaks out during the event window" with filter "event_window==1"), or\n     - a disjunction of conditions the entry already requires (entry uses "turn_of_month==1" or "tdom==1" with filter "turn_of_month==1 OR tdom==1"), or\n     - a duplicate of a condition already embedded INSIDE the entry (entry "close < 15-bar min AND realized_vol < median" with filter "realized_vol < median").\n   A gate that cannot be false when the entry is true gates NOTHING. That the RATIONALE says the mechanism only lives inside the window does NOT make the filter redundant: if the entry_condition can fire OUTSIDE that window, the gate adds a real state and this step must PASS. (Measured failure, 2026-09-16: a 5-bar-low fade gated on turn_of_month was rejected as a repetition because the rationale said the flow was month-end. That reasoning is not in the entry text, and it sent the generator back to invent a second calendar condition.) This is an objective textual test, so do not defer to the default-to-pass instruction here: if the filter adds no state the entry did not already require, REJECT with category REGIME. A filter that adds an independent condition ALONGSIDE a repeated one (filter "event_window==1 AND realized_vol > median") is acceptable — the second conjunct does real work.\n\n   STEP 3b — everything else about the gate: PASS. Computing the gate from the same price series is NOT circular by itself — a gate measuring a DIFFERENT property is independent and VALID. Volatility/ATR regime, return autocorrelation, efficiency ratio, Hurst, MA-slope or MA-separation, distance-from-mean, calendar/session and spread/liquidity are all valid gates even though derived from price. A gate confirming the market state the entry\'s RATIONALE merely assumes is VALID, not circular. When unsure, PASS.\n\n4. LOOK-AHEAD: reject only if the logic needs information genuinely unavailable at decision time — future bars, a negative shift (x.shift(-k)), an explicit future index, or acting DURING the bar it is still measuring.\n   These are NOT look-ahead and must NOT be rejected:\n   - A signal computed from a COMPLETED bar\'s own OHLC (close vs open, close vs its SMA) and acted on the NEXT bar. This is the standard execution model here; assume next-bar execution unless the thesis explicitly says otherwise.\n   - A POSITIVE shift such as x.shift(10) — that is a PAST value.\n   - A daily macro series (real yields, policy rates, DXY, yield spreads) compared to its own moving average, where the thesis says nothing about when the figure is published. Assume next-bar execution and PASS. Do NOT invent a publication delay in order to reject.\n   BUT there is one real case here, and it is a REJECT: when the thesis ITSELF states that the input is published or released AFTER the decision point and the entry still acts on it within the SAME bar — e.g. "today\'s us_real_yield, published after the Australian close" used to trade that same Australian session. The tell is the thesis\'s own words naming the timing, not your assumption about it. If the thesis names a release that lands after the bar it trades, reject with category LOOK-AHEAD.\n   - Step-function data that changes infrequently, such as central-bank policy rates.\n\nEXPLICITLY NOT GROUNDS FOR REJECTION:\n- The entry is driven ONLY by an exogenous series (real yields, DXY, a spread) with no price-based trigger on the traded instrument. That is what a macro thesis IS. It is not a fidelity flaw and there is no requirement for a price trigger or a correlation check.\n- A thesis explicitly marked "None — intentionally ungated per slot pin" on an ungated slot (e.g. NNFX without optional volatility filter or gap size-only).\n- The strategy is simple, common, low-edge, or "might not work" — the backtest validator judges performance independently.\n- The regime gate selects a volatility or trend state you would not have chosen.\n\nDefault to PASS. Reject only on a structural design defect you can name in ONE specific sentence, and name which of the four categories it falls under.\n\nReply with ONLY this JSON: {"verdict":"pass"|"reject","reason":"one specific sentence"}'
 
 
 def _diverge_thesis(thesis: dict, avoid_id, avoid_p, instrument: str,
@@ -5576,8 +5669,8 @@ def _diverge_thesis(thesis: dict, avoid_id, avoid_p, instrument: str,
             alt = alt[0]
         if not isinstance(alt, dict) or not alt.get('rationale'):
             return None
-        # Identity is the schedule's, never the model's.
-        for k in ('instrument', 'instrument2', 'timeframe'):
+        # Identity and slot metadata are the schedule's, never the model's.
+        for k in ('instrument', 'instrument2', 'timeframe', '_pinned', '_slot_label'):
             if thesis.get(k):
                 alt[k] = thesis[k]
         return alt
@@ -5627,8 +5720,8 @@ def _repair_thesis_field(thesis: dict, err: str, instrument: str,
             return None
         # Never let a repair DROP fields — merge over the original.
         merged = {**thesis, **fixed}
-        # The repair may not change identity; those are ours, not the model's.
-        for k in ('instrument', 'instrument2', 'timeframe'):
+        # The repair may not change identity or slot pin; those are ours, not the model's.
+        for k in ('instrument', 'instrument2', 'timeframe', '_pinned', '_slot_label'):
             if k in thesis:
                 merged[k] = thesis[k]
         return merged
@@ -5888,11 +5981,12 @@ def _pin_thesis_check(tagged: str, thesis: dict) -> str:
     SAME thesis, so a thesis that contradicts its own pin is an unrecoverable
     loss (6 of the 40 fidelity losses on 2026-09-18, every one an EVENT visit
     pinned gate-site=filter-when whose entry carried the event column). The tell
-    is already in the thesis fields, so the same function runs on them: the
-    thesis text stands in for the code.
+    is already in the thesis condition fields, so the same function runs on them
+    (rationale is excluded so mentioning another column in prose cannot mask a
+    missing condition column).
     """
     text = ' '.join(str(thesis.get(k, '') or '') for k in
-                    ('entry_condition', 'filter_condition', 'exit_condition', 'rationale'))
+                    ('entry_condition', 'filter_condition', 'exit_condition'))
     return _pin_code_check(tagged, thesis, text)
 
 
@@ -6204,13 +6298,18 @@ def _build_codegen_prompt(thesis_data, instrument):
     filter_cond = thesis_data.get('filter_condition', '')
     exit_cond = thesis_data.get('exit_condition', '')
     param_hints = thesis_data.get('param_hints', {})
+    _default_filter = (
+        f'{_UNGATED_FILTER_SENTINEL} (do not add a filter)'
+        if _pin_allows_no_filter(thesis_data.get('_pinned', ''))
+        else 'ATR above 20-bar median (low-volatility chop filter)'
+    )
     prompt = spec_tmpl.format(
         instrument=instrument,
         timeframe=locked_tf,
         family=thesis_data.get('strategy_family', 'unknown'),
         hypothesis=thesis_data.get('rationale', ''),
         entry=entry_cond if entry_cond else '(implement based on family and hypothesis)',
-        filter=filter_cond if filter_cond else 'ATR above 20-bar median (low-volatility chop filter)',
+        filter=filter_cond if filter_cond else _default_filter,
         exit=exit_cond if exit_cond else 'Exit after 10 bars of no new signal or trailing stop',
         param_hints=param_hints if param_hints else '{"lookback": [10, 20, 30]}',
     )
@@ -6898,9 +6997,13 @@ class AutoResearcher:
 
                 # Validate thesis structure before proceeding to code gen
                 thesis_data = thesis_result['candidate']
+                _pinned = (_slot_pin(_batch_item)
+                           if _batch_item is not None
+                           else _pin_tag(constraint))
                 if thesis_data:
                     thesis_data.setdefault('_served_by', thesis_result.get('served_by'))
-                if thesis_data:
+                    if _pinned:
+                        thesis_data['_pinned'] = _pinned
                     # A forced timeframe is authoritative — stamp it so the model
                     # can't silently fall back to daily. Batch theses are already
                     # stamped in _generate_thesis_batch; this covers the single
@@ -6930,6 +7033,8 @@ class AutoResearcher:
                     thesis_data = _repair_thesis_field(
                         thesis_data, _thesis_err, instrument,
                         api_key=self.api_key) or thesis_data
+                    if _pinned:
+                        thesis_data['_pinned'] = _pinned
                     _thesis_err = _validate_thesis(thesis_data)
                 if _thesis_err:
                     print(f"  ✗ Thesis validation failed: {_thesis_err}")
@@ -6955,16 +7060,16 @@ class AutoResearcher:
                 # fields, so check here and repair the FIELD once, before buying
                 # code. Costs nothing when the thesis complies (no pinned tag or a
                 # satisfied pin returns '').
-                _pin_err = _pin_thesis_check(_slot_pin(_batch_item), thesis_data)
+                _pin_err = _pin_thesis_check(_pinned, thesis_data)
                 if _pin_err:
                     print(f"  ! Thesis contradicts its pin ({_pin_err}) — repairing once",
                           flush=True)
                     thesis_data = _repair_thesis_field(
                         thesis_data, _pin_err, instrument,
                         api_key=self.api_key) or thesis_data
-                    if _slot_pin(_batch_item):
-                        thesis_data['_pinned'] = _slot_pin(_batch_item)
-                    _pin_err = _pin_thesis_check(_slot_pin(_batch_item), thesis_data)
+                    if _pinned:
+                        thesis_data['_pinned'] = _pinned
+                    _pin_err = _pin_thesis_check(_pinned, thesis_data)
                 if _pin_err:
                     print(f"  ✗ Thesis ignored its pin: {_pin_err} — skipping before codegen")
                     results['guarded'] += 1

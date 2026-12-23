@@ -79,7 +79,6 @@ def test_no_forced_family_loses_a_slot(monkeypatch, steer):
     assert after.count('directed') == 2
     assert after.count('creative') == before.count('creative') - 2
     # and every non-creative slot is untouched, position by position
-    base = _render.__wrapped__ if hasattr(_render, '__wrapped__') else None
     for k, (b, a) in enumerate(zip(before, after)):
         if b in ('forced', 'wild'):
             assert a == b, f'slot {k} changed from {b} to {a}'
@@ -126,6 +125,18 @@ def test_non_day_family_keeps_its_rotated_timeframe(monkeypatch, tmp_path):
     for inst, c, wild, i, detector, tf in _render():
         if c == ar._MECH_CONSTRAINTS['cross-market']:
             assert tf == before[i]   # unchanged by the swap
+
+
+def test_non_day_directed_slot_keeps_a_detector_when_converting_standard_6_or_8(monkeypatch, tmp_path):
+    p = tmp_path / 's.json'
+    p.write_text(json.dumps({'boost': ['trend'], 'damp': 'x', 'n': 99}))
+    monkeypatch.setattr(ar, '_STEER_FAMILIES_PATH', str(p))
+    monkeypatch.setenv('DIRECTED_SLOTS', '1')
+    for off in range(len(ar._STANDARD_CONSTRAINTS)):
+        sched = ar._build_batch_schedule(INSTRUMENTS, MAX_ITER, 0,
+                                         academic_offset=0, creative_offset=off)
+        directed = [s for s in sched if s[1] == ar._MECH_CONSTRAINTS['trend']]
+        assert directed and all(s[4] is not None for s in directed), (off, directed)
 
 
 @pytest.mark.parametrize('payload', ['', 'not json', '{}', '{"boost": []}',

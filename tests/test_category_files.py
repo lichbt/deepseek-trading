@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import auto_research as ar
 
-CATEGORIES = ['macro', 'calendar', 'event', 'pair', 'asset', 'standard', 'wild', 'gap']
+CATEGORIES = ['macro', 'calendar', 'event', 'pair', 'asset', 'standard', 'wild', 'gap', 'nnfx', 'academic']
 
 
 class TestCategoryFiles:
@@ -22,10 +22,13 @@ class TestCategoryFiles:
             assert cat['constraint'], f"{name}.md has empty ## CONSTRAINT"
             assert cat['guidance'], f"{name}.md has empty ## GUIDANCE"
 
-    def test_static_constraints_byte_identical_to_fallback(self):
-        # Static categories: the md CONSTRAINT must equal the inline fallback exactly.
-        for name in ('calendar', 'event', 'wild', 'pair', 'gap', 'nnfx'):
-            assert ar._category_constraint(name) == ar._FALLBACK_CONSTRAINTS[name], name
+    def test_all_constraints_byte_identical_to_fallback(self):
+        # Every category's raw ## CONSTRAINT (including templated macro/asset/academic)
+        # must equal its inline fallback byte-for-byte so fallback never drifts.
+        for name in CATEGORIES:
+            cat = ar._load_category(name)
+            assert cat is not None, name
+            assert cat['constraint'] == ar._FALLBACK_CONSTRAINTS[name], name
 
     def test_standard_list_matches_fallback(self):
         assert ar._category_list('standard') == ar._FALLBACK_STANDARD
@@ -169,11 +172,11 @@ class TestGapCategory:
     def test_constraint_pins_the_size_calibration(self):
         # A fixed ATR multiple is the family's signature failure: |gap_atr| > 1.5
         # is 4 bars in 2,996 on NATGAS, and the first thesis this category ever
-        # generated used exactly that.
+        # generated used exactly that. Must use .abs() so gap-downs trade too.
         c = ar._category_constraint('gap')
         assert 'NEVER A FIXED ATR MULTIPLE' in c
         assert 'FOUR BARS IN ELEVEN YEARS' in c
-        assert 'quantile(0.8)' in c
+        assert 'gap_atr.abs() > gap_atr.abs().rolling(N).quantile(0.8)' in c
 
     def test_constraint_warns_against_stacking_selective_conditions(self):
         # Measured on the first real batch (2026-08-27): the percentile rule cured
