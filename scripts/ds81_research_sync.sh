@@ -14,8 +14,21 @@ rsync -az --delete \
   --exclude '*.db' --exclude '.env' --exclude '.env.*' --exclude '*.log' \
   --exclude '__pycache__/' --exclude '*.pyc' --exclude '.worker.lock' \
   -e "$R" "$ROOT/" "ds81:$REMOTE/"
+SNAP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ds81_research_sync.XXXXXX")"
+trap 'rm -rf "$SNAP_DIR"' EXIT INT TERM
 for db in pipeline.db trials.db macro_data.db; do
-  [ -f "$ROOT/$db" ] && rsync -az -e "$R" "$ROOT/$db" "ds81:$REMOTE/$db"
+  if [ -f "$ROOT/$db" ]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+      sqlite3 "$ROOT/$db" ".timeout 10000" ".backup '$SNAP_DIR/$db'"
+      rsync -az -e "$R" "$SNAP_DIR/$db" "ds81:$REMOTE/$db"
+    else
+      rsync -az -e "$R" "$ROOT/$db" "ds81:$REMOTE/$db"
+    fi
+  fi
 done
 rsync -az -e "$R" "$ROOT/.cache/oanda/" "ds81:$REMOTE/.cache/oanda/"
-echo "synced research code/data snapshot to ds81:$REMOTE"
+# Restart ONLY the Python worker process (never the flock/sh supervisor whose
+# cmdline also contains "scripts/research_worker.py"); ds81_research_worker.sh
+# respawns it cleanly within ~5s with the newly synced modules.
+$R ds81 "pkill -f '^[^ ]*python[^ ]* (-u )?scripts/research_worker\.py\$' || true"
+echo "synced research code/data snapshot to ds81:$REMOTE (worker reloaded)"

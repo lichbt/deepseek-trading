@@ -23,9 +23,14 @@ try:
 except Exception:
     pass
 
+# Worker is strictly stateless with respect to SQLite DBs synced from Mac:
+# prevent macro_fetcher/validator from running DDL or writing FRED updates.
+os.environ.setdefault('RESEARCH_WORKER_READONLY', '1')
+
 PORT = int(os.getenv('RESEARCH_WORKER_PORT', '20229'))
 TOKEN = os.getenv('RESEARCH_WORKER_TOKEN', '')
 CONCURRENCY = max(1, int(os.getenv('RESEARCH_WORKER_CONCURRENCY', '2')))
+MAX_BODY_BYTES = int(os.getenv('RESEARCH_WORKER_MAX_BODY', str(2 * 1024 * 1024)))
 _SLOTS = threading.BoundedSemaphore(CONCURRENCY)
 
 
@@ -46,7 +51,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split('?')[0] == '/health':
-            self._send(200, {'ok': True, 'concurrency': CONCURRENCY})
+            from pipeline_utils import validator_hash
+            self._send(200, {
+                'ok': True,
+                'concurrency': CONCURRENCY,
+                'validator_hash': validator_hash(),
+            })
         else:
             self._send(404, {'error': 'not found'})
 
@@ -58,7 +68,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {'error': 'forbidden'})
             return
         try:
-            raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            try:
+                content_len = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                self._send(400, {'error': 'invalid Content-Length'})
+                return
+            if content_len < 0 or content_len > MAX_BODY_BYTES:
+                self._send(413, {'error': f'payload too large ({content_len} > {MAX_BODY_BYTES})'})
+                return
+            raw = self.rfile.read(content_len)
             data = json.loads(raw.decode('utf-8'))
             candidate = data.get('candidate')
             if not isinstance(candidate, dict):
