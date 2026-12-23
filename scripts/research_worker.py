@@ -308,7 +308,11 @@ class Handler(BaseHTTPRequestHandler):
             with _LOG_LOCK:
                 sys.stderr.write(f'[worker] timeout: {e}\n')
                 sys.stderr.flush()
-            self._send(504, {'error': str(e)})
+            self._send(504, {
+                'error': str(e),
+                'timeout': True,
+                'validator_hash': _current_disk_validator_hash(),
+            })
         except Exception as e:
             with _LOG_LOCK:
                 sys.stderr.write(f'[worker] error: {e}\n{traceback.format_exc()}\n')
