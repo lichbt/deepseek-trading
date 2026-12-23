@@ -50,17 +50,19 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
+          cache-dependency-path: .github/workflows/ci.yml
 
       - name: Install scoped unit-test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install \
-            'pandas>=2.0' 'numpy>=1.24' 'requests>=2.26' 'pyarrow>=14.0' \
-            'pytest>=7.0' 'pytest-xdist>=3.0' 'ruff>=0.8' 'tzdata'
+            'pandas>=2.0' 'numpy>=1.24' 'scipy>=1.11' 'PyYAML>=6.0' \
+            'requests>=2.26' 'pyarrow>=14.0' 'simplefix>=1.0.17' \
+            'pytest>=7.0' 'tzdata'
 
       - name: Run scoped autoresearch & validator unit tests
         run: |
-          pytest -n auto --tb=short -q \
+          pytest --tb=short -q \
             tests/test_remote_validation.py \
             tests/test_validator_hash.py \
             tests/test_codegen_batch.py \

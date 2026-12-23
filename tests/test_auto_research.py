@@ -2148,19 +2148,22 @@ class TestAcademicRecallCategory:
         insts = set(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
         db_path = Path('pipeline.db')
         if db_path.is_file():
-            conn = sqlite3.connect(str(db_path))
             try:
-                has_tbl = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='strategies'"
-                ).fetchone()
-                if has_tbl:
-                    insts.update(
-                        r[0] for r in conn.execute(
-                            'SELECT DISTINCT instrument FROM strategies WHERE instrument IS NOT NULL'
+                conn = sqlite3.connect(f'{db_path.resolve().as_uri()}?mode=ro', uri=True)
+                try:
+                    has_tbl = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='strategies'"
+                    ).fetchone()
+                    if has_tbl:
+                        insts.update(
+                            r[0] for r in conn.execute(
+                                'SELECT DISTINCT instrument FROM strategies WHERE instrument IS NOT NULL'
+                            )
                         )
-                    )
-            finally:
-                conn.close()
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                pass
         assert insts, 'instrument pool must not be empty'
         for inst in sorted(insts):
             pool = ar._academic_anomalies_for(inst)
