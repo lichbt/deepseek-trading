@@ -11,7 +11,7 @@
          longer running). This closes that exposure on a timer instead of
          relying on someone remembering to run the script by hand.
 
-         Install:  cp com.lich.flattenorphans.plist ~/Library/LaunchAgents/
+         Install:  cp launchd/com.lich.flattenorphans.plist ~/Library/LaunchAgents/
                    launchctl load ~/Library/LaunchAgents/com.lich.flattenorphans.plist -->
     <key>ProgramArguments</key>
     <array>

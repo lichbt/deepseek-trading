@@ -29,6 +29,8 @@ pipeline.db
 # Local secrets — NEVER commit
 .env
 .env.*
+!.env.example
+!.env.zeabur.example
 .ctrader_tokens.json
 
 # Live broker position state — per-host, never shipped in the image (a fresh
@@ -137,3 +139,10 @@ jhj.env1
 .exploit_rotation
 
 reports/book_snapshot.db
+reports/book_state.json
+reports/passed_sleeves.html
+
+# Scratch / evaluation outputs & runtime research status — never commit
+.hermes-shared/
+.auto-research-status.json
+.auto-research-status.txt

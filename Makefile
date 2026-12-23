@@ -1,4 +1,4 @@
-.PHONY: help setup verify validate live clean db-init db-reset test auto-research telegram healthcheck healthcheck
+.PHONY: help setup verify validate live clean db-init db-reset test auto-research telegram healthcheck
 
 help:
 	@echo "Trading Strategy Pipeline - Makefile Commands"
