@@ -5009,7 +5009,28 @@ def _validate_code(code: str) -> tuple:
     if 'ta.trend.williams' in code_clean:
         return ('use ta.momentum.williams_r', code)
 
+    lint_err = _ruff_error(code_clean)
+    if lint_err:
+        return (f'ruff lint: {lint_err}', code)
+
     return (None, code_clean)
+
+def _ruff_error(code: str) -> str:
+    """Return ruff F/E9 diagnostics for generated code, or '' when clean/missing."""
+    import shutil
+    import subprocess
+    exe = shutil.which('ruff')
+    if not exe:
+        return ''
+    try:
+        p = subprocess.run(
+            [exe, 'check', '--isolated', '--select', 'F,E9', '--ignore', 'F401',
+             '--no-cache', '-'],
+            input=code, text=True, capture_output=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return p.stdout.strip()[:400] if p.returncode else ''
 
 
 def _infer_archetype(code: str, declared: str = 'standard') -> str:
@@ -7148,28 +7169,23 @@ class AutoResearcher:
                     print(f"  ! Code issue: {code_err}, retrying...")
 
                     # Extract the specific broken line for targeted feedback
+                    _is_bool_err = '"and"/"or"' in code_err or 'mixed "&"' in code_err
                     broken_line_example = ''
                     _lnum_match = re.search(r'line (\d+):', code_err) if 'line' in code_err else None
                     if _lnum_match:
                         _lnum = int(_lnum_match.group(1)) - 1
                         _code_lines = candidate['code'].split('\n')
                         if 0 <= _lnum < len(_code_lines):
-                            broken_line_example = (
-                                f"\nBROKEN LINE {_lnum+1}: {_code_lines[_lnum].strip()}\n"
-                                f"FIXED EXAMPLE: replace every ` and ` with ` & ` and every ` or ` with ` | `\n"
-                                f"  BAD:  long_signal = long_entry and uptrend and vol_ok\n"
-                                f"  GOOD: long_signal = (long_entry) & (uptrend) & (vol_ok)\n"
-                            )
+                            broken_line_example = f"\nBROKEN LINE {_lnum+1}: {_code_lines[_lnum].strip()}\n"
+                            if _is_bool_err:
+                                broken_line_example += (
+                                    "FIXED EXAMPLE: replace every ` and ` with ` & ` and every ` or ` with ` | `\n"
+                                    "  BAD:  long_signal = long_entry and uptrend and vol_ok\n"
+                                    "  GOOD: long_signal = (long_entry) & (uptrend) & (vol_ok)\n"
+                                )
 
-                    fix_prompt = f"""The previous code had this error: {code_err}
-{broken_line_example}
-BROKEN CODE (fix ALL occurrences of 'and'/'or' between pandas Series):
-{candidate['code']}
-
-THESIS (DO NOT CHANGE):
-- Strategy Family: {strategy_family}
-- Rationale: {rationale}
-
+                    if _is_bool_err:
+                        fix_guidance = """BROKEN CODE (fix ALL occurrences of 'and'/'or' between pandas Series):
 CRITICAL FIX REQUIRED — For every line that combines pandas Series with boolean logic:
   REPLACE every Python `and` with `&` (wrapped in parentheses)
   REPLACE every Python `or` with `|` (wrapped in parentheses)
@@ -7180,6 +7196,22 @@ Examples:
   GOOD: entry = (rsi < 30) & (close > ema)         → correct
   BAD:  sig = long_entry and uptrend and vol_ok     → ValueError
   GOOD: sig = (long_entry) & (uptrend) & (vol_ok)  → correct"""
+                    else:
+                        fix_guidance = """BROKEN CODE (fix exactly the reported error, change nothing else):
+The code is linted with ruff (F/E9: syntax errors, undefined names, duplicate definitions,
+unused locals). Define every variable/name you use, fix the reported diagnostic directly,
+and keep the strategy logic identical."""
+
+                    fix_prompt = f"""The previous code had this error: {code_err}
+{broken_line_example}
+{fix_guidance}
+
+BROKEN CODE:
+{candidate['code']}
+
+THESIS (DO NOT CHANGE):
+- Strategy Family: {strategy_family}
+- Rationale: {rationale}"""
 
                     fix_result = generate_code_via_openrouter(
                         fix_prompt,

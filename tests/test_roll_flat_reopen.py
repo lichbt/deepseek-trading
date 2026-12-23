@@ -77,6 +77,9 @@ def wired(monkeypatch, tmp_path):
     the DECISION, not about the data feed."""
     monkeypatch.setattr(fr, 'STATE_FILE', str(tmp_path / 'state.json'))
     monkeypatch.setattr(fr, 'HALT_FILE', str(tmp_path / 'halt.json'))
+    # Pin the venue: another test module sets os.environ VENUE=fix at import,
+    # which turns _refresh_marks on and makes the fake _Ad (no .fix) crash.
+    monkeypatch.setattr(fr, 'VENUE', 'ctrader')
     monkeypatch.setattr(fr, 'min_lot_implied_risk',
                         lambda *a, **k: (10, (10, 10), 0.004))
     monkeypatch.setattr(fr, 'size_units', lambda *a, **k: (10, (10, 10)))
@@ -386,9 +389,8 @@ class TestTheGateRunsOnTheFillNotTheReference:
         assert state['nas100_x']['stop'] == pytest.approx(98.0)
 
     def test_an_adapter_without_position_entry_is_untouched(self, wired, sleeve):
-        """VENUE=fix is the default and the documented rollback, and FixAdapter
-        has no position_entry. The re-check must be inert there, not an
-        AttributeError that skips the sleeve."""
+        """An adapter with no position_entry (e.g. FixAdapter) must leave the
+        re-check inert, not raise AttributeError that skips the sleeve."""
         state = {'nas100_x': self._carried()}
         ad = _Ad()
         wired(sleeve, state, 1, ad)
