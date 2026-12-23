@@ -6784,7 +6784,7 @@ class AutoResearcher:
                         "  statistical:  a distributional property — z-score, RSI extreme, dispersion\n"
                         "  risk-factor:  a MACRO driver — rates, real yields, the dollar, carry\n\n"
                         "CRITICAL: ALL conditions must use the SAME single timeframe. "
-                        "Do NOT mix D/H4/W/H1 — pick one timeframe and use it for everything.\n\n"
+                        "Do NOT mix W/D/H4/H1/M30 — pick one timeframe and use it for everything.\n\n"
                         "CRITICAL: the exit_condition MUST reference the SAME quantity the entry is "
                         "built on, so the exit expresses the thesis ENDING rather than merely elapsing. "
                         "A bare bar count ('exit after N bars') as the ONLY exit is REJECTED; it is "

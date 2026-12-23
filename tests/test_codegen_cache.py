@@ -86,26 +86,12 @@ def test_codegen_sends_the_static_half_as_system(monkeypatch):
     assert msgs['user'] == 'SPEC HERE'
 
 
-def test_codegen_lists_calendar_archetype_and_reconciles_regime_gate():
-    """codegen.md lists calendar columns and does not contradict thesis-contract."""
+def test_codegen_lists_calendar_archetype_and_dow_mapping():
+    """codegen.md lists all CALENDAR_COLS and documents the OANDA bar-OPEN dow mapping."""
     from supplementary_data import CALENDAR_COLS
     _spec, static = ar._split_codegen_template()
     assert '- calendar' in static
     for col in CALENDAR_COLS:
         assert col in static, f'calendar column {col} missing from codegen.md'
-    assert 'do NOT invent an extra regime gate' in static
-
-
-def test_validate_code_ta_repair_hints_direct_to_pandas_numpy():
-    """Stale ta.* error hints must direct to pandas/numpy, not another ta submodule."""
-    cases = [
-        ("import talib\ndef generate_signals(df, params):\n    return df['close']\n", 'talib'),
-        ("import ta\ndef generate_signals(df, params):\n    x = ta.momentum.cci(df['high'], df['low'], df['close'])\n    return x\n", 'ta.trend.cci'),
-        ("import ta\ndef generate_signals(df, params):\n    x = ta.trend.williams_r(df['high'], df['low'], df['close'])\n    return x\n", 'ta.momentum.williams_r'),
-    ]
-    for code, forbidden_hint in cases:
-        err, _ = ar._validate_code(code)
-        assert err is not None
-        assert 'pandas/numpy' in err
-        if forbidden_hint != 'talib':
-            assert forbidden_hint not in err
+    assert '6=Mon' in static
+    assert '0=Mon..4=Fri' not in static

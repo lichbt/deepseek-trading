@@ -115,11 +115,12 @@ Rules:
   * DIRECTION-AGNOSTIC: the gate classifies market STATE, never picks a direction. `close > sma`
     alone is a long-bias signal, NOT a regime gate. Wrap slopes/separations in abs(); never gate
     on the raw sign of a moving-average comparison.
-  Implement the gate as a boolean Series ANDed into the entry; entries outside the regime must
-  produce 0, not a position.
+  When the thesis specifies a regime gate, implement it as a boolean Series ANDed into the entry;
+  entries outside the regime must produce 0, not a position.
 
-REGIME DETECTOR REFERENCE SNIPPETS — paste the ONE matching block INLINE inside
-generate_signals. These are NOT helper functions: the output contains
+REGIME DETECTOR REFERENCE SNIPPETS — when the thesis Filter specifies one of these
+detectors, paste ONLY the ONE matching block INLINE inside generate_signals (otherwise
+omit these snippets). These are NOT helper functions: the output contains
 generate_signals ONLY, so calling a name like `regime_autocorr(...)` raises
 NameError because no such function is ever defined. Each block computes a Series
 called `regime`; AND `regime <threshold>` into the entry. `df`, `params`, and any
@@ -153,8 +154,8 @@ regime = (df['close'] - df['close'].rolling(50).mean()).abs() / atr
 
 These are inline calculations — do NOT use df.rolling(n).apply() equivalents
 (too slow), and do NOT wrap them in a `def`. ADX you compute directly from OHLC.
-Always wrap the regime threshold comparison in a boolean Series and AND it into
-the entry.
+When implementing a regime gate, wrap the regime threshold comparison in a boolean
+Series and AND it into the entry.
 
 - SIGNAL DENSITY (critical): the strategy MUST fire at least 15-30 signals per year of data.
   If your first-attempt threshold produces fewer signals, LOOSEN it (e.g. autocorr > 0.1 not > 0.5,
@@ -170,7 +171,8 @@ Available df columns by archetype (choose one, set "archetype" key in JSON):
               (use when entry/filter depend on interest rates, yields, or CPI;
               reference only the columns listed above — others inject as NaN)
 - session   : above + session ('London','New_York','Asian','Overlap','Closed')
-- calendar  : above + dow (0=Mon..4=Fri), cal_month (1..12), tdom (trading day of month,
+- calendar  : above + dow (bar-OPEN stamp: 6=Mon, 0=Tue, 1=Wed, 2=Thu, 3=Fri; 4/5 empty on
+              FX/index/metals; 0..6 on crypto), cal_month (1..12), tdom (trading day of month,
               1-indexed), tdom_left (trading days until month end, 1=last), turn_of_month
               (1 in first 3 + last trading day) — calendar-derived, look-ahead-safe
 - news      : above + days_to_event, days_since_event (calendar days, capped 60),
