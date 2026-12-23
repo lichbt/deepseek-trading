@@ -107,6 +107,28 @@ class TestExitCodes:
         _write(log, [_rec(now, 5000)])
         assert tb.main(['--log', str(log), '--cap', '4000', '--cap-usd', '0', '--status']) == 0
 
+    def test_fast_path_skips_usage_scan_when_window_closed_or_caps_zero(self, tmp_path, monkeypatch):
+        """Do not parse 100+ MB usage.jsonl during window holds or uncapped runs,
+        while still scanning when --status explicitly asks for usage numbers."""
+        calls = {'n': 0}
+
+        def spy_tokens_since(*a, **k):
+            calls['n'] += 1
+            return (123, 1, 0.01, 0)
+
+        monkeypatch.setattr(tb, 'tokens_since', spy_tokens_since)
+        monkeypatch.setattr(tb, 'weekend_full_day', lambda: False)
+        monkeypatch.setattr(tb, 'in_run_window', lambda w, n: (False, 'closed'))
+        assert tb.main(['--log', str(tmp_path / 'u.jsonl'), '--cap', '4000', '--cap-usd', '10']) == 1
+        assert calls['n'] == 0
+
+        monkeypatch.setattr(tb, 'in_run_window', lambda w, n: (True, 'open'))
+        assert tb.main(['--log', str(tmp_path / 'u.jsonl'), '--cap', '0', '--cap-usd', '0']) == 0
+        assert calls['n'] == 0
+
+        assert tb.main(['--log', str(tmp_path / 'u.jsonl'), '--cap', '0', '--cap-usd', '0', '--status']) == 0
+        assert calls['n'] == 1
+
 
 class TestFailsSafeWithoutEnv:
     """A wiped .env must not silently disable the gate.

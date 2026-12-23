@@ -9,6 +9,7 @@ Usage:
 
 import sqlite3
 import os
+import re
 import json
 import math
 import requests
@@ -40,6 +41,68 @@ CLEAN_ERA_START = os.getenv('CLEAN_ERA_START', '2026-06-30')
 JEV_CATEGORY_MAX = int(os.getenv('JEV_CATEGORY_MAX', '40'))
 JEV_CATEGORY_LOG = os.getenv(
     'JEV_CATEGORY_LOG', str(REPO / '.auto-research-logs' / 'jev_categories.jsonl'))
+
+_VALID_AB_CHAINS = frozenset(('thesis', 'codegen', 'critique'))
+
+
+def active_ab_flags(ab_state: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Return the active generation A/B freeze reasons (empty = not frozen).
+
+    Single source of truth shared by auto_research.py and meta_review.py.
+    Rejects falsey/invalid AB_TEST_CHAIN values (e.g. '0', 'false', typo) and
+    incomplete chain configs missing AB_ARM_CONTROL/AB_ARM_CHALLENGER, matching
+    _ab_chain_arm()'s acceptance rules so a disabled or refused A/B can never
+    permanently freeze meta-review and saturation updates.
+    """
+    reasons: List[str] = []
+    if ab_state:
+        chain = ab_state.get('chain') or 'active'
+        reasons.append(f'AB_STATE({chain})')
+    chain_env = os.environ.get('AB_TEST_CHAIN', '').strip().lower()
+    if (chain_env in _VALID_AB_CHAINS
+            and os.environ.get('AB_ARM_CONTROL', '').strip()
+            and os.environ.get('AB_ARM_CHALLENGER', '').strip()
+            and os.environ.get('AB_TEST_FINGERPRINT', '0').strip() != '1'):
+        flag = f'AB_TEST_CHAIN={chain_env}'
+        if not any(r.startswith('AB_STATE(') for r in reasons):
+            reasons.append(flag)
+    if os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() == '1':
+        reasons.append('AB_TEST_NOVELTY_AVOID=1')
+    if os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1':
+        reasons.append('AB_TEST_THESIS_QUALITY=1')
+    if os.environ.get('AB_TEST_FINGERPRINT', '').strip() == '1':
+        reasons.append('AB_TEST_FINGERPRINT=1')
+    return reasons
+
+
+def _load_cli_env() -> None:
+    """Load .env for standalone CLI invocations and refresh provider constants."""
+    global OPENROUTER_API_KEY, BYTEPLUS_BASE, BYTEPLUS_KEY
+    global ALIBABA_BASE, ALIBABA_KEY, DEEPSEEK_BASE, DEEPSEEK_KEY
+    global NINEROUTER_BASE, NINEROUTER_KEY
+    global STEERING_MODELS, META_MODELS, META_MODEL, META_MODEL_FALLBACK
+    global ROLE_MODELS, ROLE_MODEL
+    try:
+        from env_loader import load_env
+        load_env(REPO / '.env')
+    except Exception:
+        pass
+    OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
+    BYTEPLUS_BASE = os.getenv('BYTEPLUS_BASE_URL', '')
+    BYTEPLUS_KEY = os.getenv('BYTEPLUS_API_TOKEN', '')
+    ALIBABA_BASE = os.getenv('ALIBABA_BASE_URL', '')
+    ALIBABA_KEY = os.getenv('ALIBABA_API_TOKEN', '')
+    DEEPSEEK_BASE = os.getenv('DEEPSEEK_BASE_URL', '')
+    DEEPSEEK_KEY = os.getenv('DEEPSEEK_API_TOKEN', '')
+    NINEROUTER_BASE = os.getenv('NINEROUTER_ENDPOINT', '')
+    NINEROUTER_KEY = os.getenv('NINEROUTER_API_KEY', '')
+    STEERING_MODELS = _chain('STEERING_MODELS', _META_MODELS_DEFAULT)
+    META_MODELS = _chain('META_MODELS', '') or STEERING_MODELS
+    META_MODEL = META_MODELS[0]
+    META_MODEL_FALLBACK = META_MODELS[1] if len(META_MODELS) > 1 else META_MODELS[0]
+    ROLE_MODELS = _chain('ROLE_MODELS', 'deepseek:deepseek-v4-pro,alibaba:qwen3.8-max,alibaba:qwen3.7-max,byteplus:deepseek-v4-pro')
+    ROLE_MODEL = ROLE_MODELS[0]
+
 
 def _conversion_trend(days: int = 14) -> List[Dict]:
     """Daily proposed/passed counts for the last `days` days.
@@ -508,10 +571,12 @@ def _classify_gate(status: str) -> str:
     if 'data' in s or 'candles' in s:
         return 'data'
     # The validator has emitted two phrasings across versions — abbreviated
-    # ("IS 0.18 < 0.3", "WF 0.0 < 0.5") and full ("In-sample GT-Score 0.18 ...",
-    # "Walk-forward GT-Score 0.0 ..."). Match BOTH, or older/mixed windows
-    # silently dump real IS/WF failures into 'other' and skew the dominance gate.
-    if s.startswith('fail: is') or ' is ' in s or 'in-sample' in s:
+    # ("IS 0.18 < 0.3", "IS score non-finite", "WF 0.0 < 0.5") and full
+    # ("In-sample GT-Score 0.18 ...", "Walk-forward GT-Score 0.0 ..."). Anchor
+    # the abbreviated IS form so plain English " is " in holdout/drawdown/code
+    # messages cannot hijack them into the IS bucket.
+    if (re.search(r'(?:^|fail:\s*)is(?:\s+score)?\s+(?:[-\d.]|non-finite)', s)
+            or 'in-sample' in s):
         return 'is'
     if 'sparse trades' in s:
         return 'sparse'
@@ -907,9 +972,13 @@ def _tf_baselines() -> Dict[str, tuple]:
     """
     try:
         conn = sqlite3.connect(str(DB_PATH))
+        placeholders = ','.join('?' for _ in _PASSED_STATUSES)
         rows = conn.execute(
-            "SELECT timeframe, COUNT(*), SUM(status='passed') FROM strategies "
-            "WHERE created_at >= ? GROUP BY timeframe", (HONEST_ERA_START,)).fetchall()
+            f"SELECT timeframe, COUNT(*), "
+            f"SUM(CASE WHEN status IN ({placeholders}) THEN 1 ELSE 0 END) "
+            f"FROM strategies WHERE created_at >= ? GROUP BY timeframe",
+            (*_PASSED_STATUSES, HONEST_ERA_START),
+        ).fetchall()
         conn.close()
         return {tf: (passed or 0, total or 0) for tf, total, passed in rows if tf}
     except Exception:
@@ -1099,11 +1168,17 @@ def _build_llm_prompt(analysis: Dict, current_directive: Optional[str]) -> str:
 def generate_rule_based_directive(analysis: Dict) -> str:
     """Rule-based fallback when LLM is unavailable or fails."""
     if 'error' in analysis or 'message' in analysis:
-        return "- All archetypes allowed.\n- Try mean-reversion on EUR/USD with RSI.\n- Explore H4 timeframe."
+        return (
+            "- Keep daily (D) timeframe and test distinct structural drivers across the pool.\n"
+            "- Pair each entry with an independent regime gate and an explicit mechanism exit."
+        )
 
     total = analysis.get('total', 0)
     if total == 0:
-        return "- All archetypes allowed.\n- Try RSI-based mean reversion on EUR/USD.\n- Explore H4 timeframe."
+        return (
+            "- Keep daily (D) timeframe and test distinct structural drivers across the pool.\n"
+            "- Pair each entry with an independent regime gate and an explicit mechanism exit."
+        )
 
     gate_counts = analysis.get('gate_counts', {})
     silence_pct = analysis['regime_silence'] / total if total else 0
@@ -1112,42 +1187,42 @@ def generate_rule_based_directive(analysis: Dict) -> str:
 
     lines = []
 
-    # Use gate failure counts to steer directive
+    # Use gate failure counts to steer directive (aligned with measured daily-TF evidence)
     top_gates = sorted(gate_counts.items(), key=lambda x: -x[1])
     if top_gates and top_gates[0][1] > 0:
         top_gate, top_count = top_gates[0]
         if top_gate == 'sparse' or top_gate == 'wf':
-            lines.append(f"- Sparse trade failures dominant ({top_count}/{total}). Add volatility filter (ATR) and explicit exit rules to increase activity.")
+            lines.append(f"- Walk-forward / sparse-trade failures dominant ({top_count}/{total}). Loosen restrictive entry thresholds on daily (D) bars and use an independent regime gate so signals fire across multiple regimes.")
         elif top_gate == 'holdout':
-            lines.append(f"- Holdout decay dominant ({top_count}/{total}). Prefer mean-reversion over trend-following for better generalization.")
+            lines.append(f"- Holdout decay dominant ({top_count}/{total}). Anchor entries on durable structural/macro/cross-market drivers with mechanism-matched exits rather than curve-fit thresholds.")
         elif top_gate == 'is':
-            lines.append(f"- In-sample failures dominant ({top_count}/{total}). Simplify param grids to 2-3 key params, avoid overfitting.")
+            lines.append(f"- In-sample failures dominant ({top_count}/{total}). Match each mechanism to the instrument's measured STRUCTURE (autocorrelation, ER, vol clustering) on daily (D) bars.")
         elif top_gate == 'code':
-            lines.append(f"- Code/syntax errors dominant ({top_count}/{total}). Ensure robust signal generation with proper error handling.")
+            lines.append(f"- Code/syntax errors dominant ({top_count}/{total}). Keep generate_signals vectorized, pandas/numpy-only, and free of non-existent columns.")
         elif top_gate == 'duplicate':
-            lines.append(f"- Duplicate fingerprints dominant ({top_count}/{total}). Try different instruments or param ranges.")
+            lines.append(f"- Duplicate fingerprints dominant ({top_count}/{total}). Vary entry primitives, drivers, and lookback scales across instruments.")
         else:
             if silence_pct >= SILENCE_THRESHOLD:
-                lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Switch to H4 timeframe for more trading opportunities.")
+                lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Avoid stacking >2 entry filters and loosen gate thresholds on daily (D) bars.")
             elif low_is_pct >= LOW_IS_THRESHOLD:
-                lines.append(f"- Low IS scores ({analysis['low_is']}/{total}). Use simpler models with fewer parameters.")
+                lines.append(f"- Low IS scores ({analysis['low_is']}/{total}). Align entry mechanics with measured instrument structure and use clean mechanism exits.")
             elif decay_pct >= DECAY_THRESHOLD:
-                lines.append(f"- Holdout decay ({analysis['decay']}/{total}). Prefer mean-reversion strategies over trend-following.")
+                lines.append(f"- Holdout decay ({analysis['decay']}/{total}). Favor economically grounded regime-gated edges over fragile threshold tuning.")
     else:
         if silence_pct >= SILENCE_THRESHOLD:
-            lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Use shorter timeframes or add volatility filters.")
+            lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Loosen gate thresholds on daily (D) bars so strategies trade across regimes.")
         elif low_is_pct >= LOW_IS_THRESHOLD:
-            lines.append(f"- Low IS scores ({analysis['low_is']}/{total}). Simplify indicator combinations.")
+            lines.append(f"- Low IS scores ({analysis['low_is']}/{total}). Simplify indicator combinations and match measured instrument structure.")
         elif decay_pct >= DECAY_THRESHOLD:
-            lines.append(f"- Holdout decay ({analysis['decay']}/{total}). Prefer mean-reversion strategies.")
+            lines.append(f"- Holdout decay ({analysis['decay']}/{total}). Focus on regime-gated structural drivers with clear exits.")
 
     # WF score guidance
     avg_wf = analysis.get('avg_wf', 0)
     if avg_wf < 0.05:
-        lines.append(f"- Avg WF score {avg_wf:.4f} very low; try strategies that trade more frequently (every 5-15 bars).")
+        lines.append(f"- Avg WF score {avg_wf:.4f} very low; target strategies that generate steady multi-regime daily (D) trade counts.")
 
     if not lines:
-        lines.append("- All archetypes allowed; try mean-reversion on EUR/USD or carry-trade on GBP/JPY.")
+        lines.append("- Keep daily (D) timeframe and explore diverse structural, macro, and cross-market mechanisms.")
 
     return '\n'.join(lines)
 
@@ -1173,8 +1248,12 @@ def update_research_phase(directive: str) -> bool:
         return False
 
     content  = target.read_text()
-    start_idx = content.find(start_marker) + len(start_marker)
-    end_idx   = content.find(end_marker)
+    start_pos = content.find(start_marker)
+    start_idx = start_pos + len(start_marker)
+    end_idx   = content.find(end_marker, start_idx)
+    if start_pos < 0 or end_idx < start_idx:
+        print(f'ERROR: RESEARCH_PHASE_END marker missing or out of order in {target.name}')
+        return False
 
     new_content = (
         content[:start_idx]
@@ -1182,7 +1261,18 @@ def update_research_phase(directive: str) -> bool:
         + content[end_idx:]
     )
 
-    target.write_text(new_content)
+    tmp = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(new_content)
+        os.replace(tmp, target)
+    except Exception as e:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        print(f'ERROR: failed to write {target.name}: {e}')
+        return False
     print(f'  ✓ Research phase written to {target.name}')
     return True
 
@@ -1835,14 +1925,13 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
     """
     print(f'[Meta-Review] {datetime.now().isoformat()}')
 
-    # Belt-and-braces with the caller-side freeze in auto_research: a chain A/B pins the
-    # research directives, because this function rewrites the <!-- RESEARCH_PHASE --> block
-    # that every thesis prompt splices in. Guarding here too covers the manual
-    # `python meta_review.py` path, which bypasses the loop entirely.
-    if (os.environ.get('AB_TEST_CHAIN', '').strip()
-            or os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1'):
-        print('  FROZEN — a generation A/B is active; the research directives must not '
-              'move mid-experiment. No directive written.')
+    # Belt-and-braces with the caller-side freeze in auto_research: an active A/B
+    # pins the research directives because this function rewrites the
+    # <!-- RESEARCH_PHASE --> block that every thesis prompt splices in.
+    ab_reasons = active_ab_flags()
+    if ab_reasons:
+        print(f'  FROZEN ({", ".join(ab_reasons)}) — a generation A/B is active; '
+              'the research directives must not move mid-experiment. No directive written.')
         return ''
 
     # Saturation damp rides every meta-review, even when the directive itself is
@@ -1922,12 +2011,12 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
         directive = '\n'.join([div] + keep)
         print(f'  + diversity steer: {div[:72]}...')
 
-    # Step 6: Update program.md
+    # Step 6: Update research phase block (thesis.md primary, program.md fallback)
     if update_research_phase(directive):
-        print(f'  ✓ program.md updated')
+        print(f'  ✓ Research phase updated')
         print(f'  New directive: {directive[:80]}...')
     else:
-        print('  ✗ Failed to update program.md')
+        print('  ✗ Failed to update research phase')
 
     # Step 7: (advisory) Propose a Role-section revision IF a systematic failure
     # pattern PERSISTS across multiple batches. Propose-only — never auto-applied.
@@ -1976,6 +2065,7 @@ def run_role_proposal(force: bool = True) -> Optional[Dict]:
 
 if __name__ == '__main__':
     import sys
+    _load_cli_env()
     if '--apply-role-proposal' in sys.argv:
         # Optional explicit path after the flag
         idx = sys.argv.index('--apply-role-proposal')

@@ -265,10 +265,13 @@ def test_both_spellings_of_the_wf_gate_route_the_same(tmp_path, monkeypatch):
     GT-Score 0.4210 < 0.5" for the SAME gate. Only the second contained both
     "walk" and "forward", so 22,430 terse ones were filed as research_failed —
     28% of that bucket, and enough to distort every status-partitioned count."""
+    import reason_codes as RC
     verbose = _status_for('FAIL: Walk-forward GT-Score 0.4210 < 0.5', tmp_path, monkeypatch, 'v1')
     terse = _status_for('FAIL: WF 0.4210 < 0.5', tmp_path, monkeypatch, 't1')
     assert verbose == 'walk_forward_failed'
     assert terse == verbose
+    assert RC.classify('walk_forward_failed', 'FAIL: WF 0.4210 < 0.5') == RC.GATE_FAIL_WF
+    assert R.classify('walk_forward_failed', 'FAIL: WF 0.4210 < 0.5') == R.VERDICT
 
 
 def test_a_bare_wf_substring_does_not_hijack_the_status(tmp_path, monkeypatch):

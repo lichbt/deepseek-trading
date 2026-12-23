@@ -47,6 +47,7 @@ ABS_LIMIT=7200      # 2 h absolute backstop
 # aggregate and are safe to truncate. launchd holds the fd in append mode, so an
 # in-place truncate frees the space immediately and writing continues at EOF.
 LAUNCHD_LOG_CAP=$((500 * 1024 * 1024))   # 500 MB per file
+LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-14}"
 cap_launchd_logs() {
     for f in "$LOG_DIR/launchd_stdout.log" "$LOG_DIR/launchd_stderr.log"; do
         [ -f "$f" ] || continue
@@ -56,6 +57,10 @@ cap_launchd_logs() {
             echo "[$(date)] Capped $(basename "$f") (was $((sz/1024/1024)) MB)" >&2
         fi
     done
+    # Prune old per-batch logs so .auto-research-logs doesn't grow unbounded.
+    if [ "$LOG_RETENTION_DAYS" -gt 0 ] 2>/dev/null; then
+        find "$LOG_DIR" -maxdepth 1 -name 'forever_*.log' -mtime "+$LOG_RETENTION_DAYS" -delete 2>/dev/null || true
+    fi
 }
 
 # Load env vars and ensure full PATH
@@ -72,20 +77,46 @@ export HOME="${HOME:-/Users/lich}"
 # AB_DRIVEN_RATIO) here and restart; the harness is still in auto_research.py.
 
 PIDFILE="$LOG_DIR/run_forever.pid"
+LOCKDIR="$LOG_DIR/run_forever.lock"
 
 mkdir -p "$LOG_DIR"
 
-# PID lock: exit immediately if another instance is already running
-if [ -f "$PIDFILE" ]; then
-    existing_pid=$(cat "$PIDFILE")
-    if kill -0 "$existing_pid" 2>/dev/null; then
-        echo "[$(date)] Already running (PID $existing_pid) — exiting duplicate." >&2
-        exit 1
+# Atomic lock via mkdir: exit immediately if another live instance owns it.
+acquire_lock() {
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+        echo $$ > "$LOCKDIR/pid"
+        echo $$ > "$PIDFILE"
+        return 0
     fi
-    rm -f "$PIDFILE"
-fi
-echo $$ > "$PIDFILE"
-trap 'rm -f "$PIDFILE"' EXIT
+    existing_pid=$(cat "$LOCKDIR/pid" 2>/dev/null || cat "$PIDFILE" 2>/dev/null || true)
+    if [ -n "$existing_pid" ] && kill -0 "$existing_pid" 2>/dev/null; then
+        echo "[$(date)] Already running (PID $existing_pid) — exiting duplicate." >&2
+        return 1
+    fi
+    # Stale lock left by a crashed instance: clear and retry once atomically.
+    rm -rf "$LOCKDIR"
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+        echo $$ > "$LOCKDIR/pid"
+        echo $$ > "$PIDFILE"
+        return 0
+    fi
+    echo "[$(date)] Lock contention — exiting duplicate." >&2
+    return 1
+}
+
+cleanup_lock() {
+    if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
+        rm -rf "$LOCKDIR"
+    fi
+    if [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ]; then
+        rm -f "$PIDFILE"
+    fi
+}
+
+acquire_lock || exit 1
+trap cleanup_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "=== Auto Research 24/7 Loop started at $(date) ==="
 echo "Max iter per batch: $MAX_ITER | Target: $TARGET"
@@ -97,9 +128,9 @@ if [ -x "$PROJECT_DIR/scripts/ds81_research_sync.sh" ]; then
 fi
 
 while true; do
-    # Self-terminate if a newer instance has taken ownership of the PID lock
-    if [ -f "$PIDFILE" ] && [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then
-        echo "[$(date)] PID lock owned by another instance — exiting stale loop." >&2
+    # Self-terminate if a newer instance has taken ownership of the lock
+    if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" != "$$" ]; then
+        echo "[$(date)] Lock owned by another instance — exiting stale loop." >&2
         exit 1
     fi
 
@@ -127,34 +158,45 @@ while true; do
 
     echo "[$(date)] Starting batch..." | tee -a "$LOG_FILE"
 
+    # Track the actual batch process (caffeinate -> python) via process
+    # substitution rather than backgrounding `| tee`, so $BATCH_PID is never
+    # `tee` and the watchdog can kill ONLY this batch's process tree.
     PYTHONUNBUFFERED=1 \
     caffeinate -i "$PYTHON" -u "$PROJECT_DIR/auto_research.py" \
         --max-iter "$MAX_ITER" \
         --target "$TARGET" \
-        2>&1 | tee -a "$LOG_FILE" &
+        > >(tee -a "$LOG_FILE") 2>&1 &
     BATCH_PID=$!
+
+    kill_batch_tree() {
+        pkill -P "$BATCH_PID" 2>/dev/null || true
+        kill "$BATCH_PID" 2>/dev/null || true
+        sleep 2
+        pkill -9 -P "$BATCH_PID" 2>/dev/null || true
+        kill -9 "$BATCH_PID" 2>/dev/null || true
+    }
 
     # Watchdog: kill the batch only when it HANGS. A hung batch (stuck network
     # call) stops writing the log; a slow-but-progressing batch keeps writing.
     # Kill on STALE_LIMIT of log silence, or ABS_LIMIT total as a backstop.
-    # pkill matches the python invocation — backgrounded-pipeline PIDs are
-    # unreliable to kill directly.
     (
         batch_started=$(date +%s)
         while kill -0 "$BATCH_PID" 2>/dev/null; do
-            sleep 120
+            sleep 120 &
+            SLEEP_PID=$!
+            wait "$SLEEP_PID" 2>/dev/null || break
             now=$(date +%s)
             if [ -f "$LOG_FILE" ]; then
                 last_mod=$(stat -f %m "$LOG_FILE" 2>/dev/null || echo "$batch_started")
                 if [ $((now - last_mod)) -gt "$STALE_LIMIT" ]; then
                     echo "[$(date)] Watchdog: no log output for ${STALE_LIMIT}s — batch hung, killing." | tee -a "$LOG_FILE"
-                    pkill -f "auto_research.py --max-iter" 2>/dev/null
+                    kill_batch_tree
                     break
                 fi
             fi
             if [ $((now - batch_started)) -gt "$ABS_LIMIT" ]; then
                 echo "[$(date)] Watchdog: batch exceeded ${ABS_LIMIT}s hard cap — killing." | tee -a "$LOG_FILE"
-                pkill -f "auto_research.py --max-iter" 2>/dev/null
+                kill_batch_tree
                 break
             fi
         done
@@ -162,7 +204,9 @@ while true; do
     WATCHDOG_PID=$!
 
     wait "$BATCH_PID" 2>/dev/null
-    kill "$WATCHDOG_PID" 2>/dev/null   # batch finished on its own — cancel watchdog
+    pkill -P "$WATCHDOG_PID" 2>/dev/null || true
+    kill "$WATCHDOG_PID" 2>/dev/null || true   # batch finished on its own — cancel watchdog
+    wait "$WATCHDOG_PID" 2>/dev/null || true
 
     echo "[$(date)] Batch done. Sleeping ${SLEEP_BETWEEN}s before next batch..." | tee -a "$LOG_FILE"
     sleep "$SLEEP_BETWEEN"
