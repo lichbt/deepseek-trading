@@ -14,6 +14,7 @@ Supported columns per instrument:
 Monthly series (CPI, some yields, CB rates) are forward-filled to daily.
 """
 
+import contextlib
 import os
 import sqlite3
 import time
@@ -253,12 +254,13 @@ def _check_freshness(col_name: str, series_id: str) -> None:
         return
     try:
         if os.getenv('RESEARCH_WORKER_READONLY', '0') == '1':
-            conn = sqlite3.connect(f'file:{MACRO_DB.resolve()}?mode=ro', uri=True)
+            uri = f"{MACRO_DB.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
         else:
             conn = sqlite3.connect(str(MACRO_DB))
-        row = conn.execute('SELECT MAX(date) FROM fred_series WHERE series_id=?',
-                           (series_id,)).fetchone()
-        conn.close()
+        with contextlib.closing(conn):
+            row = conn.execute('SELECT MAX(date) FROM fred_series WHERE series_id=?',
+                               (series_id,)).fetchone()
     except Exception:
         return
     if not row or not row[0]:
@@ -373,14 +375,14 @@ def get_fred_series(
     if os.getenv('RESEARCH_WORKER_READONLY', '0') == '1':
         if not MACRO_DB.exists():
             return pd.Series(dtype=float, name=series_id)
+        uri = f"{MACRO_DB.resolve().as_uri()}?mode=ro"
         try:
-            conn = sqlite3.connect(f'file:{MACRO_DB.resolve()}?mode=ro', uri=True)
-            rows = conn.execute(
-                'SELECT date, value FROM fred_series '
-                'WHERE series_id=? AND date >= ? AND date <= ? ORDER BY date',
-                (series_id, expanded_start, end_date)
-            ).fetchall()
-            conn.close()
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+                rows = conn.execute(
+                    'SELECT date, value FROM fred_series '
+                    'WHERE series_id=? AND date >= ? AND date <= ? ORDER BY date',
+                    (series_id, expanded_start, end_date)
+                ).fetchall()
         except sqlite3.OperationalError:
             return pd.Series(dtype=float, name=series_id)
         if not rows:

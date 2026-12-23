@@ -22,8 +22,10 @@ import re
 import hashlib
 import argparse
 import contextlib
+import inspect
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 import pandas as pd
 import numpy as np
 import traceback
@@ -52,6 +54,12 @@ from risk import compute_max_drawdown, compute_calmar_ratio, compute_ulcer_index
 # research_worker.py's ThreadingHTTPServer never cross-contaminate or reset each
 # other's capture state. The Mac process replays captured events as sole writer.
 _CAPTURE_LOCAL = threading.local()
+
+# Snapshot the loaded validator code hash & DB-record signature at import time.
+# A long-lived worker whose on-disk files are overwritten by rsync BEFORE restart
+# must keep reporting the hash of the in-memory code it actually executed.
+_BOOT_VALIDATOR_HASH = validator_hash()
+_RECORD_VALIDATION_SIG = inspect.signature(_db_record_validation)
 
 
 def _get_capture():
@@ -167,21 +175,22 @@ def _matching_trial_sharpes(strategy_id, granularity):
     meaningless. Both are required for the deflation to be valid."""
     import sqlite3, json as _json, strategy_honesty as H
     prefix = _search_space_prefix(strategy_id)
-    readonly = (_get_capture() is not None
+    cap = _get_capture()
+    readonly = (cap is not None
                 or os.getenv('RESEARCH_WORKER_READONLY', '0') == '1')
+    rows = []
     if readonly:
-        if not os.path.exists(TRIALS_DB):
-            return []
-        try:
-            con = sqlite3.connect(f'file:{os.path.abspath(TRIALS_DB)}?mode=ro', uri=True)
-            rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
-            con.close()
-        except sqlite3.OperationalError:
-            return []
+        if os.path.exists(TRIALS_DB):
+            uri = f"{Path(TRIALS_DB).resolve().as_uri()}?mode=ro"
+            try:
+                with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+                    rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
+            except sqlite3.OperationalError:
+                rows = []
     else:
-        con = sqlite3.connect(TRIALS_DB); con.execute(H._SCHEMA)
-        rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
-        con.close()
+        with contextlib.closing(sqlite3.connect(TRIALS_DB)) as con:
+            con.execute(H._SCHEMA)
+            rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
     out = []
     for h, s, m in rows:
         if _search_space_prefix(h) != prefix:
@@ -192,6 +201,11 @@ def _matching_trial_sharpes(strategy_id, granularity):
             tf = None
         if tf == granularity:
             out.append(s)
+    if cap is not None:
+        for tr in cap.get('trials') or []:
+            if (_search_space_prefix(tr.get('strategy_id') or '') == prefix
+                    and (tr.get('meta') or {}).get('tf') == granularity):
+                out.append(tr['sharpe'])
     return out
 
 
@@ -1312,19 +1326,12 @@ def verify_remote_payload(candidate: dict, payload: dict,
     if not isinstance(payload, dict) or 'passed' not in payload:
         raise RemotePayloadError('malformed remote payload: missing passed flag')
 
-    if expected_hash is not None:
-        got_hash = payload.get('validator_hash')
-        if got_hash != expected_hash:
-            raise RemotePayloadError(
-                f'validator_hash mismatch (worker={got_hash!r} vs local={expected_hash!r})'
-            )
-    elif 'validator_hash' in payload:
-        local_hash = validator_hash()
-        if payload.get('validator_hash') != local_hash:
-            raise RemotePayloadError(
-                f'validator_hash mismatch (worker={payload.get("validator_hash")!r} '
-                f'vs local={local_hash!r})'
-            )
+    target_hash = expected_hash if expected_hash is not None else validator_hash()
+    got_hash = payload.get('validator_hash')
+    if got_hash != target_hash:
+        raise RemotePayloadError(
+            f'validator_hash mismatch (worker={got_hash!r} vs local={target_hash!r})'
+        )
 
     events = payload.get('events')
     if not isinstance(events, dict):
@@ -1337,21 +1344,28 @@ def verify_remote_payload(candidate: dict, payload: dict,
     if not sid:
         raise RemotePayloadError('candidate missing strategy_id')
 
+    bound_last = None
     for i, ev in enumerate(val_events):
         if not isinstance(ev, dict):
             raise RemotePayloadError(f'validation event {i} is not a dict')
         args = ev.get('args')
-        kwargs = ev.get('kwargs') or {}
-        if not isinstance(args, list) or not args or not isinstance(kwargs, dict):
+        kwargs = ev.get('kwargs')
+        if kwargs is None:
+            kwargs = {}
+        if not isinstance(args, list) or not isinstance(kwargs, dict):
             raise RemotePayloadError(f'validation event {i} has malformed args/kwargs')
-        if args[0] != sid:
+        try:
+            bound = _RECORD_VALIDATION_SIG.bind(*args, **kwargs)
+        except TypeError as exc:
             raise RemotePayloadError(
-                f'cross-contaminated validation event: expected {sid!r}, got {args[0]!r}'
-            )
-        if len(args) < 6 and 'final_status' not in kwargs:
+                f'validation event {i} invalid record_validation signature: {exc}'
+            ) from exc
+        if bound.arguments.get('strategy_id') != sid:
             raise RemotePayloadError(
-                f'validation event {i} missing final_status (len(args)={len(args)})'
+                f'cross-contaminated validation event: expected {sid!r}, '
+                f'got {bound.arguments.get("strategy_id")!r}'
             )
+        bound_last = bound
 
     trials = events.get('trials') or []
     if not isinstance(trials, list):
@@ -1364,11 +1378,8 @@ def verify_remote_payload(candidate: dict, payload: dict,
                 f'cross-contaminated trial event: expected {sid!r}, got {tr.get("strategy_id")!r}'
             )
 
-    last_ev = val_events[-1]
-    last_args = last_ev['args']
-    last_status = (last_args[5] if len(last_args) >= 6
-                   else (last_ev.get('kwargs') or {}).get('final_status', ''))
-    ev_passed = str(last_status or '').strip().lower().startswith('pass')
+    last_status = bound_last.arguments.get('final_status', '')
+    ev_passed = str(last_status or '').lower().startswith('pass')
     if bool(payload.get('passed')) != ev_passed:
         raise RemotePayloadError(
             f'passed flag ({bool(payload.get("passed"))}) disagrees with '
@@ -1415,7 +1426,7 @@ def validate_strategy_captured(candidate: dict) -> dict:
         'passed': bool(passed),
         'message': msg,
         'events': cap,
-        'validator_hash': validator_hash(),
+        'validator_hash': _BOOT_VALIDATOR_HASH,
     }
 
 

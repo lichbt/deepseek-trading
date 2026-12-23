@@ -6268,27 +6268,34 @@ def _drain_remote_pending(pending: list, validate_local, finish_fn,
         finish_fn(cand, passed, message, results)
 
     if not wait:
-        done_items = []
-        still_pending = []
-        for item in pending:
-            if item[0].done():
-                done_items.append(item)
-            else:
-                still_pending.append(item)
-        pending[:] = still_pending
-        for fut, cand in done_items:
+        # Process completed futures in place, removing each only after it has
+        # been handled so an exception mid-drain never drops remaining futures.
+        idx = 0
+        while idx < len(pending):
+            fut, cand = pending[idx]
+            if not fut.done():
+                idx += 1
+                continue
             _apply_one(fut, cand)
+            pending.pop(idx)
         return
 
     from concurrent.futures import as_completed
-    by_fut = {fut: cand for fut, cand in pending}
-    total = len(by_fut)
-    pending.clear()
-    for idx, fut in enumerate(as_completed(by_fut), 1):
-        cand = by_fut[fut]
-        print(f"  [Remote] drained {idx}/{total} ({cand.get('strategy_id', '?')})",
-              flush=True)
-        _apply_one(fut, cand)
+    by_fut: Dict[Any, List[Dict[str, Any]]] = {}
+    for fut, cand in pending:
+        by_fut.setdefault(fut, []).append(cand)
+    total = len(pending)
+    drained = 0
+    for fut in as_completed(list(by_fut.keys())):
+        for cand in by_fut[fut]:
+            drained += 1
+            print(f"  [Remote] drained {drained}/{total} ({cand.get('strategy_id', '?')})",
+                  flush=True)
+            _apply_one(fut, cand)
+            try:
+                pending.remove((fut, cand))
+            except ValueError:
+                pass
 
 
 class AutoResearcher:
@@ -6378,7 +6385,8 @@ class AutoResearcher:
         except Exception as e:
             return False, f'Validator exception: {e}'
 
-    def _remote_validate_call(self, candidate: Dict):
+    def _remote_validate_call(self, candidate: Dict,
+                              expected_hash: Optional[str] = None):
         """POST pure validation request to ds81 worker. Returns payload or None."""
         try:
             import urllib.request
@@ -6397,11 +6405,11 @@ class AutoResearcher:
             if not isinstance(data, dict) or 'passed' not in data:
                 print(f"  [Remote] malformed worker response", flush=True)
                 return None
-            expected_hash = pu.validator_hash()
+            target_hash = expected_hash if expected_hash is not None else pu.validator_hash()
             got_hash = data.get('validator_hash')
-            if got_hash != expected_hash:
+            if got_hash != target_hash:
                 print(f"  [Remote] validator_hash mismatch "
-                      f"(worker={got_hash!r} vs local={expected_hash!r}) — "
+                      f"(worker={got_hash!r} vs local={target_hash!r}) — "
                       f"falling back locally", flush=True)
                 return None
             return data
@@ -6568,6 +6576,7 @@ class AutoResearcher:
 
         _pending_remote = []
         _remote_executor = None
+        _batch_validator_hash = pu.validator_hash()
 
         def _drain_remote(wait=False):
             _drain_remote_pending(
@@ -6576,7 +6585,7 @@ class AutoResearcher:
                 self._finish_validation,
                 results,
                 wait=wait,
-                expected_hash=pu.validator_hash(),
+                expected_hash=_batch_validator_hash,
             )
 
         for iteration in range(1, max_iterations + 1):
@@ -7464,7 +7473,8 @@ MANDATORY FIX:
                     print(f"  [Remote] dispatched to ds81 worker", flush=True)
                     _pending_remote.append(
                         (_remote_executor.submit(self._remote_validate_call,
-                                                 dict(candidate)),
+                                                 dict(candidate),
+                                                 _batch_validator_hash),
                          dict(candidate)))
                     time.sleep(self.min_delay)
                     continue

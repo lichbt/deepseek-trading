@@ -2,6 +2,7 @@
 import concurrent.futures
 import http.client
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -20,7 +21,12 @@ import validator as V
 from scripts import research_worker as RW
 
 
-def test_captured_validation_collects_without_writing(monkeypatch):
+def test_importing_research_worker_does_not_mutate_env():
+    """Importing research_worker in tests must not enable read-only mode process-wide."""
+    assert os.environ.get('RESEARCH_WORKER_READONLY') != '1'
+
+
+def test_captured_validation_collects_without_writing_and_uses_boot_hash(monkeypatch):
     def fake_validate(candidate, skip_insert=False):
         assert skip_insert is True
         V.record_validation(candidate['strategy_id'], {'n': 10}, 0.5, 0.0, 0.0,
@@ -28,9 +34,13 @@ def test_captured_validation_collects_without_writing(monkeypatch):
         return False, 'FAIL: test'
 
     monkeypatch.setattr(V, 'validate_strategy', fake_validate)
+    # Even if on-disk files change after worker startup (validator_hash() changes),
+    # validate_strategy_captured must keep reporting the boot-time hash of loaded code.
+    monkeypatch.setattr(V, 'validator_hash', lambda: 'new_disk_hash_after_rsync')
     out = V.validate_strategy_captured({'strategy_id': 's1'})
     assert out['passed'] is False and out['message'] == 'FAIL: test'
-    assert out['validator_hash'] == PU.validator_hash()
+    assert out['validator_hash'] == V._BOOT_VALIDATOR_HASH
+    assert out['validator_hash'] != 'new_disk_hash_after_rsync'
     assert len(out['events']['validation']) == 1
     assert out['events']['validation'][0]['args'][0] == 's1'
     assert V._get_capture() is None
@@ -145,16 +155,26 @@ def test_apply_remote_result_duplicate_does_not_replay(monkeypatch):
       'events': {'validation': [{'args': ['s_ok', {}, 0.0, 0.0, 0.0, 'FAIL: IS 0.0 < 0.3'],
                                   'kwargs': {}}],
                  'trials': []}}, 'h1'),
+    # Malformed signature: missing required positional args despite final_status kwarg
+    ({'passed': True, 'message': 'PASS (D)', 'validator_hash': 'h1',
+      'events': {'validation': [{'args': ['s_ok'],
+                                  'kwargs': {'final_status': 'PASS (D)'}}],
+                 'trials': []}}, 'h1'),
+    # Unknown kwarg that would TypeError inside _db_record_validation
+    ({'passed': True, 'message': 'PASS (D)', 'validator_hash': 'h1',
+      'events': {'validation': [{'args': ['s_ok', {}, 1.0, 1.0, 1.0, 'PASS (D)'],
+                                  'kwargs': {'bogus_kw': 1}}],
+                 'trials': []}}, 'h1'),
     # Stale worker hash mismatch
     ({'passed': False, 'message': 'FAIL: x', 'validator_hash': 'stale_hash',
       'events': {'validation': [{'args': ['s_ok', {}, 0.0, 0.0, 0.0, 'FAIL: x'],
                                   'kwargs': {}}],
                  'trials': []}}, 'fresh_hash'),
-    # Older worker omitted validator_hash altogether
+    # Older worker omitted validator_hash altogether (even when expected_hash=None)
     ({'passed': False, 'message': 'FAIL: x',
       'events': {'validation': [{'args': ['s_ok', {}, 0.0, 0.0, 0.0, 'FAIL: x'],
                                   'kwargs': {}}],
-                 'trials': []}}, 'fresh_hash'),
+                 'trials': []}}, None),
 ])
 def test_apply_remote_result_rejects_bad_payload_before_insert(
         monkeypatch, bad_payload, expected_hash):
@@ -228,15 +248,36 @@ def test_drain_remote_pending_non_fifo_and_local_fallback(monkeypatch):
     assert ('s_slow', False, 'FAIL: slow') in finished
 
 
-def test_store_cached_dataframe_atomic(tmp_path, monkeypatch):
+def test_store_cached_dataframe_atomic_preserves_existing_on_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(DF, 'OANDA_CACHE_DIR', tmp_path)
-    df = pd.DataFrame({'date': pd.to_datetime(['2020-01-01', '2020-01-02']),
-                       'close': [1.1, 1.2]})
-    DF._store_cached_dataframe(df, 'EUR_USD', 'D', '2020-01-01', '2020-01-02')
+    df1 = pd.DataFrame({'date': pd.to_datetime(['2020-01-01', '2020-01-02']),
+                        'close': [1.1, 1.2]})
+    replace_calls = []
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        replace_calls.append((Path(src), Path(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(DF.os, 'replace', spy_replace)
+    DF._store_cached_dataframe(df1, 'EUR_USD', 'D', '2020-01-01', '2020-01-02')
+    assert len(replace_calls) == 1
+    assert replace_calls[0][0].name.endswith('.tmp')
+    assert list(tmp_path.glob('*.tmp')) == []
+
+    # Simulate a mid-write crash: existing cached file must stay intact and .tmp removed
+    df2 = pd.DataFrame({'date': pd.to_datetime(['2020-01-03']), 'close': [9.9]})
+
+    def failing_to_parquet(self, path, index=False):
+        Path(path).write_bytes(b'partial-corrupt')
+        raise OSError('disk full')
+
+    monkeypatch.setattr(pd.DataFrame, 'to_parquet', failing_to_parquet)
+    DF._store_cached_dataframe(df2, 'EUR_USD', 'D', '2020-01-01', '2020-01-02')
+    assert list(tmp_path.glob('*.tmp')) == []
     loaded = DF._load_cached_dataframe('EUR_USD', 'D', '2020-01-01', '2020-01-02',
                                        immutable=True)
-    assert loaded is not None and len(loaded) == 2
-    assert list(tmp_path.glob('*.tmp')) == []
+    assert loaded is not None and list(loaded['close']) == [1.1, 1.2]
 
 
 def test_macro_fetcher_readonly_skips_writes(tmp_path, monkeypatch):
@@ -254,7 +295,12 @@ def test_macro_fetcher_readonly_skips_writes(tmp_path, monkeypatch):
     assert s_empty.empty
     assert not db_path.exists()
 
-    # Existing DB is read in read-only mode
+    # Existing DB without table returns empty cleanly (OperationalError caught)
+    con = sqlite3.connect(str(db_path))
+    con.close()
+    assert MF.get_fred_series('DGS10', '2020-01-01', '2020-01-10').empty
+
+    # Existing DB with table is read in read-only mode
     con = sqlite3.connect(str(db_path))
     con.execute('CREATE TABLE fred_series (series_id TEXT, date TEXT, value REAL, fetched_at TEXT)')
     con.execute("INSERT INTO fred_series VALUES ('DGS10', '2020-01-02', 1.88, '2020-01-03')")
@@ -264,7 +310,7 @@ def test_macro_fetcher_readonly_skips_writes(tmp_path, monkeypatch):
     assert len(s) == 1 and float(s.iloc[0]) == pytest.approx(1.88)
 
 
-def test_worker_http_health_and_payload_limit(monkeypatch):
+def test_worker_http_health_and_validation_errors(monkeypatch):
     monkeypatch.setattr(RW, 'TOKEN', '')
     monkeypatch.setattr(RW, 'MAX_BODY_BYTES', 64)
     srv = ThreadingHTTPServer(('127.0.0.1', 0), RW.Handler)
@@ -278,13 +324,25 @@ def test_worker_http_health_and_payload_limit(monkeypatch):
         body = json.loads(resp.read().decode('utf-8'))
         assert resp.status == 200
         assert body['ok'] is True
-        assert body['validator_hash'] == PU.validator_hash()
+        assert body['validator_hash'] == V._BOOT_VALIDATOR_HASH
 
         conn.request('POST', '/validate', body='x' * 128,
                      headers={'Content-Type': 'application/json'})
         resp2 = conn.getresponse()
         resp2.read()
         assert resp2.status == 413
+
+        conn.request('POST', '/validate', body='not-json',
+                     headers={'Content-Type': 'application/json'})
+        resp3 = conn.getresponse()
+        resp3.read()
+        assert resp3.status == 400
+
+        conn.request('POST', '/validate', body='[]',
+                     headers={'Content-Type': 'application/json'})
+        resp4 = conn.getresponse()
+        resp4.read()
+        assert resp4.status == 400
     finally:
         srv.shutdown()
         srv.server_close()
