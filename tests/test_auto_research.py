@@ -1247,7 +1247,8 @@ class TestValidateCodeDeeper:
         )
         err, _ = ar._validate_code(code)
         assert err is not None
-        assert 'ta.momentum.cci' in err or 'ta.trend.cci' in err
+        assert 'ta.momentum.cci' in err and 'pandas/numpy' in err
+        assert 'ta.trend.cci' not in err
 
     def test_ta_aroon_wrong_call_rejected(self):
         code = (
@@ -1258,7 +1259,20 @@ class TestValidateCodeDeeper:
         )
         err, _ = ar._validate_code(code)
         assert err is not None
-        assert 'aroon' in err
+        assert 'aroon' in err and 'pandas/numpy' in err
+        assert 'ta.trend.aroon_up' not in err
+
+    def test_ta_supertrend_williams_and_talib_hints_direct_to_pandas_numpy(self):
+        cases = [
+            ("import pandas as pd\nimport talib\ndef generate_signals(df, params):\n    return df['close']\n", 'instead of ta'),
+            ("import pandas as pd\nimport ta\ndef generate_signals(df, params):\n    v = ta.volatility.supertrend(df['high'], df['low'], df['close'])\n    return v\n", 'ta.trend.supertrendindicator'),
+            ("import pandas as pd\nimport ta\ndef generate_signals(df, params):\n    v = ta.trend.williams_r(df['high'], df['low'], df['close'])\n    return v\n", 'ta.momentum.williams_r'),
+        ]
+        for code, forbidden in cases:
+            err, _ = ar._validate_code(code)
+            assert err is not None
+            assert 'pandas/numpy' in err
+            assert forbidden not in err
 
     def test_series_boolean_and_auto_repaired(self):
         """Named Series vars (long_entry, uptrend) trigger auto-repair: 'and' → '&'."""

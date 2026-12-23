@@ -270,7 +270,8 @@ _STAMP_DOW = (0, 1, 2, 3, 6)
 
 def inject_calendar_columns(df: pd.DataFrame) -> pd.DataFrame:
     """Add explicit calendar columns derived from df['date'] (datetime).
-      dow            0=Mon .. 4=Fri (day-of-week effect)
+      dow            bar-OPEN stamp (OANDA daily: 6=Mon, 0=Tue, 1=Wed, 2=Thu, 3=Fri;
+                     4/5 empty on FX/index/metals; 0..6 on crypto)
       cal_month      1..12 (monthly seasonality)
       tdom           trading day-of-month, 1-indexed
       tdom_left      trading days until month end (1 = last trading day)

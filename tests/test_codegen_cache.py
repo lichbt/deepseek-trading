@@ -84,3 +84,14 @@ def test_codegen_sends_the_static_half_as_system(monkeypatch):
     assert 'SINGLE TIMEFRAME ONLY' in msgs['system'], 'static rules not in system message'
     assert 'SINGLE TIMEFRAME ONLY' not in msgs['user']
     assert msgs['user'] == 'SPEC HERE'
+
+
+def test_codegen_lists_calendar_archetype_and_dow_mapping():
+    """codegen.md lists all CALENDAR_COLS and documents the OANDA bar-OPEN dow mapping."""
+    from supplementary_data import CALENDAR_COLS
+    _spec, static = ar._split_codegen_template()
+    assert '- calendar' in static
+    for col in CALENDAR_COLS:
+        assert col in static, f'calendar column {col} missing from codegen.md'
+    assert '6=Mon' in static
+    assert '0=Mon..4=Fri' not in static
