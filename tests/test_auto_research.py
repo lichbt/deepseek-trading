@@ -2144,11 +2144,25 @@ class TestAcademicRecallCategory:
 
     def test_no_instrument_is_left_with_an_empty_pool(self):
         import sqlite3
-        conn = sqlite3.connect('pipeline.db')
-        insts = [r[0] for r in conn.execute(
-            'select distinct instrument from strategies where instrument is not null')]
-        conn.close()
-        for inst in insts:
+        from pathlib import Path
+        insts = set(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
+        db_path = Path('pipeline.db')
+        if db_path.is_file():
+            conn = sqlite3.connect(str(db_path))
+            try:
+                has_tbl = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='strategies'"
+                ).fetchone()
+                if has_tbl:
+                    insts.update(
+                        r[0] for r in conn.execute(
+                            'SELECT DISTINCT instrument FROM strategies WHERE instrument IS NOT NULL'
+                        )
+                    )
+            finally:
+                conn.close()
+        assert insts, 'instrument pool must not be empty'
+        for inst in sorted(insts):
             pool = ar._academic_anomalies_for(inst)
             assert len(pool) >= 8, (inst, len(pool))
 

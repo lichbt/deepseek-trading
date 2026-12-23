@@ -32,7 +32,57 @@ jobs:
           done < <(git ls-files)
           exit "$bad"
 
-      - name: Python syntax check
+      - name: Python & shell syntax check
         run: |
           set -euo pipefail
           python3 -m py_compile $(git ls-files '*.py')
+          bash -n run_forever.sh
+          sh -n scripts/ds81_research_sync.sh scripts/ds81_research_worker.sh
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install scoped unit-test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            'pandas>=2.0' 'numpy>=1.24' 'requests>=2.26' 'pyarrow>=14.0' \
+            'pytest>=7.0' 'pytest-xdist>=3.0' 'ruff>=0.8' 'tzdata'
+
+      - name: Run scoped autoresearch & validator unit tests
+        run: |
+          pytest -n auto --tb=short -q \
+            tests/test_remote_validation.py \
+            tests/test_validator_hash.py \
+            tests/test_codegen_batch.py \
+            tests/test_codegen_lint.py \
+            tests/test_codegen_cache.py \
+            tests/test_codegen_retry.py \
+            tests/test_category_files.py \
+            tests/test_meta_review.py \
+            tests/test_meta_chain.py \
+            tests/test_refine_codes.py \
+            tests/test_token_budget.py \
+            tests/test_ab_chain_head.py \
+            tests/test_ab_ratio.py \
+            tests/test_jev_triage.py \
+            tests/test_batch_schedule.py \
+            tests/test_steering.py \
+            tests/test_steer_families.py \
+            tests/test_auto_research.py \
+            tests/test_pipeline.py \
+            tests/test_week_support.py \
+            tests/test_lookahead_gate.py \
+            tests/test_dd_gate.py \
+            tests/test_honesty_wiring.py \
+            tests/test_usage_log.py \
+            tests/test_llm_cost.py
