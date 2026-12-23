@@ -5021,6 +5021,11 @@ def _ruff_error(code: str) -> str:
     import subprocess
     exe = shutil.which('ruff')
     if not exe:
+        # run_forever.sh / launchd invoke venv/bin/python without venv/bin on PATH
+        sibling = Path(sys.executable).parent / 'ruff'
+        if sibling.is_file() and os.access(sibling, os.X_OK):
+            exe = str(sibling)
+    if not exe:
         return ''
     try:
         p = subprocess.run(

@@ -1,12 +1,31 @@
 """Ruff gate on generated strategy code."""
 import subprocess
+import sys
 
 import auto_research as ar
 
 
-def test_ruff_error_missing_binary_is_skipped(monkeypatch):
+def test_ruff_error_missing_binary_is_skipped(monkeypatch, tmp_path):
     monkeypatch.setattr('shutil.which', lambda name: None)
-    assert ar._ruff_error('x = 1\n') == ''
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'python'))
+    assert ar._ruff_error('x = missing\n') == ''
+
+
+def test_ruff_error_finds_venv_sibling_when_not_on_path(monkeypatch, tmp_path):
+    fake_ruff = tmp_path / 'ruff'
+    fake_ruff.write_text('#!/bin/sh\n')
+    fake_ruff.chmod(0o755)
+    seen = []
+
+    class P:
+        returncode = 1
+        stdout = 'F821 undefined name `bar`\n'
+
+    monkeypatch.setattr('shutil.which', lambda name: None)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'python'))
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **k: (seen.append(cmd[0]), P())[1])
+    assert 'F821' in ar._ruff_error('foo = bar + 1\n')
+    assert seen == [str(fake_ruff)]
 
 
 def test_ruff_error_returns_stdout_on_failure(monkeypatch):
