@@ -93,12 +93,14 @@ Rules:
 - SINGLE TIMEFRAME ONLY: df contains bars of ONE timeframe (the one named in the STRATEGY SPEC). Do NOT fetch or reference
   a different timeframe (H4/D/W/H1) inside generate_signals. Simulate higher-timeframe context
   with longer rolling windows (e.g. 200-bar MA on D ≈ 40-bar weekly MA).
-- REGIME GATE (critical): the Filter condition MUST be a regime gate that switches the strategy
-  OFF when its edge is not present — not a vague volatility filter. The strategy is walk-forward
-  validated across 5 separate time windows and must be profitable in at least 3 of them; a
-  strategy that only works in one market regime is rejected.
-  * Pick a regime DETECTOR — do NOT default to ADX. Options (use the one matching the edge,
-    and vary it from prior strategies): ADX(14); fast/slow MA separation abs(EMA20-EMA50)/ATR;
+- REGIME GATE (when specified by the thesis Filter): implement the Filter from the STRATEGY SPEC
+  literally; do NOT invent an extra regime gate if the thesis specifies a different filter or none
+  (the thesis-contract rule still wins). When the thesis Filter specifies a regime gate, implement
+  the matching detector cleanly so the strategy switches OFF when its edge is not present (the
+  strategy is walk-forward validated across 5 separate time windows and must be profitable in at
+  least 3 of them):
+  * Use the regime DETECTOR named by the thesis — do NOT default to or substitute ADX. Common
+    options (matching what the thesis specifies): ADX(14); fast/slow MA separation abs(EMA20-EMA50)/ATR;
     MA-slope magnitude abs(SMA50 - SMA50.shift(10))/ATR; lag-1 return autocorrelation over
     30-60 bars (negative = ranging); realized vol vs its 60-bar median; abs(close - SMA50)/ATR
     (small = ranging, large = extended); efficiency ratio (net move / summed abs moves).
@@ -168,6 +170,9 @@ Available df columns by archetype (choose one, set "archetype" key in JSON):
               (use when entry/filter depend on interest rates, yields, or CPI;
               reference only the columns listed above — others inject as NaN)
 - session   : above + session ('London','New_York','Asian','Overlap','Closed')
+- calendar  : above + dow (0=Mon..4=Fri), cal_month (1..12), tdom (trading day of month,
+              1-indexed), tdom_left (trading days until month end, 1=last), turn_of_month
+              (1 in first 3 + last trading day) — calendar-derived, look-ahead-safe
 - news      : above + days_to_event, days_since_event (calendar days, capped 60),
               event_window (1 on a release day + the bar after) — economic-release
               TIMING from the FRED calendar (CPI, NFP, GDP, PPI, PCE). The schedule

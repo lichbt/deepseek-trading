@@ -4606,7 +4606,7 @@ def _generate_thesis_batch(
         "Output ONLY valid JSON — a single top-level array. No explanation, no markdown.\n\n"
         + _thesis_rules
         + "\n\nRules for ALL theses:\n"
-        "- ALL conditions must use the SAME single timeframe (D, H4, H1, or M30)\n"
+        "- ALL conditions must use the SAME single timeframe (W, D, H4, H1, or M30)\n"
         "- Do NOT mix timeframes within one strategy\n"
         "- Express higher-TF context as longer rolling windows\n"
         "- Each strategy must be mechanically different from the others\n"
@@ -4641,7 +4641,7 @@ def _generate_thesis_batch(
         "    speed-based: edge from the RATE of change or time-of-day/session microstructure\n"
         "    cross-market: edge from a SECOND instrument (spread, ratio, lead-lag); needs instrument2\n"
         "    regime:       edge from trend/range state — breakouts, channels, MA structure\n"
-        "    flow-proxy:   edge from an observable flow footprint — gaps, range extension, volume\n"
+        "    flow-proxy:   edge from an observable flow footprint — gaps, range extension, intrabar pressure\n"
         "    event-driven: edge anchored to a scheduled EVENT or calendar date\n"
         "    statistical:  edge from a distributional property — z-score, RSI extreme, dispersion\n"
         "    risk-factor:  edge from a MACRO driver — rates, real yields, the dollar, carry\n"
@@ -5021,7 +5021,7 @@ def _validate_code(code: str) -> tuple:
             code
         )
     if 'import talib' in code_clean:
-        return ('uses talib instead of ta library', code)
+        return ('uses talib — compute indicators with pandas/numpy only (no talib or ta library)', code)
     # Auto-inject missing standard imports instead of hard-failing
     if 'import pandas' not in code_clean and 'import pd' not in code_clean:
         code_clean = 'import pandas as pd\n' + code_clean
@@ -5037,13 +5037,13 @@ def _validate_code(code: str) -> tuple:
         return ('never references price data (close/high/low)', code)
 
     if 'ta.momentum.cci' in code_clean:
-        return ('use ta.trend.cci NOT ta.momentum.cci', code)
+        return ('ta.momentum.cci is unavailable — compute CCI directly with pandas/numpy (no ta library)', code)
     if 'ta.trend.aroon[' in code_clean or 'ta.trend.aroon(' in code_clean:
-        return ('use ta.trend.aroon_up() and ta.trend.aroon_down() (returns Series)', code)
+        return ('ta.trend.aroon is unavailable — compute Aroon directly with pandas/numpy (no ta library)', code)
     if 'ta.volatility.supertrend' in code_clean:
-        return ('use ta.trend.supertrendindicator from ta.trend', code)
+        return ('ta.volatility.supertrend is unavailable — compute Supertrend directly with pandas/numpy (no ta library)', code)
     if 'ta.trend.williams' in code_clean:
-        return ('use ta.momentum.williams_r', code)
+        return ('ta.trend.williams is unavailable — compute Williams %R directly with pandas/numpy (no ta library)', code)
 
     lint_err = _ruff_error(code_clean)
     if lint_err:
@@ -6779,7 +6779,7 @@ class AutoResearcher:
                         "  speed-based: rate of change, time-of-day/session microstructure\n"
                         "  cross-market: a SECOND instrument (spread, ratio, lead-lag); needs instrument2\n"
                         "  regime:       trend/range state — breakouts, channels, MA structure\n"
-                        "  flow-proxy:   a flow footprint — gaps, range extension, volume\n"
+                        "  flow-proxy:   a flow footprint — gaps, range extension, intrabar pressure\n"
                         "  event-driven: a scheduled EVENT or calendar date\n"
                         "  statistical:  a distributional property — z-score, RSI extreme, dispersion\n"
                         "  risk-factor:  a MACRO driver — rates, real yields, the dollar, carry\n\n"
