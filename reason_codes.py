@@ -231,7 +231,7 @@ def classify(new_status: str, reason: str) -> str:
     # Walk-forward failures
     # ------------------------------------------------------------------
     if ns == "walk_forward_failed":
-        if _RE_FAIL_WF_GT.match(r):
+        if _RE_FAIL_WF_GT.match(r) or _RE_FAIL_WF.match(r):
             return GATE_FAIL_WF
         if _RE_FAIL_TIMEOUT_WF.match(r):
             return CODE_TIMEOUT

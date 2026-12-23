@@ -202,10 +202,6 @@ def main(argv=None):
                     help='always exit 0; just print the reading')
     args = ap.parse_args(argv)
 
-    now_utc = datetime.now(timezone.utc)
-    cutoff = now_utc - timedelta(days=args.window_days)
-    used, calls, spent, unpriced = tokens_since(args.log, cutoff)
-
     holds = []
     weekend = weekend_full_day()
     open_now, why = in_run_window('' if weekend else args.run_window, datetime.now())
@@ -213,6 +209,21 @@ def main(argv=None):
         why = 'weekend full day (WEEKEND_FULL_DAY=1)'
     if not open_now:
         holds.append(f'outside run window ({why})')
+
+    # Fast-path before scanning usage.jsonl (which can grow to 100+ MB):
+    # - When holding on the run window and not --status, no spend scan is needed.
+    # - When both caps are disabled (<= 0) and not --status, no spend scan is needed.
+    if not args.status:
+        if holds:
+            print(f'HOLD: {"; ".join(holds)}')
+            return 1
+        if args.cap_usd <= 0 and args.cap <= 0:
+            print('OK: no cap set' + (f' | {why}' if args.run_window else ''))
+            return 0
+
+    now_utc = datetime.now(timezone.utc)
+    cutoff = now_utc - timedelta(days=args.window_days)
+    used, calls, spent, unpriced = tokens_since(args.log, cutoff)
 
     if args.cap_usd > 0:
         pct = 100.0 * spent / args.cap_usd

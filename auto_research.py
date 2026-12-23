@@ -878,9 +878,9 @@ def _ab_git_provenance() -> Dict[str, str]:
 # A change to any of them mid-run is a different experiment; a change anywhere else
 # (fix_runner, simulators, the prop guard) is not.
 _AB_GEN_PATHS = (
-    'auto_research.py', 'validator.py', 'thesis.md', 'fingerprint.py', 'steering.py',
-    'reason_codes.py', 'strategy_honesty.py', 'data_fetcher.py', 'macro_fetcher.py',
-    'fred_events.py', 'supplementary_data.py',
+    'auto_research.py', 'validator.py', 'thesis.md', 'codegen.md', 'steering.md',
+    'fingerprint.py', 'steering.py', 'reason_codes.py', 'strategy_honesty.py',
+    'data_fetcher.py', 'macro_fetcher.py', 'fred_events.py', 'supplementary_data.py',
 )
 
 
@@ -900,7 +900,11 @@ def _ab_gen_fingerprint() -> Dict[str, Any]:
     import hashlib
     root = Path(__file__).parent
     per_file: Dict[str, str] = {}
-    for rel in _AB_GEN_PATHS:
+    rels = list(_AB_GEN_PATHS)
+    cat_dir = root / 'categories'
+    if cat_dir.is_dir():
+        rels.extend(f'categories/{p.name}' for p in sorted(cat_dir.glob('*.md')))
+    for rel in rels:
         try:
             per_file[rel] = hashlib.sha256((root / rel).read_bytes()).hexdigest()[:12]
         except Exception:
@@ -923,7 +927,7 @@ def _ab_chain_arm() -> Optional[Dict[str, Any]]:
         print(f"  [A/B] IGNORED — AB_TEST_CHAIN={chain!r} is not one of "
               f"{sorted(_AB_CHAIN_VARS)}", flush=True)
         return None
-    if os.environ.get('AB_TEST_FINGERPRINT', '0') == '1':
+    if os.environ.get('AB_TEST_FINGERPRINT', '0').strip() == '1':
         print("  [A/B] REFUSING — AB_TEST_FINGERPRINT is also active; running two A/Bs "
               "at once confounds both. Disable one.", flush=True)
         return None
@@ -4072,9 +4076,9 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
         import steering
         steer = steering.Steering()
 
-    # AVOID is applied to the ROTATION BACKBONE only. Dropping every avoided
-    # instrument here (rather than skipping slots later) keeps the schedule
-    # exactly max_iterations long — a skip would silently shorten the batch.
+    # AVOID applies across the rotation backbone, focus_pool, and exploit_pool.
+    # Dropping avoided instruments here (rather than skipping slots later) keeps
+    # the schedule exactly max_iterations long.
     if steer.avoid_instruments:
         kept = [x for x in instruments if x.upper() not in steer.avoid_instruments]
         if kept:
@@ -4084,7 +4088,10 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
                   flush=True)
 
     focus_pool = [x for x in steer.focus_instruments
-                  if x not in steer.avoid_instruments]
+                  if x.upper() not in steer.avoid_instruments]
+    if steer.avoid_instruments and exploit_pool:
+        exploit_pool = [x for x in exploit_pool
+                        if x.upper() not in steer.avoid_instruments]
     tf_rotation = steer.timeframe_rotation or _TIMEFRAME_ROTATION
 
     schedule = []
@@ -7569,10 +7576,12 @@ MANDATORY FIX:
                 print(f"  Saved to: {json_path}")
                 # Link the Jev decision (or its absence) to this strategy_id, so
                 # re-rolled vs untouched cohorts can be scored separately later.
-                _record_jev_outcome(candidate.get('strategy_id', ''), instrument,
-                                    thesis_data, _jev_route, _jev_p, _jev_match,
-                                    _jev_regenerated, _def, _jev_defect_repaired,
-                                    _jev_repair_holdout, _jev_novelty_holdout)
+                # Skip when JEV_ENABLED=0 to avoid appending null-filled rows forever.
+                if jev_client.JEV_ENABLED:
+                    _record_jev_outcome(candidate.get('strategy_id', ''), instrument,
+                                        thesis_data, _jev_route, _jev_p, _jev_match,
+                                        _jev_regenerated, _def, _jev_defect_repaired,
+                                        _jev_repair_holdout, _jev_novelty_holdout)
 
                 # Step 8: Validate — hybrid: dispatch a share to ds81 worker and
                 # keep processing the loop here; drain completed futures below.
@@ -7635,35 +7644,37 @@ MANDATORY FIX:
         # 13:07 (between batches 6 and 7) and contaminated the first thesis A/B: the edit
         # is never committed, so git_sha reported the run as unchanged throughout. The
         # gen_sha content hash now DETECTS it; this skip is what PREVENTS it.
-        ab_frozen = bool(
-            os.environ.get('AB_TEST_CHAIN', '').strip()
-            or os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() == '1'
-            or os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1')
+        ab_reasons = []
+        try:
+            import meta_review
+            ab_reasons = meta_review.active_ab_flags(_AB_STATE)
+        except Exception as e:
+            print(f"  Meta-review import/freeze check skipped: {e}")
+            meta_review = None
+        ab_frozen = bool(ab_reasons)
         # Saturation damp: recompute which bucket/instrument has been passing a
         # lot in the recent window, so the NEXT batch's schedule spreads out.
         # Unconditional (not tied to the 15-failure meta-review trigger) because
         # it only affects selection, not prompts. Frozen during a generation A/B
         # for the same reason the directive is: moving the instrument/family mix
         # between arms confounds the comparison.
-        if not ab_frozen:
+        if not ab_frozen and meta_review is not None:
             try:
-                import meta_review
                 meta_review.write_saturation()
             except Exception as e:
                 print(f"  Saturation update skipped: {e}")
         if ab_frozen and len(results['failed']) >= META_REVIEW_MIN_FAILURES:
-            print(f"\n[Meta-Review] FROZEN — a generation A/B is active, so the research "
-                  f"directives must not move mid-experiment ({len(results['failed'])} "
-                  f"failures would otherwise have triggered a rewrite).")
-        elif len(results['failed']) >= META_REVIEW_MIN_FAILURES:
+            print(f"\n[Meta-Review] FROZEN ({', '.join(ab_reasons)}) — a generation A/B "
+                  f"is active, so the research directives must not move mid-experiment "
+                  f"({len(results['failed'])} failures would otherwise have triggered a rewrite).")
+        elif len(results['failed']) >= META_REVIEW_MIN_FAILURES and meta_review is not None:
             print(f"\n[Meta-Review] {len(results['failed'])} failures this batch "
                   f"(>= {META_REVIEW_MIN_FAILURES}), generating new directive...")
             try:
-                import meta_review
                 meta_review.run_meta_review()
             except Exception as e:
                 print(f"  Meta-review error: {e}")
-        else:
+        elif meta_review is not None:
             print(f"\n[Meta-Review] skipped — {len(results['failed'])} failures "
                   f"< {META_REVIEW_MIN_FAILURES}")
 
@@ -7774,7 +7785,7 @@ def main():
     # A/B test: alternate the whole DATA-DRIVEN generation package per batch, so a
     # DRIVEN batch (fingerprint + exploit slots) is compared against a NORMAL batch
     # (the original pure-random rotation) interleaved over the same hours/instruments.
-    if os.environ.get('AB_TEST_FINGERPRINT', '0') == '1':
+    if os.environ.get('AB_TEST_FINGERPRINT', '0').strip() == '1':
         global FINGERPRINT_ENABLED, EXPLOIT_ENABLED
         arm = _ab_select_fingerprint_arm()        # True = DRIVEN, False = NORMAL baseline
         FINGERPRINT_ENABLED = arm

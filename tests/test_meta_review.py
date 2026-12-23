@@ -840,3 +840,147 @@ class TestMechanismClassifierEvent:
             'Pre-release positioning compresses into a narrow range before high-impact US releases',
         ):
             assert mr._mechanism_of(r) == 'event', (r, mr._mechanism_of(r))
+
+
+class TestABFreezeGuard:
+    def _clear_ab(self, monkeypatch):
+        for k in ('AB_TEST_CHAIN', 'AB_ARM_CONTROL', 'AB_ARM_CHALLENGER',
+                  'AB_TEST_NOVELTY_AVOID', 'AB_TEST_THESIS_QUALITY',
+                  'AB_TEST_FINGERPRINT'):
+            monkeypatch.delenv(k, raising=False)
+
+    def test_active_ab_flags_ignores_falsey_refused_and_mutually_conflicting_combos(self, monkeypatch):
+        self._clear_ab(monkeypatch)
+        assert mr.active_ab_flags() == []
+
+        # Disabled/falsey/incomplete AB_TEST_CHAIN must NOT freeze meta-review
+        monkeypatch.setenv('AB_TEST_CHAIN', '0')
+        assert mr.active_ab_flags() == []
+        monkeypatch.setenv('AB_TEST_CHAIN', 'thesis')  # missing arms -> refused
+        assert mr.active_ab_flags() == []
+
+        # Mutually-conflicting refused combos (auto_research refuses BOTH arms)
+        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
+        assert mr.active_ab_flags() == []  # chain missing arms + novelty refuses chain
+        monkeypatch.setenv('AB_TEST_CHAIN', 'false')
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        assert mr.active_ab_flags() == []
+
+        # AB_TEST_CHAIN=0 does NOT block novelty/thesis-quality (matches != '0')
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_CHAIN', '0')
+        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
+        assert mr.active_ab_flags() == ['AB_TEST_NOVELTY_AVOID=1']
+
+        # Valid chain with both arms freezes
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_CHAIN', 'thesis')
+        monkeypatch.setenv('AB_ARM_CONTROL', 'm1')
+        monkeypatch.setenv('AB_ARM_CHALLENGER', 'm2')
+        assert mr.active_ab_flags() == ['AB_TEST_CHAIN=thesis']
+
+        # Individual A/B flags and ab_state dedup
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
+        assert mr.active_ab_flags({'chain': 'novelty-avoid'}) == ['AB_STATE(novelty-avoid)']
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_FINGERPRINT', '1')
+        assert mr.active_ab_flags() == ['AB_TEST_FINGERPRINT=1']
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        assert mr.active_ab_flags() == ['AB_TEST_THESIS_QUALITY=1']
+
+
+class TestMetaReviewHardening:
+    def test_classify_gate_english_is_and_nonfinite_is(self):
+        assert mr._classify_gate('FAIL: IS score non-finite: nan') == 'is'
+        assert mr._classify_gate('FAIL: Look-ahead bias; IS 0.0000 < 0.3') == 'is'
+        assert mr._classify_gate('FAIL: Holdout is below minimum floor') == 'holdout'
+        assert mr._classify_gate('FAIL: Max drawdown is too high (0.45)') == 'other'
+
+    def test_tf_baselines_counts_all_passed_statuses(self, temp_db):
+        with pu.get_db_connection() as conn:
+            for sid, status in (
+                ('p_frag', 'passed_but_fragile'),
+                ('p_live', 'paper_trading'),
+                ('p_inc', 'incubating'),
+                ('p_fail', 'research_failed'),
+            ):
+                conn.execute(
+                    "INSERT INTO strategies (id, fingerprint, code, param_grid, rationale, timeframe, status, created_at) "
+                    "VALUES (?, ?, 'c', '{}', 'r', 'D', ?, '2026-07-01T00:00:00')",
+                    (sid, f'fp_{sid}', status),
+                )
+        passed, total = mr._tf_baselines()['D']
+        # 1 seeded 'passed' + 3 additional passed statuses = 4 passed
+        assert passed == 4
+        assert total == 6
+
+    def test_update_research_phase_atomic_and_guards_corrupt_markers(self, tmp_path, monkeypatch):
+        thesis = tmp_path / 'thesis.md'
+        monkeypatch.setattr(mr, 'THESIS_MD', thesis)
+        monkeypatch.setattr(mr, 'PROGRAM_MD', tmp_path / 'program.md')
+
+        # Missing or out-of-order END marker must refuse without truncating thesis.md
+        for broken in (
+            'Header\n<!-- RESEARCH_PHASE_START -->\nold\nFooter body\n',
+            '<!-- RESEARCH_PHASE_END -->\n<!-- RESEARCH_PHASE_START -->\nFooter\n',
+        ):
+            thesis.write_text(broken)
+            assert mr.update_research_phase('- new bullet') is False
+            assert thesis.read_text() == broken
+
+        # Valid markers replace atomically with no .tmp leftover
+        good = 'Header\n<!-- RESEARCH_PHASE_START -->\nold\n<!-- RESEARCH_PHASE_END -->\nFooter\n'
+        thesis.write_text(good)
+        assert mr.update_research_phase('- new bullet') is True
+        assert '- new bullet' in thesis.read_text()
+        assert 'Footer\n' in thesis.read_text()
+        assert list(tmp_path.glob('*.tmp')) == []
+
+    def test_load_cli_env_refreshes_role_proposal_and_paths(self, tmp_path, monkeypatch):
+        env_file = tmp_path / '.env'
+        env_file.write_text('ROLE_PROPOSAL=0\nCLEAN_ERA_START=2026-09-01\n')
+        monkeypatch.setattr(mr, 'REPO', tmp_path)
+        for var in (
+            'ROLE_PROPOSAL', 'CLEAN_ERA_START',
+            'STEER_FAMILIES_PATH', 'SATURATION_PATH', 'SATURATION_WINDOW_DAYS',
+            'JEV_CATEGORY_MAX', 'JEV_CATEGORY_LOG',
+        ):
+            monkeypatch.delenv(var, raising=False)
+        for attr in (
+            'ROLE_PROPOSAL_ENABLED', 'CLEAN_ERA_START',
+            'STEER_FAMILIES_PATH', 'SATURATION_PATH', 'SATURATION_WINDOW_DAYS',
+            'JEV_CATEGORY_MAX', 'JEV_CATEGORY_LOG',
+            'OPENROUTER_API_KEY', 'BYTEPLUS_BASE', 'BYTEPLUS_KEY',
+            'ALIBABA_BASE', 'ALIBABA_KEY', 'DEEPSEEK_BASE', 'DEEPSEEK_KEY',
+            'NINEROUTER_BASE', 'NINEROUTER_KEY',
+            'STEERING_MODELS', 'META_MODELS', 'META_MODEL', 'META_MODEL_FALLBACK',
+            'ROLE_MODELS', 'ROLE_MODEL',
+        ):
+            monkeypatch.setattr(mr, attr, getattr(mr, attr))
+
+        mr._load_cli_env()
+        assert mr.ROLE_PROPOSAL_ENABLED is False
+        assert mr.CLEAN_ERA_START == '2026-09-01'
+        assert mr.STEER_FAMILIES_PATH == tmp_path / '.auto-research-logs' / 'steer_families.json'
+        assert mr.SATURATION_PATH == tmp_path / '.auto-research-logs' / 'saturation.json'
+
+    def test_exploit_pool_respects_avoid_instruments(self):
+        import auto_research as ar
+        import steering
+        steer = steering.Steering(avoid_instruments={'XPD_USD'})
+        sched = ar._build_batch_schedule(
+            ['EUR_USD', 'GBP_USD', 'XPD_USD'], max_iterations=10, pool_offset=0,
+            exploit_pool=['XPD_USD'], steer=steer,
+            academic_offset=0, creative_offset=0, exploit_offset=0,
+            macro_offset=0, pair_offset=0, nnfx_offset=0,
+            calendar_offset=0, gap_offset=0, wild_offset=0, event_offset=0,
+        )
+        assert all(slot[0] != 'XPD_USD' for slot in sched)
+
+    def test_ab_gen_fingerprint_includes_prompt_and_category_files(self):
+        import auto_research as ar
+        fp = ar._ab_gen_fingerprint()['gen_files']
+        assert 'codegen.md' in fp and 'steering.md' in fp
+        assert any(k.startswith('categories/') and k.endswith('.md') for k in fp)
