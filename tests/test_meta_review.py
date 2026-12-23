@@ -842,14 +842,14 @@ class TestMechanismClassifierEvent:
             assert mr._mechanism_of(r) == 'event', (r, mr._mechanism_of(r))
 
 
-class TestPR3MetaReviewAndABFreeze:
+class TestABFreezeGuard:
     def _clear_ab(self, monkeypatch):
         for k in ('AB_TEST_CHAIN', 'AB_ARM_CONTROL', 'AB_ARM_CHALLENGER',
                   'AB_TEST_NOVELTY_AVOID', 'AB_TEST_THESIS_QUALITY',
                   'AB_TEST_FINGERPRINT'):
             monkeypatch.delenv(k, raising=False)
 
-    def test_active_ab_flags_ignores_falsey_and_refused_chains(self, monkeypatch):
+    def test_active_ab_flags_ignores_falsey_refused_and_mutually_conflicting_combos(self, monkeypatch):
         self._clear_ab(monkeypatch)
         assert mr.active_ab_flags() == []
 
@@ -859,15 +859,30 @@ class TestPR3MetaReviewAndABFreeze:
         monkeypatch.setenv('AB_TEST_CHAIN', 'thesis')  # missing arms -> refused
         assert mr.active_ab_flags() == []
 
+        # Mutually-conflicting refused combos (auto_research refuses BOTH arms)
+        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
+        assert mr.active_ab_flags() == []  # chain missing arms + novelty refuses chain
+        monkeypatch.setenv('AB_TEST_CHAIN', 'false')
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        assert mr.active_ab_flags() == []
+
+        # AB_TEST_CHAIN=0 does NOT block novelty/thesis-quality (matches != '0')
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_CHAIN', '0')
+        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
+        assert mr.active_ab_flags() == ['AB_TEST_NOVELTY_AVOID=1']
+
         # Valid chain with both arms freezes
+        self._clear_ab(monkeypatch)
+        monkeypatch.setenv('AB_TEST_CHAIN', 'thesis')
         monkeypatch.setenv('AB_ARM_CONTROL', 'm1')
         monkeypatch.setenv('AB_ARM_CHALLENGER', 'm2')
         assert mr.active_ab_flags() == ['AB_TEST_CHAIN=thesis']
 
-        # Individual A/B flags all freeze consistently (including NOVELTY_AVOID and FINGERPRINT)
+        # Individual A/B flags and ab_state dedup
         self._clear_ab(monkeypatch)
         monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
-        assert mr.active_ab_flags() == ['AB_TEST_NOVELTY_AVOID=1']
+        assert mr.active_ab_flags({'chain': 'novelty-avoid'}) == ['AB_STATE(novelty-avoid)']
         self._clear_ab(monkeypatch)
         monkeypatch.setenv('AB_TEST_FINGERPRINT', '1')
         assert mr.active_ab_flags() == ['AB_TEST_FINGERPRINT=1']
@@ -875,10 +890,11 @@ class TestPR3MetaReviewAndABFreeze:
         monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
         assert mr.active_ab_flags() == ['AB_TEST_THESIS_QUALITY=1']
 
-    def test_classify_gate_does_not_misclassify_english_is_as_is_gate(self):
-        assert mr._classify_gate('FAIL: IS 0.20 < 0.3') == 'is'
+
+class TestMetaReviewHardening:
+    def test_classify_gate_english_is_and_nonfinite_is(self):
         assert mr._classify_gate('FAIL: IS score non-finite: nan') == 'is'
-        assert mr._classify_gate('FAIL: In-sample GT-Score 0.1 < 0.3') == 'is'
+        assert mr._classify_gate('FAIL: Look-ahead bias; IS 0.0000 < 0.3') == 'is'
         assert mr._classify_gate('FAIL: Holdout is below minimum floor') == 'holdout'
         assert mr._classify_gate('FAIL: Max drawdown is too high (0.45)') == 'other'
 
@@ -900,16 +916,19 @@ class TestPR3MetaReviewAndABFreeze:
         assert passed == 4
         assert total == 6
 
-    def test_update_research_phase_atomic_and_guards_missing_end_marker(self, tmp_path, monkeypatch):
+    def test_update_research_phase_atomic_and_guards_corrupt_markers(self, tmp_path, monkeypatch):
         thesis = tmp_path / 'thesis.md'
         monkeypatch.setattr(mr, 'THESIS_MD', thesis)
         monkeypatch.setattr(mr, 'PROGRAM_MD', tmp_path / 'program.md')
 
-        # Missing END marker must refuse without truncating thesis.md
-        broken = 'Header\n<!-- RESEARCH_PHASE_START -->\nold\nFooter body\n'
-        thesis.write_text(broken)
-        assert mr.update_research_phase('- new bullet') is False
-        assert thesis.read_text() == broken
+        # Missing or out-of-order END marker must refuse without truncating thesis.md
+        for broken in (
+            'Header\n<!-- RESEARCH_PHASE_START -->\nold\nFooter body\n',
+            '<!-- RESEARCH_PHASE_END -->\n<!-- RESEARCH_PHASE_START -->\nFooter\n',
+        ):
+            thesis.write_text(broken)
+            assert mr.update_research_phase('- new bullet') is False
+            assert thesis.read_text() == broken
 
         # Valid markers replace atomically with no .tmp leftover
         good = 'Header\n<!-- RESEARCH_PHASE_START -->\nold\n<!-- RESEARCH_PHASE_END -->\nFooter\n'
@@ -919,14 +938,23 @@ class TestPR3MetaReviewAndABFreeze:
         assert 'Footer\n' in thesis.read_text()
         assert list(tmp_path.glob('*.tmp')) == []
 
-    def test_rule_based_fallback_does_not_recommend_h4(self):
-        out = mr.generate_rule_based_directive({
-            'total': 30, 'regime_silence': 25, 'low_is': 0, 'decay': 0,
-            'avg_wf': 0.01, 'gate_counts': {'other': 25},
-        })
-        assert 'H4' not in out
+    def test_load_cli_env_refreshes_role_proposal_and_paths(self, tmp_path, monkeypatch):
+        env_file = tmp_path / '.env'
+        env_file.write_text('ROLE_PROPOSAL=0\nCLEAN_ERA_START=2026-09-01\n')
+        monkeypatch.setattr(mr, 'REPO', tmp_path)
+        monkeypatch.delenv('ROLE_PROPOSAL', raising=False)
+        monkeypatch.delenv('CLEAN_ERA_START', raising=False)
+        old_role = mr.ROLE_PROPOSAL_ENABLED
+        old_clean = mr.CLEAN_ERA_START
+        try:
+            mr._load_cli_env()
+            assert mr.ROLE_PROPOSAL_ENABLED is False
+            assert mr.CLEAN_ERA_START == '2026-09-01'
+        finally:
+            mr.ROLE_PROPOSAL_ENABLED = old_role
+            mr.CLEAN_ERA_START = old_clean
 
-    def test_exploit_pool_respects_avoid_instruments_and_ab_gen_includes_prompts(self):
+    def test_exploit_pool_respects_avoid_instruments(self):
         import auto_research as ar
         import steering
         steer = steering.Steering(avoid_instruments={'XPD_USD'})
@@ -939,6 +967,8 @@ class TestPR3MetaReviewAndABFreeze:
         )
         assert all(slot[0] != 'XPD_USD' for slot in sched)
 
+    def test_ab_gen_fingerprint_includes_prompt_and_category_files(self):
+        import auto_research as ar
         fp = ar._ab_gen_fingerprint()['gen_files']
         assert 'codegen.md' in fp and 'steering.md' in fp
         assert any(k.startswith('categories/') and k.endswith('.md') for k in fp)

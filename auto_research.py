@@ -4076,9 +4076,9 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
         import steering
         steer = steering.Steering()
 
-    # AVOID is applied to the ROTATION BACKBONE only. Dropping every avoided
-    # instrument here (rather than skipping slots later) keeps the schedule
-    # exactly max_iterations long — a skip would silently shorten the batch.
+    # AVOID applies across the rotation backbone, focus_pool, and exploit_pool.
+    # Dropping avoided instruments here (rather than skipping slots later) keeps
+    # the schedule exactly max_iterations long.
     if steer.avoid_instruments:
         kept = [x for x in instruments if x.upper() not in steer.avoid_instruments]
         if kept:
@@ -7644,8 +7644,13 @@ MANDATORY FIX:
         # 13:07 (between batches 6 and 7) and contaminated the first thesis A/B: the edit
         # is never committed, so git_sha reported the run as unchanged throughout. The
         # gen_sha content hash now DETECTS it; this skip is what PREVENTS it.
-        import meta_review
-        ab_reasons = meta_review.active_ab_flags(_AB_STATE)
+        ab_reasons = []
+        try:
+            import meta_review
+            ab_reasons = meta_review.active_ab_flags(_AB_STATE)
+        except Exception as e:
+            print(f"  Meta-review import/freeze check skipped: {e}")
+            meta_review = None
         ab_frozen = bool(ab_reasons)
         # Saturation damp: recompute which bucket/instrument has been passing a
         # lot in the recent window, so the NEXT batch's schedule spreads out.
@@ -7653,7 +7658,7 @@ MANDATORY FIX:
         # it only affects selection, not prompts. Frozen during a generation A/B
         # for the same reason the directive is: moving the instrument/family mix
         # between arms confounds the comparison.
-        if not ab_frozen:
+        if not ab_frozen and meta_review is not None:
             try:
                 meta_review.write_saturation()
             except Exception as e:
@@ -7662,7 +7667,7 @@ MANDATORY FIX:
             print(f"\n[Meta-Review] FROZEN ({', '.join(ab_reasons)}) — a generation A/B "
                   f"is active, so the research directives must not move mid-experiment "
                   f"({len(results['failed'])} failures would otherwise have triggered a rewrite).")
-        elif len(results['failed']) >= META_REVIEW_MIN_FAILURES:
+        elif len(results['failed']) >= META_REVIEW_MIN_FAILURES and meta_review is not None:
             print(f"\n[Meta-Review] {len(results['failed'])} failures this batch "
                   f"(>= {META_REVIEW_MIN_FAILURES}), generating new directive...")
             try:

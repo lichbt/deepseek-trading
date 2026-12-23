@@ -43,50 +43,75 @@ JEV_CATEGORY_LOG = os.getenv(
     'JEV_CATEGORY_LOG', str(REPO / '.auto-research-logs' / 'jev_categories.jsonl'))
 
 _VALID_AB_CHAINS = frozenset(('thesis', 'codegen', 'critique'))
+_ROLE_MODELS_DEFAULT = (
+    'deepseek:deepseek-v4-pro,alibaba:qwen3.8-max,'
+    'alibaba:qwen3.7-max,byteplus:deepseek-v4-pro'
+)
 
 
 def active_ab_flags(ab_state: Optional[Dict[str, Any]] = None) -> List[str]:
     """Return the active generation A/B freeze reasons (empty = not frozen).
 
     Single source of truth shared by auto_research.py and meta_review.py.
-    Rejects falsey/invalid AB_TEST_CHAIN values (e.g. '0', 'false', typo) and
-    incomplete chain configs missing AB_ARM_CONTROL/AB_ARM_CHALLENGER, matching
-    _ab_chain_arm()'s acceptance rules so a disabled or refused A/B can never
-    permanently freeze meta-review and saturation updates.
+    Mirrors auto_research.py's acceptance and mutual-exclusion refusal rules
+    (_ab_chain_arm, _ab_novelty_arm, _ab_thesis_quality_arm, AB_TEST_FINGERPRINT)
+    so a disabled, invalid, or mutually-refused A/B config can never freeze
+    meta-review and saturation updates.
     """
     reasons: List[str] = []
     if ab_state:
         chain = ab_state.get('chain') or 'active'
         reasons.append(f'AB_STATE({chain})')
-    chain_env = os.environ.get('AB_TEST_CHAIN', '').strip().lower()
-    if (chain_env in _VALID_AB_CHAINS
-            and os.environ.get('AB_ARM_CONTROL', '').strip()
-            and os.environ.get('AB_ARM_CHALLENGER', '').strip()
-            and os.environ.get('AB_TEST_FINGERPRINT', '0').strip() != '1'):
-        flag = f'AB_TEST_CHAIN={chain_env}'
-        if not any(r.startswith('AB_STATE(') for r in reasons):
-            reasons.append(flag)
-    if os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() == '1':
-        reasons.append('AB_TEST_NOVELTY_AVOID=1')
-    if os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1':
-        reasons.append('AB_TEST_THESIS_QUALITY=1')
-    if os.environ.get('AB_TEST_FINGERPRINT', '').strip() == '1':
+
+    fp_raw = os.environ.get('AB_TEST_FINGERPRINT', '').strip()
+    fp_on = fp_raw == '1'
+    fp_set = bool(fp_raw) and fp_raw != '0'
+    if fp_on:
         reasons.append('AB_TEST_FINGERPRINT=1')
+
+    if not ab_state:
+        chain_raw = os.environ.get('AB_TEST_CHAIN', '').strip().lower()
+        chain_set = bool(chain_raw) and chain_raw != '0'
+        novelty_raw = os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip()
+        novelty_set = bool(novelty_raw) and novelty_raw != '0'
+        tq_on = os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1'
+
+        if (chain_raw in _VALID_AB_CHAINS
+                and not fp_on
+                and os.environ.get('AB_ARM_CONTROL', '').strip()
+                and os.environ.get('AB_ARM_CHALLENGER', '').strip()):
+            reasons.append(f'AB_TEST_CHAIN={chain_raw}')
+        if novelty_raw == '1' and not chain_set and not fp_set:
+            reasons.append('AB_TEST_NOVELTY_AVOID=1')
+        if tq_on and not chain_set and not fp_set and not novelty_set:
+            reasons.append('AB_TEST_THESIS_QUALITY=1')
     return reasons
 
 
 def _load_cli_env() -> None:
-    """Load .env for standalone CLI invocations and refresh provider constants."""
+    """Load .env for standalone CLI invocations and refresh env-derived globals."""
     global OPENROUTER_API_KEY, BYTEPLUS_BASE, BYTEPLUS_KEY
     global ALIBABA_BASE, ALIBABA_KEY, DEEPSEEK_BASE, DEEPSEEK_KEY
     global NINEROUTER_BASE, NINEROUTER_KEY
     global STEERING_MODELS, META_MODELS, META_MODEL, META_MODEL_FALLBACK
-    global ROLE_MODELS, ROLE_MODEL
+    global ROLE_MODELS, ROLE_MODEL, ROLE_PROPOSAL_ENABLED
+    global STEER_FAMILIES_PATH, SATURATION_PATH, SATURATION_WINDOW_DAYS
+    global CLEAN_ERA_START, JEV_CATEGORY_MAX, JEV_CATEGORY_LOG
     try:
         from env_loader import load_env
         load_env(REPO / '.env')
     except Exception:
         pass
+    STEER_FAMILIES_PATH = Path(
+        os.getenv('STEER_FAMILIES_PATH', REPO / '.auto-research-logs' / 'steer_families.json'))
+    SATURATION_PATH = Path(
+        os.getenv('SATURATION_PATH', REPO / '.auto-research-logs' / 'saturation.json'))
+    SATURATION_WINDOW_DAYS = int(os.getenv('SATURATION_WINDOW_DAYS', '30'))
+    CLEAN_ERA_START = os.getenv('CLEAN_ERA_START', '2026-06-30')
+    JEV_CATEGORY_MAX = int(os.getenv('JEV_CATEGORY_MAX', '40'))
+    JEV_CATEGORY_LOG = os.getenv(
+        'JEV_CATEGORY_LOG', str(REPO / '.auto-research-logs' / 'jev_categories.jsonl'))
+    ROLE_PROPOSAL_ENABLED = os.getenv('ROLE_PROPOSAL', '1') != '0'
     OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
     BYTEPLUS_BASE = os.getenv('BYTEPLUS_BASE_URL', '')
     BYTEPLUS_KEY = os.getenv('BYTEPLUS_API_TOKEN', '')
@@ -100,7 +125,7 @@ def _load_cli_env() -> None:
     META_MODELS = _chain('META_MODELS', '') or STEERING_MODELS
     META_MODEL = META_MODELS[0]
     META_MODEL_FALLBACK = META_MODELS[1] if len(META_MODELS) > 1 else META_MODELS[0]
-    ROLE_MODELS = _chain('ROLE_MODELS', 'deepseek:deepseek-v4-pro,alibaba:qwen3.8-max,alibaba:qwen3.7-max,byteplus:deepseek-v4-pro')
+    ROLE_MODELS = _chain('ROLE_MODELS', _ROLE_MODELS_DEFAULT)
     ROLE_MODEL = ROLE_MODELS[0]
 
 
@@ -575,7 +600,7 @@ def _classify_gate(status: str) -> str:
     # ("In-sample GT-Score 0.18 ...", "Walk-forward GT-Score 0.0 ..."). Anchor
     # the abbreviated IS form so plain English " is " in holdout/drawdown/code
     # messages cannot hijack them into the IS bucket.
-    if (re.search(r'(?:^|fail:\s*)is(?:\s+score)?\s+(?:[-\d.]|non-finite)', s)
+    if (re.search(r'(?:^|[;:]\s*|fail:\s*)is(?:\s+score)?\s+(?:[-\d.]|non-finite)', s)
             or 'in-sample' in s):
         return 'is'
     if 'sparse trades' in s:
@@ -815,7 +840,7 @@ DIRECTIVE_WINDOW = 100
 # 2026-09-06: same dead-subscription fix as META_MODELS. Kept as its OWN chain
 # because this call is rare, long, and quality-sensitive in a different way — it
 # reproduces the whole Role section, so the head can differ from the steering head.
-ROLE_MODELS = _chain('ROLE_MODELS', 'deepseek:deepseek-v4-pro,alibaba:qwen3.8-max,alibaba:qwen3.7-max,byteplus:deepseek-v4-pro')
+ROLE_MODELS = _chain('ROLE_MODELS', _ROLE_MODELS_DEFAULT)
 ROLE_MODEL = ROLE_MODELS[0]
 ROLE_MAX_TOKENS = 8000
 
@@ -1166,17 +1191,21 @@ def _build_llm_prompt(analysis: Dict, current_directive: Optional[str]) -> str:
 # ============================================================================
 
 def generate_rule_based_directive(analysis: Dict) -> str:
-    """Rule-based fallback when LLM is unavailable or fails."""
+    """Rule-based fallback when LLM is unavailable or fails.
+
+    Follows LLM_USER_TEMPLATE Hard Rule #1: never prescribes a timeframe
+    (the batch scheduler owns timeframe assignment).
+    """
     if 'error' in analysis or 'message' in analysis:
         return (
-            "- Keep daily (D) timeframe and test distinct structural drivers across the pool.\n"
+            "- Test distinct structural, macro, and cross-market drivers across the pool.\n"
             "- Pair each entry with an independent regime gate and an explicit mechanism exit."
         )
 
     total = analysis.get('total', 0)
     if total == 0:
         return (
-            "- Keep daily (D) timeframe and test distinct structural drivers across the pool.\n"
+            "- Test distinct structural, macro, and cross-market drivers across the pool.\n"
             "- Pair each entry with an independent regime gate and an explicit mechanism exit."
         )
 
@@ -1187,30 +1216,30 @@ def generate_rule_based_directive(analysis: Dict) -> str:
 
     lines = []
 
-    # Use gate failure counts to steer directive (aligned with measured daily-TF evidence)
+    # Use gate failure counts to steer directive
     top_gates = sorted(gate_counts.items(), key=lambda x: -x[1])
     if top_gates and top_gates[0][1] > 0:
         top_gate, top_count = top_gates[0]
         if top_gate == 'sparse' or top_gate == 'wf':
-            lines.append(f"- Walk-forward / sparse-trade failures dominant ({top_count}/{total}). Loosen restrictive entry thresholds on daily (D) bars and use an independent regime gate so signals fire across multiple regimes.")
+            lines.append(f"- Walk-forward / sparse-trade failures dominant ({top_count}/{total}). Loosen restrictive entry thresholds and use an independent regime gate so signals fire across multiple regimes.")
         elif top_gate == 'holdout':
             lines.append(f"- Holdout decay dominant ({top_count}/{total}). Anchor entries on durable structural/macro/cross-market drivers with mechanism-matched exits rather than curve-fit thresholds.")
         elif top_gate == 'is':
-            lines.append(f"- In-sample failures dominant ({top_count}/{total}). Match each mechanism to the instrument's measured STRUCTURE (autocorrelation, ER, vol clustering) on daily (D) bars.")
+            lines.append(f"- In-sample failures dominant ({top_count}/{total}). Match each mechanism to the instrument's measured STRUCTURE (autocorrelation, ER, vol clustering).")
         elif top_gate == 'code':
             lines.append(f"- Code/syntax errors dominant ({top_count}/{total}). Keep generate_signals vectorized, pandas/numpy-only, and free of non-existent columns.")
         elif top_gate == 'duplicate':
             lines.append(f"- Duplicate fingerprints dominant ({top_count}/{total}). Vary entry primitives, drivers, and lookback scales across instruments.")
         else:
             if silence_pct >= SILENCE_THRESHOLD:
-                lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Avoid stacking >2 entry filters and loosen gate thresholds on daily (D) bars.")
+                lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Avoid stacking >2 entry filters and loosen gate thresholds so strategies trade across regimes.")
             elif low_is_pct >= LOW_IS_THRESHOLD:
                 lines.append(f"- Low IS scores ({analysis['low_is']}/{total}). Align entry mechanics with measured instrument structure and use clean mechanism exits.")
             elif decay_pct >= DECAY_THRESHOLD:
                 lines.append(f"- Holdout decay ({analysis['decay']}/{total}). Favor economically grounded regime-gated edges over fragile threshold tuning.")
     else:
         if silence_pct >= SILENCE_THRESHOLD:
-            lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Loosen gate thresholds on daily (D) bars so strategies trade across regimes.")
+            lines.append(f"- Regime silence dominant ({analysis['regime_silence']}/{total}). Loosen gate thresholds so strategies trade across regimes.")
         elif low_is_pct >= LOW_IS_THRESHOLD:
             lines.append(f"- Low IS scores ({analysis['low_is']}/{total}). Simplify indicator combinations and match measured instrument structure.")
         elif decay_pct >= DECAY_THRESHOLD:
@@ -1219,10 +1248,10 @@ def generate_rule_based_directive(analysis: Dict) -> str:
     # WF score guidance
     avg_wf = analysis.get('avg_wf', 0)
     if avg_wf < 0.05:
-        lines.append(f"- Avg WF score {avg_wf:.4f} very low; target strategies that generate steady multi-regime daily (D) trade counts.")
+        lines.append(f"- Avg WF score {avg_wf:.4f} very low; target strategies that generate steady multi-regime trade counts.")
 
     if not lines:
-        lines.append("- Keep daily (D) timeframe and explore diverse structural, macro, and cross-market mechanisms.")
+        lines.append("- Explore diverse structural, macro, and cross-market mechanisms with clear regime gates and mechanism exits.")
 
     return '\n'.join(lines)
 
