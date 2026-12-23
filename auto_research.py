@@ -2689,13 +2689,45 @@ _CODE_SYSTEM_PROMPT = (
 )
 
 
+def _parse_instrument2(val: Any) -> Optional[str]:
+    """Return cleaned OANDA second-leg symbol string, or None for null/placeholder values."""
+    if not isinstance(val, str):
+        return None
+    cleaned = val.strip()
+    if not cleaned or cleaned.lower() in ('none', 'null', 'n/a'):
+        return None
+    return cleaned
+
+
+def _code_candidate_from_pair(python_code: str, param_json: str) -> Dict[str, Any]:
+    try:
+        meta = json.loads(param_json)
+    except json.JSONDecodeError as e:
+        raise ValueError(f'param_grid JSON invalid: {e}') from e
+    if not isinstance(meta, dict):
+        raise ValueError('param_grid JSON must be an object')
+    param_grid = meta.get('param_grid', {})
+    if not isinstance(param_grid, dict) or not param_grid:
+        raise ValueError('param_grid missing or empty in json block')
+    out = {
+        'code': python_code,
+        'param_grid': param_grid,
+        'archetype': meta.get('archetype', 'standard'),
+    }
+    inst2 = _parse_instrument2(meta.get('instrument2'))
+    if inst2:
+        out['instrument2'] = inst2
+    return out
+
+
 def _extract_code_blocks(text: str) -> Dict[str, Any]:
     """
     Parse the two-block code-gen response format:
       ```python\\n<code>\\n```
       ```json\\n{param_grid, archetype}\\n```
 
-    Returns {'code': str, 'param_grid': dict, 'archetype': str} or raises ValueError.
+    Returns {'code': str, 'param_grid': dict, 'archetype': str[, 'instrument2': str]}
+    or raises ValueError.
     """
     import re
     python_code = None
@@ -2716,26 +2748,7 @@ def _extract_code_blocks(text: str) -> Dict[str, Any]:
     if not param_json:
         raise ValueError('No ```json block found in response')
 
-    try:
-        meta = json.loads(param_json)
-    except json.JSONDecodeError as e:
-        raise ValueError(f'param_grid JSON invalid: {e}')
-    if not isinstance(meta, dict):
-        raise ValueError('param_grid JSON must be an object')
-
-    param_grid = meta.get('param_grid', {})
-    if not isinstance(param_grid, dict) or not param_grid:
-        raise ValueError('param_grid missing or empty in json block')
-
-    out = {
-        'code':      python_code,
-        'param_grid': param_grid,
-        'archetype': meta.get('archetype', 'standard'),
-    }
-    inst2 = str(meta.get('instrument2') or '').strip()
-    if inst2:
-        out['instrument2'] = inst2
-    return out
+    return _code_candidate_from_pair(python_code, param_json)
 
 
 # ── Batched codegen (2026-12-19) ─────────────────────────────────────────────
@@ -2758,21 +2771,6 @@ _CODE_BATCH_HEADER = (
 )
 
 
-def _code_candidate_from_pair(python_code, param_json):
-    meta = json.loads(param_json)
-    if not isinstance(meta, dict):
-        raise ValueError('param_grid JSON must be an object')
-    param_grid = meta.get('param_grid', {})
-    if not isinstance(param_grid, dict) or not param_grid:
-        raise ValueError('param_grid missing or empty in json block')
-    out = {'code': python_code, 'param_grid': param_grid,
-           'archetype': meta.get('archetype', 'standard')}
-    inst2 = str(meta.get('instrument2') or '').strip()
-    if inst2:
-        out['instrument2'] = inst2
-    return out
-
-
 def _extract_code_batch(text, n):
     """Parse up to n `### ITEM k` sections into candidates (None for misses)."""
     out = [None] * n
@@ -2792,6 +2790,8 @@ def _extract_code_batch(text, n):
         # code onto earlier theses. Leave misses as None for single-item fallback.
         return out
     # Tolerance fallback: models sometimes drop all markers and emit 2n blocks.
+    # Require EVERY attempted pair to parse cleanly and total count == n so a
+    # dropped pair inside >n blocks can never shift later slots onto earlier theses.
     blocks = re.findall(r'```(\w*)\n(.*?)```', text, re.DOTALL)
     parsed = []
     pending_py = None
@@ -2802,8 +2802,8 @@ def _extract_code_batch(text, n):
         elif lang == 'json' and pending_py:
             try:
                 parsed.append(_code_candidate_from_pair(pending_py, content.strip()))
-            except (ValueError, json.JSONDecodeError):
-                pass
+            except ValueError:
+                return out
             pending_py = None
     if len(parsed) != n:
         return out
@@ -4888,70 +4888,76 @@ def _validate_code(code: str) -> tuple:
     code_clean = re.sub(r'\bOR\b', 'or', code_clean)
     code_clean = re.sub(r'\bNOT\b', 'not', code_clean)
 
-    # Auto-repair pass 1: (expr) and (expr) patterns — loop until convergence
-    # Handles chained: (A) and (B) and (C) → one pass each cycle
-    for _ in range(15):
-        prev = code_clean
-        code_clean = re.sub(
-            r'\(([^()]+)\)\s+and\s+\(([^()]+)\)',
-            lambda m: f'({m.group(1)}) & ({m.group(2)})',
-            code_clean
-        )
-        code_clean = re.sub(
-            r'\(([^()]+)\)\s+or\s+\(([^()]+)\)',
-            lambda m: f'({m.group(1)}) | ({m.group(2)})',
-            code_clean
-        )
-        if code_clean == prev:
-            break
-
-    # Auto-repair pass 2: bare Series boolean assignments
-    # Target lines like: long_signal = long_entry and uptrend and vol_ok
-    # NEVER rewrite if/elif/while lines: scalar stateful loops index numpy arrays
-    # (e.g. `if not in_pos and long_entry[i] and trend_ok[i]:`), where swapping
-    # `and`/`or` to `&`/`|` silently changes operator precedence (`not (a & b)`).
+    # Auto-repair pass 1 & 2 (line-level):
+    # - NEVER rewrite if/elif/while lines (parenthesized or bare): scalar stateful
+    #   loops index numpy arrays (e.g. `if (not in_pos) and (long_entry[i]):`),
+    #   where swapping `and`/`or` to `&`/`|` breaks short-circuiting/precedence.
+    # - Skip scalar-indexed loop assignments (e.g. `enter = not in_pos and long_entry[i]`)
+    #   where every series-like identifier on the line is subscripted (`arr[i]`) and no
+    #   pandas Series expression (`df[`, `.rolling`, `.shift`, ...) is present.
+    _pandas_expr_pat = r'df\[|\.rolling\b|\.shift\b|\.ewm\b|\.cumsum\b|\.pct_change\b'
+    _series_token_pat = (
+        r'df\[|\.rolling\b|\.shift\b|\.ewm\b|'
+        r'\b(?:\w+_entry|\w+_filter|\w+_signal|\w+_break|\w+_cross|'
+        r'long_\w+|short_\w+|uptrend|downtrend|trend)\b(?!\s*\[)'
+    )
     repaired_lines = []
     for ln in code_clean.split('\n'):
-        if ln.strip().startswith('#'):
+        stripped = ln.strip()
+        if stripped.startswith('#') or re.match(r'(?:if|elif|while)\b', stripped):
             repaired_lines.append(ln)
             continue
-        _series_pat = (r'df\[|\.rolling\b|\.shift\b|\.ewm\b|_entry\b|_filter\b|_signal\b|'
-                       r'\btrend\b|_break\b|_cross\b|long_|short_|uptrend|downtrend')
+        # Pass 1: (expr) and (expr) / (expr) or (expr) on non-control-flow lines,
+        # skipping purely scalar-indexed assignments (e.g. `ok = (not in_pos) and (a[i])`)
+        _has_pandas = bool(re.search(_pandas_expr_pat, ln))
+        _has_unindexed_series = bool(re.search(_series_token_pat, ln))
+        _has_scalar_sub = bool(re.search(r'\b(?!df\b|params\b)\w+\s*\[[^\'"\]]+\]', ln))
+        if not (_has_scalar_sub and not _has_pandas and not _has_unindexed_series):
+            for _ in range(15):
+                prev = ln
+                ln = re.sub(
+                    r'\(([^()]+)\)\s+and\s+\(([^()]+)\)',
+                    lambda m: f'({m.group(1)}) & ({m.group(2)})',
+                    ln,
+                )
+                ln = re.sub(
+                    r'\(([^()]+)\)\s+or\s+\(([^()]+)\)',
+                    lambda m: f'({m.group(1)}) | ({m.group(2)})',
+                    ln,
+                )
+                if ln == prev:
+                    break
+        # Pass 2: bare Series boolean assignments
+        # Target lines like: long_signal = long_entry and uptrend and vol_ok
         if re.search(r'\band\b|\bor\b', ln):
-            is_assignment = '=' in ln and not ln.strip().startswith(('if ', 'elif ', 'while '))
-            if is_assignment and re.search(_series_pat, ln):
+            is_assignment = '=' in ln and not re.match(r'(?:if|elif|while)\b', stripped)
+            if is_assignment and _has_unindexed_series:
                 ln = re.sub(r'\band\b', '&', ln)
                 ln = re.sub(r'\bor\b', '|', ln)
         repaired_lines.append(ln)
     code_clean = '\n'.join(repaired_lines)
 
-    # After auto-repair, reject ANY remaining and/or in assignment/boolean contexts
-    # These patterns indicate Series boolean misuse that auto-repair didn't catch
-    # Match: "series_expr and series_expr" without parentheses on BOTH sides
-    # Exclude: "if bool(...)", ".iloc[i]", and scalar loop indexing (arr[i]).
+    # After auto-repair, reject ANY remaining and/or in pandas Series contexts.
+    # Exclude scalar loop accesses (bool(...), .iloc[i]) and subscripted array
+    # tokens (long_entry[i], trend_ok[i]) while still catching un-subscripted
+    # Series names even alongside params[...] or other indexed arrays.
     lines = code_clean.split('\n')
     for i, line in enumerate(lines, 1):
         # Skip comment lines
         if line.strip().startswith('#'):
             continue
-        # Skip if/elif/while scalar contexts (loop body with .iloc or numpy [i] access)
+        # Skip if/elif/while scalar contexts (loop body with .iloc or explicit bool())
         if re.match(r'\s*(?:if|elif|while)\s+bool\(', line):
             continue
         if re.match(r'\s*(?:if|elif|while)\s+.*\.iloc\[', line):
             continue
-        if (re.match(r'\s*(?:if|elif|while)\b', line)
-                and re.search(r'(?<!\bdf)\[[^\]]+\]', line)
-                and not re.search(
-                    r'df\[|\.rolling\b|\.shift\b|\.ewm\b|\.cumsum\b|\.pct_change\b',
-                    line)):
-            continue
         # Detect and/or ONLY when the line clearly references pandas Series objects.
-        # Scalar variables inside loops (e.g. s = arr[i]; result = (not np.isnan(s)) and (s > 0))
-        # are valid Python and should NOT be flagged.
+        # Scalar variables inside loops (e.g. s = arr[i]; if not in_pos and long_entry[i]:)
+        # are valid Python and must NOT be flagged.
         if re.search(r'\band\b|\bor\b', line):
             is_series_context = bool(re.search(
                 r'df\[|\.rolling\b|\.shift\b|\.ewm\b|\.cumsum\b|\.pct_change\b|'
-                r'\blong_entry\b|\bshort_entry\b|\buptrend\b|\bdowntrend\b|'
+                r'\b(?:long_entry|short_entry|uptrend|downtrend)\b(?!\s*\[)|'
                 r'\b\w+_entry\s*[=&|]|\b\w+_filter\s*[=&|]|\b\w+_signal\s*[=&|]|'
                 r'\b\w+_break\s*[=&|]|\b\w+_cross\s*[=&|]',
                 line
@@ -5077,7 +5083,7 @@ def _infer_archetype(code: str, declared: str = 'standard',
     if 'close_leg2' in refs:
         return 'pair'
     if 'spread' in refs:
-        if declared == 'pair' or bool(str(instrument2 or '').strip()):
+        if declared == 'pair' or _parse_instrument2(instrument2):
             return 'pair'
         return 'spread'
     return declared or 'standard'
@@ -5226,8 +5232,10 @@ def _validate_basic_signals(code: str, param_grid: dict, min_signals: int = 5,
             if count >= min_signals:
                 cleared += 1
         except TimeoutError as e:
-            last_error = f'runtime error: TimeoutError: {e}'
-            break
+            # Return immediately on any combo timeout: breaking into the
+            # majority/best_count logic below could silently accept a hanging
+            # strategy or misfile the timeout as a low-signal failure.
+            return f'runtime error: TimeoutError: {e}'
         except Exception as e:
             last_error = f'runtime error: {type(e).__name__}: {e}'
             continue
@@ -6189,7 +6197,7 @@ def _build_codegen_prompt(thesis_data, instrument):
         exit=exit_cond if exit_cond else 'Exit after 10 bars of no new signal or trailing stop',
         param_hints=param_hints if param_hints else '{"lookback": [10, 20, 30]}',
     )
-    inst2 = str(thesis_data.get('instrument2') or '').strip()
+    inst2 = _parse_instrument2(thesis_data.get('instrument2'))
     if inst2:
         prompt += (
             f"\n- Instrument2: {inst2}  ← second leg for pair archetype "
@@ -7143,8 +7151,8 @@ class AutoResearcher:
                 )
                 candidate['instrument'] = instrument
                 candidate.setdefault('rationale', rationale)
-                _thesis_instrument2 = str(thesis_data.get('instrument2') or '').strip() or None
-                if _thesis_instrument2 and not str(candidate.get('instrument2') or '').strip():
+                _thesis_instrument2 = _parse_instrument2(thesis_data.get('instrument2'))
+                if _thesis_instrument2:
                     candidate['instrument2'] = _thesis_instrument2
                 _TF_MAP = {
                     '1H': 'H1', '4H': 'H4', '1D': 'D', '1W': 'W',
@@ -7191,7 +7199,7 @@ class AutoResearcher:
                         results['errors'] += 1
                         continue
                     _saved_meta = candidate.get('_model_meta', {}).copy()
-                    _saved_i2 = candidate.get('instrument2') or _thesis_instrument2
+                    _saved_i2 = _parse_instrument2(candidate.get('instrument2'))
                     candidate = fidelity_result['candidate']
                     candidate['_model_meta'] = {**_saved_meta, **candidate.get('_model_meta', {}), 'repair': 'fidelity'}
                     candidate['strategy_id'] = self._generate_strategy_id(
@@ -7199,7 +7207,9 @@ class AutoResearcher:
                     candidate['instrument'] = instrument
                     candidate['rationale'] = rationale
                     candidate['timeframe'] = tf
-                    if _saved_i2 and not str(candidate.get('instrument2') or '').strip():
+                    if _thesis_instrument2:
+                        candidate['instrument2'] = _thesis_instrument2
+                    elif _saved_i2 and not _parse_instrument2(candidate.get('instrument2')):
                         candidate['instrument2'] = _saved_i2
                     fidelity = _fidelity_verdict(
                         thesis_data, candidate, instrument, api_key=self.api_key)
@@ -7266,7 +7276,7 @@ class AutoResearcher:
                         time.sleep(self.min_delay)
                         continue
                     _saved_meta = candidate.get('_model_meta', {}).copy()
-                    _saved_i2 = candidate.get('instrument2') or _thesis_instrument2
+                    _saved_i2 = _parse_instrument2(candidate.get('instrument2'))
                     candidate = grid_cand
                     candidate['_model_meta'] = {**_saved_meta,
                                                 **candidate.get('_model_meta', {}),
@@ -7274,7 +7284,9 @@ class AutoResearcher:
                     candidate['strategy_id'] = self._generate_strategy_id(
                         instrument.lower().replace('_', ''), iteration)
                     candidate['timeframe'] = tf
-                    if _saved_i2 and not str(candidate.get('instrument2') or '').strip():
+                    if _thesis_instrument2:
+                        candidate['instrument2'] = _thesis_instrument2
+                    elif _saved_i2 and not _parse_instrument2(candidate.get('instrument2')):
                         candidate['instrument2'] = _saved_i2
                     print(f"  ✓ grid repaired: {len(candidate['param_grid'])} params", flush=True)
 
@@ -7342,7 +7354,7 @@ THESIS (DO NOT CHANGE):
                     if fix_result['success'] and fix_result['candidate']:
                         _saved_sid = candidate.get('strategy_id')
                         _saved_meta = candidate.get('_model_meta', {}).copy()
-                        _saved_i2 = candidate.get('instrument2') or _thesis_instrument2
+                        _saved_i2 = _parse_instrument2(candidate.get('instrument2'))
                         candidate = fix_result['candidate']
                         candidate['_model_meta'] = {**_saved_meta, **candidate.get('_model_meta', {}), 'repair': 'code_validate'}
                         if _saved_sid:
@@ -7351,7 +7363,9 @@ THESIS (DO NOT CHANGE):
                         # Restore approved thesis and lock timeframe to _locked_tf
                         candidate['rationale'] = rationale
                         candidate['timeframe'] = _locked_tf  # never trust retry's TF
-                        if _saved_i2 and not str(candidate.get('instrument2') or '').strip():
+                        if _thesis_instrument2:
+                            candidate['instrument2'] = _thesis_instrument2
+                        elif _saved_i2 and not _parse_instrument2(candidate.get('instrument2')):
                             candidate['instrument2'] = _saved_i2
                         if not _normalize_param_grid(candidate):
                             results['errors'] += 1
@@ -7450,7 +7464,7 @@ MANDATORY FIX:
                         _saved_meta = candidate.get('_model_meta', {}).copy()
                         # instrument2 (pair archetype) is not derivable from the
                         # code, so carry it over the regenerated candidate.
-                        _saved_instrument2 = candidate.get('instrument2') or _thesis_instrument2
+                        _saved_instrument2 = _parse_instrument2(candidate.get('instrument2'))
                         candidate = sig_fix['candidate']
                         candidate['_model_meta'] = {**_saved_meta, **candidate.get('_model_meta', {}), 'repair': 'signal'}
                         if _saved_sid:
@@ -7458,7 +7472,9 @@ MANDATORY FIX:
                         candidate['instrument'] = instrument
                         candidate['rationale'] = rationale
                         candidate['timeframe'] = _locked_tf
-                        if _saved_instrument2 and not str(candidate.get('instrument2') or '').strip():
+                        if _thesis_instrument2:
+                            candidate['instrument2'] = _thesis_instrument2
+                        elif _saved_instrument2 and not _parse_instrument2(candidate.get('instrument2')):
                             candidate['instrument2'] = _saved_instrument2
                         if not _normalize_param_grid(candidate):
                             results['errors'] += 1
@@ -7480,6 +7496,22 @@ MANDATORY FIX:
                         candidate['archetype'] = _infer_archetype(
                             candidate['code'], candidate.get('archetype', 'standard'),
                             instrument2=candidate.get('instrument2'))
+                        if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2')):
+                            _i2_retry = _infer_instrument2(
+                                (candidate.get('rationale', '') or '') + ' ' + (candidate.get('code', '') or ''),
+                                instrument)
+                            if _i2_retry:
+                                candidate['instrument2'] = _i2_retry
+                            else:
+                                print(f"  ✗ Signal retry pair code missing instrument2 for {instrument} — skipping",
+                                      flush=True)
+                                results['guarded'] += 1
+                                time.sleep(self.min_delay)
+                                continue
+                        if candidate['archetype'] in ('calendar', 'news') and tf == 'W':
+                            print(f"  ↳ Signal retry {candidate['archetype']} on weekly — forcing to daily",
+                                  flush=True)
+                            tf = 'D'; _locked_tf = 'D'; candidate['timeframe'] = 'D'
                         # Re-check signals
                         sig_err2 = _validate_basic_signals(
                             candidate['code'], candidate['param_grid'],

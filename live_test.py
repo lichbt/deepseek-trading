@@ -584,7 +584,8 @@ def entry_retry_decision(pending, current_bar_time, price_now, drift_atr):
     return 'retry'
 
 
-def _infer_archetype(code: str, declared: str = 'standard') -> str:
+def _infer_archetype(code: str, declared: str = 'standard',
+                     instrument2: Optional[str] = None) -> str:
     """Derive the strategy archetype from the columns the code actually
     references — mirrors auto_research._infer_archetype. The strategies table
     doesn't persist archetype, so the live runner needs to recover it from the
@@ -605,7 +606,8 @@ def _infer_archetype(code: str, declared: str = 'standard') -> str:
     if 'close_leg2' in refs:
         return 'pair'
     if 'spread' in refs:
-        return 'pair' if declared == 'pair' else 'spread'
+        has_i2 = isinstance(instrument2, str) and bool(instrument2.strip())
+        return 'pair' if (declared == 'pair' or has_i2) else 'spread'
     return declared or 'standard'
 
 
@@ -644,10 +646,12 @@ class LiveTrader:
         self.timeframe = strat.get('timeframe') or 'D'  # e.g. 'D', 'H4', 'H1'
         # Prefer persisted non-standard validator metadata; fall back to code
         # inference for legacy rows where the migration defaulted to standard.
-        inferred_archetype = _infer_archetype(self.code)
         stored_archetype = strat.get('archetype')
-        self.archetype = stored_archetype if stored_archetype and stored_archetype != 'standard' else inferred_archetype
         self.instrument2 = strat.get('instrument2')
+        inferred_archetype = _infer_archetype(
+            self.code, stored_archetype or 'standard', instrument2=self.instrument2
+        )
+        self.archetype = stored_archetype if stored_archetype and stored_archetype != 'standard' else inferred_archetype
         # Poll cadence matched to the timeframe so intraday bars aren't missed.
         self.poll_interval = POLL_INTERVAL_BY_TF.get(self.timeframe, DEFAULT_POLL_INTERVAL)
 

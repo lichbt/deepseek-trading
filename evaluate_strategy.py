@@ -75,7 +75,8 @@ def load(sid, c):
     bp = json.loads(v['best_params']) if v and v['best_params'] else {}
     return dict(id=sid, code=s['code'], tf=s['timeframe'] or 'D', rationale=s['rationale'],
                 status=s['status'], instrument2=s['instrument2'],
-                arch=_infer_archetype(s['code'] or '', s['archetype'] or 'standard'),
+                arch=_infer_archetype(s['code'] or '', s['archetype'] or 'standard',
+                                      instrument2=s['instrument2']),
                 inst=_infer_instrument(sid), params=bp,
                 is_s=(v['is_gt_score'] if v else None),
                 wf=(v['walk_forward_gt_score'] if v else None),

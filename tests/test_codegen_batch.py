@@ -45,17 +45,29 @@ def test_extract_code_batch_partial_marker_failure_does_not_shift_slots():
     assert out[2] is not None and '0 + 3' in out[2]['code']
 
 
-def test_extract_code_batch_markerless_wrong_count_returns_none():
-    """Without markers, a truncated response with fewer than n pairs must not
-    guess which slots matched."""
-    text = (
+def test_extract_code_batch_markerless_wrong_count_or_parse_error_returns_none():
+    """Without markers, a truncated response OR one with a parse error inside
+    >n pairs must never shift later pairs onto earlier slots."""
+    short = (
         "```python\ndef generate_signals(df, params):\n    return df['close'] * 0 + 1\n```\n"
         "```json\n{\"param_grid\": {\"n\": [10]}}\n```"
     )
-    assert ar._extract_code_batch(text, 2) == [None, None]
+    assert ar._extract_code_batch(short, 2) == [None, None]
+
+    # 3 pairs for n=2 where pair #1 fails JSON parse: must NOT return [pair2, pair3]
+    over_with_error = (
+        "```python\ndef generate_signals(df, params):\n    return df['close'] * 0 + 1\n```\n"
+        "```json\n{broken\n```\n"
+        "```python\ndef generate_signals(df, params):\n    return df['close'] * 0 + 2\n```\n"
+        "```json\n{\"param_grid\": {\"n\": [20]}}\n```\n"
+        "```python\ndef generate_signals(df, params):\n    return df['close'] * 0 + 3\n```\n"
+        "```json\n{\"param_grid\": {\"n\": [30]}}\n```"
+    )
+    assert ar._extract_code_batch(over_with_error, 2) == [None, None]
 
 
 def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
+    import pytest
     block = (
         "```python\ndef generate_signals(df, params):\n"
         "    z = (df['spread'] - df['spread'].rolling(20).mean()) / df['spread'].rolling(20).std()\n"
@@ -66,6 +78,13 @@ def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
     assert cand['instrument2'] == 'XAG_USD'
     assert cand['archetype'] == 'pair'
 
+    # Placeholder/non-string instrument2 values must be ignored; non-dict JSON raises ValueError
+    assert ar._parse_instrument2('null') is None
+    assert ar._parse_instrument2('None') is None
+    assert ar._parse_instrument2(['XAG_USD']) is None
+    with pytest.raises(ValueError):
+        ar._code_candidate_from_pair('def generate_signals(df, p): return 0', '[]')
+
     # Pair strategy using only df['spread'] must NOT be hijacked into OANDA bid-ask 'spread'
     assert ar._infer_archetype(cand['code'], declared='pair') == 'pair'
     assert ar._infer_archetype(cand['code'], declared='standard', instrument2='XAG_USD') == 'pair'
@@ -75,7 +94,9 @@ def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
     import portfolio
     import live_test
     assert portfolio._infer_archetype(cand['code'], declared='pair') == 'pair'
+    assert portfolio._infer_archetype(cand['code'], declared='standard', instrument2='XAG_USD') == 'pair'
     assert live_test._infer_archetype(cand['code'], declared='pair') == 'pair'
+    assert live_test._infer_archetype(cand['code'], declared='standard', instrument2='XAG_USD') == 'pair'
 
     prompt, _tf, _static = ar._build_codegen_prompt(
         {'timeframe': 'D', 'strategy_family': 'cross-market', 'rationale': 'gold/silver',
@@ -85,10 +106,11 @@ def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
     assert 'XAG_USD' in prompt
 
 
-def test_validate_code_preserves_scalar_stateful_loop_if_conditions():
-    """Stateful numpy loops using `if not in_pos and long_entry[i] and trend_ok[i]:`
-    must neither be rewritten to `&` nor falsely rejected as Series boolean misuse."""
-    code = (
+def test_validate_code_preserves_scalar_loops_and_still_catches_series_misuse():
+    """Stateful numpy loops (bare, parenthesized, inline scalar assignment, if(...))
+    must not be rewritten or rejected, while real un-subscripted Series misuse in if
+    statements alongside params[...] or other indexed arrays must still be rejected."""
+    valid_loop = (
         "import pandas as pd\n"
         "import numpy as np\n"
         "def generate_signals(df, params):\n"
@@ -98,17 +120,39 @@ def test_validate_code_preserves_scalar_stateful_loop_if_conditions():
         "    pos = np.zeros(len(close), dtype=int)\n"
         "    in_pos = False\n"
         "    for i in range(len(close)):\n"
-        "        if not in_pos and long_entry[i] and trend_ok[i]:\n"
+        "        enter_ok = not in_pos and long_entry[i] and trend_ok[i]\n"
+        "        if (not in_pos) and (long_entry[i]) and (trend_ok[i]):\n"
         "            in_pos = True\n"
         "            pos[i] = 1\n"
+        "        elif(in_pos == True and not trend_ok[i] and enter_ok):\n"
+        "            in_pos = False\n"
         "    return pd.Series(pos, index=df.index)\n"
     )
-    err, cleaned = ar._validate_code(code)
+    err, cleaned = ar._validate_code(valid_loop)
     assert err is None
-    assert 'if not in_pos and long_entry[i] and trend_ok[i]:' in cleaned
+    assert 'enter_ok = not in_pos and long_entry[i] and trend_ok[i]' in cleaned
+    assert 'if (not in_pos) and (long_entry[i]) and (trend_ok[i]):' in cleaned
+    assert 'elif(in_pos == True and not trend_ok[i] and enter_ok):' in cleaned
+
+    for bad_if in (
+        "    if long_entry and params['use_filter']:\n        pass\n",
+        "    if long_entry and close_arr[i] > 0:\n        pass\n",
+    ):
+        bad_code = (
+            "import pandas as pd\n"
+            "import numpy as np\n"
+            "def generate_signals(df, params):\n"
+            "    close_arr = df['close'].to_numpy()\n"
+            "    long_entry = df['close'] > df['close'].rolling(10).mean()\n"
+            "    i = 0\n"
+            + bad_if
+            + "    return long_entry.astype(int)\n"
+        )
+        bad_err, _ = ar._validate_code(bad_code)
+        assert bad_err is not None and '"and"/"or"' in bad_err
 
 
-def test_validate_basic_signals_breaks_fast_on_timeout(monkeypatch):
+def test_validate_basic_signals_returns_timeout_even_after_prior_clearing_combos(monkeypatch):
     import contextlib
     import pandas as pd
     import data_fetcher as df_mod
@@ -122,22 +166,24 @@ def test_validate_basic_signals_breaks_fast_on_timeout(monkeypatch):
     calls = {'n': 0}
 
     @contextlib.contextmanager
-    def instant_timeout():
+    def timeout_on_second():
         calls['n'] += 1
-        raise TimeoutError('Strategy call exceeded 30s timeout')
+        if calls['n'] >= 2:
+            raise TimeoutError('Strategy call exceeded 30s timeout')
         yield
 
-    monkeypatch.setattr(ar.pu, '_strategy_timeout', instant_timeout)
+    monkeypatch.setattr(ar.pu, '_strategy_timeout', timeout_on_second)
+    # Combo 1 fires 60 signals (clearing min_signals and setting best_count=60);
+    # Combo 2 times out: must return TimeoutError immediately (never None or 'only ...')
     code = (
         "import pandas as pd\n"
         "def generate_signals(df, params):\n"
-        "    return pd.Series(0, index=df.index)\n"
+        "    return pd.Series(1, index=df.index)\n"
     )
-    err = ar._validate_basic_signals(code, {'n': [5, 10, 15, 20, 25]},
+    err = ar._validate_basic_signals(code, {'n': [5, 10, 15]},
                                      instrument='EUR_USD', timeframe='D')
-    assert err is not None and 'TimeoutError' in err
-    # Must stop after the first timeout rather than burning 30 combos
-    assert calls['n'] == 1
+    assert err is not None and err.startswith('runtime error: TimeoutError:')
+    assert calls['n'] == 2
 
 
 def test_validator_full_data_failure_returns_clean_fail_not_unboundlocal(monkeypatch):

@@ -178,7 +178,8 @@ def load_strategies(min_wf: float = 0.0) -> List[Dict]:
     return [dict(r) for r in rows]
 
 
-def _infer_archetype(code: str, declared: str = "standard") -> str:
+def _infer_archetype(code: str, declared: str = "standard",
+                     instrument2: Optional[str] = None) -> str:
     """Derive the strategy archetype from the columns the code actually
     references — mirrors auto_research._infer_archetype / live_test._infer_archetype.
 
@@ -202,7 +203,8 @@ def _infer_archetype(code: str, declared: str = "standard") -> str:
     if "close_leg2" in refs:
         return "pair"
     if "spread" in refs:
-        return "pair" if declared == "pair" else "spread"
+        has_i2 = isinstance(instrument2, str) and bool(instrument2.strip())
+        return "pair" if (declared == "pair" or has_i2) else "spread"
     return declared or "standard"
 
 
@@ -260,8 +262,10 @@ def build_strategy_returns(
     # Inject supplementary columns for non-standard archetypes (macro dxy/yields,
     # session labels, news events, pair/spread). Prefer persisted validator
     # metadata; fall back to code inference for legacy rows.
-    inferred_archetype = _infer_archetype(code)
     stored_archetype = row.get("archetype")
+    inferred_archetype = _infer_archetype(
+        code, stored_archetype or "standard", instrument2=row.get("instrument2")
+    )
     archetype = stored_archetype if stored_archetype and stored_archetype != "standard" else inferred_archetype
     if archetype != "standard":
         try:
