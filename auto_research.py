@@ -50,6 +50,11 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
+# Thesis-quality A/B switch (2026-12-20). 1 = bundle: calendar multi-month
+# seasonal + cal_month validator, relaxed NNFX pins / half 'none' vol phase,
+# wild path-asymmetry, pruned weekday asset concepts. 0 = legacy control.
+THESIS_QUALITY_V2 = os.getenv('THESIS_QUALITY_V2', '1') != '0'
+
 OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
 OPENROUTER_BASE = 'https://openrouter.ai/api/v1'
 
@@ -418,7 +423,11 @@ SELF_CRITIQUE_MAX_TOKENS_NO_THINK = 700
 # theses; per-iteration fallback regenerated at ~11,992). 14,000 restores
 # ~1.9k of headroom; tests/test_category_files.py still fails first on creep.
 # Override per-deploy with PROMPT_TOKEN_LIMIT.
-PROMPT_TOKEN_LIMIT = int(os.getenv('PROMPT_TOKEN_LIMIT', '14000'))
+# Raised 14,000 -> 16,000 (2026-12-22): static constraint-library blocks for the
+# six fixed-base families live once in the cached system prompt and moved their
+# text out of every user chunk; the remaining user payload + system estimate
+# peaked at 14,230 on the heaviest chunk.
+PROMPT_TOKEN_LIMIT = int(os.getenv('PROMPT_TOKEN_LIMIT', '16000'))
 
 
 def _critique_max_tokens(model: str) -> int:
@@ -795,6 +804,14 @@ def _ab_pool_offset(n_instruments: int) -> int:
         return 0
     if _AB_PAIR_SEED is not None:
         return random.Random(int(_AB_PAIR_SEED)).randrange(n_instruments)
+    # Paired A/B arms run as separate processes; an explicit per-batch seed lets
+    # both arms start at the same instrument while keeping production random.
+    _seed = os.getenv('AB_POOL_OFFSET_SEED', '').strip()
+    if _seed:
+        try:
+            return random.Random(int(_seed)).randrange(n_instruments)
+        except ValueError:
+            pass
     return random.randint(0, n_instruments - 1)
 
 def _ab_pin_pair_offsets() -> None:
@@ -1008,6 +1025,63 @@ def _ab_novelty_arm() -> Optional[Dict[str, Any]]:
         print(f"  [A/B] ledger write failed ({exc}) — continuing", flush=True)
     print(f"  [A/B] novelty-avoid batch {batch} → {arm['arm'].upper()} "
           f"(AVOID-list {'ON' if is_challenger else 'OFF'}), seed {arm['seed']}"
+          + ("  [FAILED CLOSED]" if failed_closed else ''), flush=True)
+    return arm
+
+def _ab_thesis_quality_arm() -> Optional[Dict[str, Any]]:
+    """Alternate the thesis-quality bundle per batch (AB_TEST_THESIS_QUALITY=1).
+
+    Even batch = CONTROL (legacy prompts/validation), odd batch = CHALLENGER
+    (THESIS_QUALITY_V2 bundle). Same twin-seed / ledger / candidate-tag contract
+    as the other batch A/Bs; refuses to run alongside one of them.
+    """
+    if os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() != '1':
+        return None
+    for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT', 'AB_TEST_NOVELTY_AVOID'):
+        val = os.environ.get(other, '').strip()
+        if val and val != '0':
+            print(f"  [A/B] REFUSING thesis-quality — {other} is also active; two live "
+                  f"generation A/Bs confound each other.", flush=True)
+            return None
+
+    batch, failed_closed = 0, False
+    try:
+        _AB_DIR.mkdir(exist_ok=True)
+        cf = _AB_DIR / 'counter-thesis-quality'
+        try:
+            batch = int(cf.read_text().strip())
+        except Exception:
+            batch = 0
+        cf.write_text(str(batch + 1))
+    except Exception as exc:
+        failed_closed = True
+        print(f"  [A/B] counter FAILED ({exc}) — falling back to CONTROL arm", flush=True)
+
+    is_challenger = (not failed_closed) and (batch % 2 == 1)
+    arm = {
+        'chain': 'thesis-quality',
+        'arm': 'challenger' if is_challenger else 'control',
+        'model': 'v2' if is_challenger else 'legacy',
+        'batch': batch,
+        'seed': batch // 2,
+        'failed_closed': failed_closed,
+    }
+    arm.update(_ab_git_provenance())
+    arm.update(_ab_gen_fingerprint())
+
+    _apply_thesis_quality_v2(is_challenger)
+    global _AB_PAIR_SEED
+    _AB_PAIR_SEED = arm['seed']
+    _AB_STATE.clear()
+    _AB_STATE.update(arm)
+
+    try:
+        with open(_AB_DIR / 'ledger-thesis-quality.jsonl', 'a') as f:
+            f.write(json.dumps({**arm, 'start': datetime.utcnow().isoformat()}) + '\n')
+    except Exception as exc:
+        print(f"  [A/B] ledger write failed ({exc}) — continuing", flush=True)
+    print(f"  [A/B] thesis-quality batch {batch} → {arm['arm'].upper()} "
+          f"({arm['model']}), seed {arm['seed']}"
           + ("  [FAILED CLOSED]" if failed_closed else ''), flush=True)
     return arm
 
@@ -1967,7 +2041,7 @@ def _exploit_batch_period(max_iterations: int) -> int:
 # selected NOTHING and would have failed at IS=0 the moment this slot was revived.
 # The paired day_of_month bounds shifted with them (<=7 -> <=6): the stamp of a
 # first-Friday session carries the Thursday's day-of-month.
-_ASSET_MODE_CONCEPTS: Dict[str, List[str]] = {
+_ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
     # FX majors — deterministic date patterns only
     'EUR_USD':   ['NFP Friday window (first Friday of month — day_of_week==3 AND day_of_month<=6)',
                   'Month-end portfolio rebalance flow (last 3 trading days of the month)',
@@ -1979,11 +2053,11 @@ _ASSET_MODE_CONCEPTS: Dict[str, List[str]] = {
                   'Month-end Japanese repatriation flow (last 3 trading days)',
                   'Quarter-end JPY-flow (month in 3,6,9,12 AND last week)'],
     'USD_CHF':   ['Month-end repatriation flow (last 3 trading days)',
-                  'Tuesday quiet-window mean-reversion (day_of_week==0)'],
+                  'Month-start CHF safe-haven/repatriation flow (day_of_month<=5)'],
     'AUD_USD':   ['RBA first-Tuesday meeting (day_of_week==0 AND day_of_month<=6)',
                   'Mid-month commodity-data window (day_of_month 10-18)',
-                  'Friday Asian-data spillover (day_of_week==3)'],
-    'NZD_USD':   ['RBNZ-meeting proxy (~6-week cycle, ~first-third Wednesday: day_of_week==1)',
+                  'Quarter-end commodity export rebalancing (month in 3,6,9,12 AND last 3 trading days)'],
+    'NZD_USD':   ['Mid-month commodity/dairy data window (day_of_month 10-18)',
                   'Quarter-end NZ repatriation flow (month in 3,6,9,12 AND last 3 trading days)'],
     'EUR_GBP':   ['Month-end ratio rebalance (last 3 trading days)',
                   'Quarter-end ratio rebalance (month in 3,6,9,12 AND last 3 trading days)'],
@@ -2019,15 +2093,37 @@ _ASSET_MODE_CONCEPTS: Dict[str, List[str]] = {
                   'Northern-Hemisphere harvest (month in 6,7,8)',
                   'Winter-wheat planting season (month in 9,10)'],
     # Crypto — 24/7 date/hour-pattern microstructure
+    'BTC_USD':   ['Weekend gap re-pricing after the Sunday open (open - close.shift(1) on day_of_week==6)',
+                  'Weekend vs weekday volatility regime (weekend = day_of_week in {4,5})',
+                  'Month-end / quarter-end rebalance (last 3 trading days)'],
+    'ETH_USD':   ['Weekend gap re-pricing after the Sunday open (open - close.shift(1) on day_of_week==6)',
+                  'Month-end rebalance (last 3 trading days)',
+                  'Quarter-end rebalance (month in 3,6,9,12 AND last week)'],
+    'LTC_USD':   ['Weekend gap (open - close.shift(1) when day_of_week==6 — Monday session)',
+                  'Month-end rebalance (last 3 trading days)'],
+}
+
+_ASSET_MODE_CONCEPTS_LEGACY: Dict[str, List[str]] = {
+    k: list(v) for k, v in _ASSET_MODE_CONCEPTS_V2.items()
+}
+# Legacy control concepts for the 2026-12-20 thesis-quality A/B.
+_ASSET_MODE_CONCEPTS_LEGACY.update({
+    'USD_CHF':   ['Month-end repatriation flow (last 3 trading days)',
+                  'Tuesday quiet-window mean-reversion (day_of_week==0)'],
+    'AUD_USD':   ['RBA first-Tuesday meeting (day_of_week==0 AND day_of_month<=6)',
+                  'Mid-month commodity-data window (day_of_month 10-18)',
+                  'Friday Asian-data spillover (day_of_week==3)'],
+    'NZD_USD':   ['RBNZ-meeting proxy (~6-week cycle, ~first-third Wednesday: day_of_week==1)',
+                  'Quarter-end NZ repatriation flow (month in 3,6,9,12 AND last 3 trading days)'],
     'BTC_USD':   ['Sunday-night Asian-session open (day_of_week==6 AND hour in 22,23 — intraday)',
                   'Weekend (day_of_week in 4,5) vs weekday volatility regime',
                   'Month-end / quarter-end rebalance (last 3 trading days)'],
     'ETH_USD':   ['Weekend (day_of_week in 4,5) vs weekday vol regime',
                   'Month-end rebalance (last 3 trading days)',
                   'Quarter-end rebalance (month in 3,6,9,12 AND last week)'],
-    'LTC_USD':   ['Weekend gap (open - close.shift(1) when day_of_week==6 — Monday session)',
-                  'Month-end rebalance (last 3 trading days)'],
-}
+})
+_ASSET_MODE_CONCEPTS = (_ASSET_MODE_CONCEPTS_V2 if THESIS_QUALITY_V2
+                        else _ASSET_MODE_CONCEPTS_LEGACY)
 
 
 def _asset_mode_for(instrument: str, seed: Optional[int] = None) -> Optional[str]:
@@ -2139,6 +2235,38 @@ def _get_thesis_rules() -> str:
             out_lines.append(line)
     return "\n".join(out_lines).strip()
 
+
+_CONSTRAINT_LIBRARY_FAMILIES = ('gap', 'nnfx', 'calendar', 'event', 'pair', 'wild')
+
+def _constraint_library():
+    """(id, static base text) pairs cached once in the thesis system prompt.
+
+    Only families whose CONSTRAINT is a fixed base plus an appended per-visit
+    pin belong here; template-substituted families (macro/asset/academic) stay
+    inline in the user message so the model never has to fill placeholders.
+    """
+    entries = [(fam.upper(), _category_constraint(fam))
+               for fam in _CONSTRAINT_LIBRARY_FAMILIES]
+    entries += [(f'STANDARD_{i}', text)
+                for i, text in enumerate(_STANDARD_CONSTRAINTS)]
+    return entries
+
+def _constraint_library_block() -> str:
+    entries = _constraint_library()
+    if not entries:
+        return ''
+    return ("\n\nCONSTRAINT LIBRARY — when an ITEM says to see an [ID] here, "
+            "follow the matching block exactly:\n"
+            + "\n\n".join(f'[{cid}]\n{text}' for cid, text in entries))
+
+def _constraint_ref(constraint: str, entries=None) -> str:
+    """Replace a library family's static base with a short [ID] reference."""
+    for cid, text in (entries if entries is not None else _constraint_library()):
+        if constraint == text:
+            return f'see [{cid}] in system CONSTRAINT LIBRARY'
+        if constraint.startswith(text + '\n'):
+            return f'see [{cid}] in system CONSTRAINT LIBRARY' + constraint[len(text):]
+    return constraint
 
 _CODEGEN_TEMPLATE_CACHE = None
 
@@ -2604,11 +2732,14 @@ def _extract_code_blocks(text: str) -> Dict[str, Any]:
 
 
 # ── Batched codegen (2026-12-19) ─────────────────────────────────────────────
-# One LLM call can code 4 independent theses because the ~3.1k-token static rules
-# are paid once instead of four times. Expected saving: ~4x codegen prompt
-# tokens and ~4x codegen latency. The per-item output format is still the exact
-# two fenced blocks the single path uses, just preceded by a `### ITEM k` marker.
-CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '4')))
+# One LLM call can code several independent theses because the ~3.1k-token
+# static rules are cached once instead of re-sent per spec. 4 -> 8 -> 11
+# (2026-12-22): usage.jsonl showed ~2.3k uncached tokens per request regardless
+# of prompt layout (provider/prefix overhead), so larger batches cut the
+# uncached tail roughly a third while keeping output within the 240s timeout.
+# The per-item output format is the exact two fenced blocks the single path
+# uses, just preceded by a `### ITEM k` marker.
+CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '11')))
 CODEGEN_BATCH_CONCURRENCY = max(1, int(os.getenv('CODEGEN_BATCH_CONCURRENCY', '3')))
 _CODE_BATCH_HEADER = (
     "You are a quantitative trading strategy coder. You will receive N independent "
@@ -2996,20 +3127,43 @@ _NNFX_BASELINES = (
      'the slope of the Kijun-Sen over its documented 26 bars, using the displacement that '
      'distinguishes it from the Donchian midpoint'),
 )
-_NNFX_CONFIRMATIONS = (
+_NNFX_CONFIRMATIONS_V2 = (
+    ('Fisher-transform', 'an Ehlers Fisher transform of price crossing its own signal line'),
+    ('ROC', 'a raw rate-of-change / N-bar return crossing zero'),
+    ('CCI', 'a Commodity Channel Index crossing +/-50 (or a tunable CCI threshold whose loosest sweep value is <= 50; do not hard-code the rare +/-100 level)'),
+    ('Stochastic', 'a %K/%D stochastic crossover with %K above 50 for longs / below 50 for shorts (do NOT require the outer 20% extremes)'),
+    ('Awesome-Oscillator', 'the SIGN of the Awesome Oscillator agreeing with the baseline (AO > 0 for long, AO < 0 for short; no fresh crossover required)'),
+)
+_NNFX_CONFIRMATIONS_LEGACY = (
     ('Fisher-transform', 'an Ehlers Fisher transform of price crossing its own signal line'),
     ('ROC', 'a raw rate-of-change / N-bar return crossing zero'),
     ('CCI', 'a Commodity Channel Index crossing +/-100'),
     ('Stochastic', 'a %K/%D stochastic, only the outer 20% bands counting as a signal'),
     ('Awesome-Oscillator', 'an Awesome Oscillator crossing zero'),
 )
+_NNFX_CONFIRMATIONS = _NNFX_CONFIRMATIONS_V2 if THESIS_QUALITY_V2 else _NNFX_CONFIRMATIONS_LEGACY
 # The volatility layer is expressed as a comparison against its OWN rolling median,
 # never as a 'percentile': the word itself was the bug. Measured 2026-09-29, 16 of the
 # 17 NNFX slots that died with ZERO entries had written an explicit quantile cut
 # (`quantile(0.8)`, `percentile > 0.7`) off a pin that said 'the ATR percentile above
 # its own median' — the model read 'percentile' and picked the 80th, which removes most
 # of an already-rare crossing. Same mechanism, no trigger word.
-_NNFX_VOL_FILTERS = (
+# MEASURED 2026-12-20 (last night's 161 batches, 483 NNFX slots): a pinned vol
+# filter starved 30-40% of slots (Bollinger 39%, realized-vol 40%, ATR 30%) against
+# 9% when the filter was 'none'. Keep the three filters measurable but deal 'none'
+# every other phase so half the NNFX slots stay tradeable.
+_NNFX_VOL_FILTERS_V2 = (
+    ('none', 'NO volatility filter — the two layers above ARE the whole design'),
+    ('Bollinger-width-above-its-60bar-median',
+     'the Bollinger bandwidth above its own 60-bar median (about half the bars)'),
+    ('none', 'NO volatility filter — the two layers above ARE the whole design'),
+    ('realized-vol-above-its-60bar-median',
+     '20-bar realized volatility above its own 60-bar median (about half the bars)'),
+    ('none', 'NO volatility filter — the two layers above ARE the whole design'),
+    ('ATR-above-its-60bar-median',
+     'ATR(14) above its own 60-bar median (about half the bars)'),
+)
+_NNFX_VOL_FILTERS_LEGACY = (
     ('Bollinger-width-above-its-60bar-median',
      'the Bollinger bandwidth above its own 60-bar median (about half the bars)'),
     ('realized-vol-above-its-60bar-median',
@@ -3018,6 +3172,7 @@ _NNFX_VOL_FILTERS = (
      'ATR(14) above its own 60-bar median (about half the bars)'),
     ('none', 'NO volatility filter — the two layers above ARE the whole design'),
 )
+_NNFX_VOL_FILTERS = _NNFX_VOL_FILTERS_V2 if THESIS_QUALITY_V2 else _NNFX_VOL_FILTERS_LEGACY
 _NNFX_COMBOS = tuple((b, c) for b in _NNFX_BASELINES for c in _NNFX_CONFIRMATIONS)
 
 
@@ -3080,29 +3235,40 @@ def _nnfx_rotation_advance(next_index: int) -> None:
 #
 # `classes` is where the flow has a real agent: 'any' means the effect needs no
 # institution (a liquidity regularity or a seasonal), so it is always available.
-_CALENDAR_MECHANISMS = (
-    ('turn-of-month-window', 'any',
-     'the month-end/new-month window (tdom <= 3 or tdom_left <= 1): the documented '
-     'turn-of-month drift, entered ON the window'),
-    ('monthly-seasonality', 'any',
-     'a cal_month seasonal for THIS instrument with a stated reason (a harvest, a '
-     'fiscal-year or a demand cycle), not a month that merely fitted'),
-    ('month-end-fixing-flow', 'fx',
-     'the month-end FX fixing/rebalancing flow (the 4pm London fix into month-end, '
-     'and the IMM dates) — the FX form of month-end rebalancing'),
-    ('futures-roll-or-expiry', 'commodity',
-     'the futures roll / contract-expiry window for this market (roll pressure ahead '
-     'of first-notice day, or delivery-month positioning)'),
-    ('month-end-index-rebalancing', 'index',
-     'month-end index/pension rebalancing into this index (trackers and pension funds '
-     'adjusting weights at month-end and into the new month)'),
-    ('quarterly-index-rebalance', 'index',
-     'the quarterly index rebalance / triple-witching expiry window, with the flow '
-     'that does the trading named'),
-    ('options-expiry-positioning', 'index',
-     'options-expiry positioning into the monthly settlement (pin risk and the gamma '
-     'unwind into expiry)'),
-)
+_MONTHLY_SEASONALITY_PROSE_V2 = (
+    'a MULTI-MONTH cal_month seasonal for THIS instrument with a stated reason '
+    '(a harvest, fiscal-year or demand cycle): a 2-4 month window written as '
+    '`cal_month in {...}`, NEVER a single `cal_month == N` (one-month buckets '
+    'starved to 0 in the 6-month probe), not a month that merely fitted')
+_MONTHLY_SEASONALITY_PROSE_LEGACY = (
+    'a cal_month seasonal for THIS instrument with a stated reason (a harvest, a '
+    'fiscal-year or a demand cycle), not a month that merely fitted')
+def _calendar_mechanisms(monthly_prose: str):
+    return (
+        ('turn-of-month-window', 'any',
+         'the month-end/new-month window (tdom <= 3 or tdom_left <= 1): the documented '
+         'turn-of-month drift, entered ON the window'),
+        ('monthly-seasonality', 'any', monthly_prose),
+        ('month-end-fixing-flow', 'fx',
+         'the month-end FX fixing/rebalancing flow (the 4pm London fix into month-end, '
+         'and the IMM dates) — the FX form of month-end rebalancing'),
+        ('futures-roll-or-expiry', 'commodity',
+         'the futures roll / contract-expiry window for this market (roll pressure ahead '
+         'of first-notice day, or delivery-month positioning)'),
+        ('month-end-index-rebalancing', 'index',
+         'month-end index/pension rebalancing into this index (trackers and pension funds '
+         'adjusting weights at month-end and into the new month)'),
+        ('quarterly-index-rebalance', 'index',
+         'the quarterly index rebalance / triple-witching expiry window, with the flow '
+         'that does the trading named'),
+        ('options-expiry-positioning', 'index',
+         'options-expiry positioning into the monthly settlement (pin risk and the gamma '
+         'unwind into expiry)'),
+    )
+_CALENDAR_MECHANISMS_V2 = _calendar_mechanisms(_MONTHLY_SEASONALITY_PROSE_V2)
+_CALENDAR_MECHANISMS_LEGACY = _calendar_mechanisms(_MONTHLY_SEASONALITY_PROSE_LEGACY)
+_CALENDAR_MECHANISMS = (_CALENDAR_MECHANISMS_V2 if THESIS_QUALITY_V2
+                        else _CALENDAR_MECHANISMS_LEGACY)
 _CALENDAR_INDEX_INSTRUMENTS = frozenset({
     'SPX500_USD', 'NAS100_USD', 'DE30_EUR', 'UK100_GBP',
     'JP225_USD', 'AU200_AUD', 'HK33_HKD', 'CN50_USD',
@@ -3334,28 +3500,56 @@ def _pair_mode_for(visit: int) -> str:
 # calendar, event, gap, cross-market statistics) and to be buildable from OHLC
 # alone.
 _WILD_CONSTRAINT = _category_constraint('wild')    # categories/wild.md
-_WILD_MECHANISMS = (
-    ('bar-geometry',
-     'the SHAPE of the bar itself — where the close sits inside its own high-low '
-     'range, or body-to-range — as the primary signal, with no indicator at all'),
-    ('run-length',
-     'the LENGTH of the current run of consecutive same-direction closes, and what '
-     'ends that run, as the signal'),
-    ('level-memory',
-     'price MEMORY at a level — a round number, the prior day or week extreme, the '
-     'opening range — rather than any indicator value'),
-    ('session-clock',
-     'the session clock itself (the hour of the bar, or the bar\'s position in its '
-     'own week): the edge is WHEN the trade is taken. Pick an intraday timeframe'),
-    ('exit-as-edge',
-     'a deliberately trivial entry whose entire edge is in an EXOTIC exit schedule '
-     '— a hard time-stop, a partial scale-out schedule, or a trail scaled by '
-     'realized move rather than by ATR'),
-    ('two-scale-divergence',
-     'the same instrument disagreeing with itself across two scales — a fast and a '
-     'slow reading of the same series (resample the series you have; do not ask for '
-     'a second data source)'),
-)
+def _wild_mechanisms(use_v2: bool):
+    return (
+        ('bar-geometry',
+         'the SHAPE of the bar itself — where the close sits inside its own high-low '
+         'range, or body-to-range — as the primary signal, with no indicator at all'),
+        ('run-length',
+         'the LENGTH of the current run of consecutive same-direction closes, and what '
+         'ends that run, as the signal'),
+        ('level-memory',
+         'price MEMORY at a level — a round number, the prior day or week extreme, the '
+         'opening range — rather than any indicator value'),
+        ('path-asymmetry' if use_v2 else 'session-clock',
+         ('the ASYMMETRY of the recent price path — e.g. the sum of up-bar ranges versus '
+          'down-bar ranges over the same window, or the share of bars closing in the top/'
+          'bottom third of the window\'s range — as a directional signal; build it from '
+          'OHLC only and require it to fire on ordinary bars')
+         if use_v2 else
+         ('the session clock itself (the hour of the bar, or the bar\'s position in its '
+          'own week): the edge is WHEN the trade is taken. Pick an intraday timeframe')),
+        ('exit-as-edge',
+         'a deliberately trivial entry whose entire edge is in an EXOTIC exit schedule '
+         '— a hard time-stop, a partial scale-out schedule, or a trail scaled by '
+         'realized move rather than by ATR'),
+        ('two-scale-divergence',
+         'the same instrument disagreeing with itself across two scales — a fast and a '
+         'slow reading of the same series (resample the series you have; do not ask for '
+         'a second data source)'),
+    )
+_WILD_MECHANISMS_V2 = _wild_mechanisms(True)
+_WILD_MECHANISMS_LEGACY = _wild_mechanisms(False)
+_WILD_MECHANISMS = _WILD_MECHANISMS_V2 if THESIS_QUALITY_V2 else _WILD_MECHANISMS_LEGACY
+
+def _apply_thesis_quality_v2(flag: bool) -> None:
+    """Switch the thesis-quality A/B bundle in-process (A/B controller)."""
+    global THESIS_QUALITY_V2, _ASSET_MODE_CONCEPTS, _NNFX_CONFIRMATIONS
+    global _NNFX_VOL_FILTERS, _NNFX_COMBOS, _CALENDAR_MECHANISMS, _WILD_MECHANISMS
+    flag = bool(flag)
+    THESIS_QUALITY_V2 = flag
+    _ASSET_MODE_CONCEPTS = (_ASSET_MODE_CONCEPTS_V2 if flag
+                            else _ASSET_MODE_CONCEPTS_LEGACY)
+    _NNFX_CONFIRMATIONS = (_NNFX_CONFIRMATIONS_V2 if flag
+                           else _NNFX_CONFIRMATIONS_LEGACY)
+    _NNFX_VOL_FILTERS = (_NNFX_VOL_FILTERS_V2 if flag
+                         else _NNFX_VOL_FILTERS_LEGACY)
+    _NNFX_COMBOS = tuple((b, c) for b in _NNFX_BASELINES
+                         for c in _NNFX_CONFIRMATIONS)
+    _CALENDAR_MECHANISMS = (_CALENDAR_MECHANISMS_V2 if flag
+                            else _CALENDAR_MECHANISMS_LEGACY)
+    _WILD_MECHANISMS = (_WILD_MECHANISMS_V2 if flag
+                        else _WILD_MECHANISMS_LEGACY)
 
 
 def _wild_mode_for(visit: int) -> str:
@@ -4287,6 +4481,35 @@ def _thesis_chunk_size() -> int:
     return _THESIS_CHUNK
 
 
+def _log_steering_allocation(steer, schedule) -> None:
+    """Print one compact allocation audit per batch: raw -> divisor -> effective
+    weights plus the bucket counts the deal actually rendered. Fail-soft — a
+    logging problem must never stop generation. """
+    try:
+        import steering as _st
+        from collections import Counter
+        ew = _st.effective_weights(steer)
+        parts = []
+        for b in _st.KNOWN_BUCKETS:
+            d = ew[b]
+            if d['divisor'] != 1 or d['effective'] != d['raw']:
+                parts.append(f"{b} {d['raw']}/{d['divisor']}={d['effective']}")
+            else:
+                parts.append(f"{b}={d['effective']}")
+        actual = Counter()
+        for entry in schedule or ():
+            label = _slot_label(entry[1], entry[2])
+            bucket = label.split('[')[0].lower()
+            if bucket in ('creative', 'exploit', 'directed'):
+                bucket = 'standard'
+            actual[bucket] += 1
+        print(f"  [steering] mode={steer.bucket_weights_mode} weights: "
+              + ", ".join(parts), flush=True)
+        print(f"  [steering] dealt {len(schedule or ())} slots: "
+              + ", ".join(f"{b}={n}" for b, n in actual.most_common()), flush=True)
+    except Exception as e:
+        print(f"  [steering] allocation log skipped: {e}", flush=True)
+
 def _generate_thesis_batch(
     instruments: list,
     max_iterations: int,
@@ -4326,13 +4549,15 @@ def _generate_thesis_batch(
         schedule = _build_batch_schedule(instruments, max_iterations, pool_offset,
                                          exploit_pool=_exploit_instruments(),
                                          steer=_steer)
+        _log_steering_allocation(_steer, schedule)
 
     # Format items list for the prompt. With fingerprinting on, each line carries
     # the instrument's measured in-sample structure so the model designs FOR it.
     # Rendered per sub-batch chunk (local 1-based numbering within each call).
     def _render_items(sched_slice):
+        entries = _constraint_library()
         return "\n".join(
-            f'{idx}. Instrument={inst} | {"[WILD] " if wild else ""}CONSTRAINT: {constraint}'
+            f'{idx}. Instrument={inst} | {"[WILD] " if wild else ""}CONSTRAINT: {_constraint_ref(constraint, entries)}'
             + (f' | TIMEFRAME: {tf} (design ALL conditions for {tf} bars)' if tf else '')
             + (f' | REGIME DETECTOR (filter_condition MUST use this detector, as an INDEPENDENT'
                f' gate — the entry_condition must NOT be built from {detector}): {detector}'
@@ -4423,6 +4648,7 @@ def _generate_thesis_batch(
         '"exit_condition":"exit when z-score crosses 0",'
         '"param_hints":{"lookback":[40,60,80],"z_thresh":[1.5,2.0]}}\n'
         "Omit instrument2 entirely for single-instrument strategies."
+        + _constraint_library_block()
     )
 
     # ---- SUB-BATCHED generation (2026-07-02) ----
@@ -5214,6 +5440,17 @@ def _validate_thesis(thesis: dict) -> Optional[str]:
     if len(set(t.upper() for t in tf_hits)) > 1:
         return (f'conditions reference multiple timeframe keywords {tf_hits} — '
                 f'pick ONE timeframe and express higher-TF context as longer windows')
+
+    # 7. A single cal_month equality is a yearly event (a 6-month probe usually
+    # misses it; observed live 2026-12-20: 67% of cal_month calendar slots starved).
+    # Require a multi-month seasonal window instead of one == N (or a 1-element set).
+    if THESIS_QUALITY_V2:
+        _cal_m = re.search(r'\bcal_month\s*==\s*\d+', all_conditions.lower()) or \
+            re.search(r'\bcal_month\s+in\s*\{\s*\d+\s*\}', all_conditions.lower())
+        if _cal_m:
+            return (f'single-month cal_month gate ({_cal_m.group(0)}) fires only once a '
+                    f'year and starves the signal probe — use a multi-month window such '
+                    f'as cal_month in {{...}} with 2-4 months')
 
     return None  # thesis is valid
 
@@ -6242,6 +6479,7 @@ class AutoResearcher:
         schedule = _build_batch_schedule(
             self.instruments, max_iterations, self._pool_offset,
             exploit_pool=_exploit_instruments(), steer=loading_steer)
+        _log_steering_allocation(loading_steer, schedule)
 
         thesis_batch = _generate_thesis_batch(
             instruments=self.instruments,
@@ -6515,7 +6753,7 @@ class AutoResearcher:
                     _deterministic = any(k in _thesis_err for k in
                                          ('instrument2', 'bare bar count', 'too short',
                                           'unknown strategy_family', 'invalid timeframe',
-                                          'param_hints'))
+                                          'param_hints', 'cal_month'))
                     results['guarded' if _deterministic else 'errors'] += 1
                     time.sleep(self.min_delay)
                     continue
@@ -6973,12 +7211,7 @@ BROKEN CODE:
 
 THESIS (DO NOT CHANGE):
 - Strategy Family: {strategy_family}
-- Rationale: {rationale}
-
-Output EXACTLY two fenced blocks and no extra text — a ```python block holding the
-full corrected generate_signals(df, params) function, then a ```json block holding
-{{"param_grid": {{"lookback": [10, 20]}}, "archetype": "standard"}}. A bare JSON
-object with the code inside it is NOT parseable and is dropped as a failed call."""
+- Rationale: {rationale}"""
 
                     fix_result = generate_code_via_openrouter(
                         fix_prompt,
@@ -7073,11 +7306,7 @@ MANDATORY FIX:
    - Reduce any autocorrelation/kurtosis threshold by at least 50%
    - Reduce any rolling window by 50% in the smallest value
 2. Put the LOOSEST threshold FIRST in every param_grid list
-3. Never AND more than 2 conditions simultaneously in the entry signal
-
-Output EXACTLY two fenced blocks and no extra text — a ```python block holding the
-loosened generate_signals(df, params) function, then a ```json block holding
-{{"param_grid": {{"lookback": [10, 20]}}, "archetype": "standard"}}."""
+3. Never AND more than 2 conditions simultaneously in the entry signal"""
                     sig_fix = generate_code_via_openrouter(
                         loose_prompt,
                         system_prompt=(_static_rules if _static_rules else None),
@@ -7222,7 +7451,8 @@ loosened generate_signals(df, params) function, then a ```json block holding
         # gen_sha content hash now DETECTS it; this skip is what PREVENTS it.
         ab_frozen = bool(
             os.environ.get('AB_TEST_CHAIN', '').strip()
-            or os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() == '1')
+            or os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() == '1'
+            or os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1')
         # Saturation damp: recompute which bucket/instrument has been passing a
         # lot in the recent window, so the NEXT batch's schedule spreads out.
         # Unconditional (not tied to the 15-failure meta-review trigger) because
@@ -7369,6 +7599,7 @@ def main():
 
     # Chain-head A/B: swap the head of one model chain for this batch (AB_TEST_CHAIN).
     _ab_novelty_arm()      # no-op unless AB_TEST_NOVELTY_AVOID=1 (sets _AB_STATE itself)
+    _ab_thesis_quality_arm()   # no-op unless AB_TEST_THESIS_QUALITY=1
     _ab_arm = _ab_chain_arm()
     if _ab_arm is not None:
         _ab_apply_arm(_ab_arm)

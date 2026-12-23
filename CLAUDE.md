@@ -155,82 +155,35 @@ decision**. That is the reason to invoke it rather than improvise a check.
 - **Never pin an end date** for decay checks. `evaluate_strategy.FULL_END` was once
   hard-coded and silently scored later runs on stale data.
 
-### Deploying a book change to the prop pod
+### Deploying a book change to the prop runner
 
-**Zeabur is production for the prop book** (cutover 2026-07-27); execution is the cTrader Open
-API. The Mac runs research and the OANDA paper book only.
+**ds81 (`/srv/ctrader`) is production for the prop book** (cutover 2026-12-01 from the
+Zeabur pod, which stays at `replicas=0` behind the `pods=0` interlock as warm standby).
+Execution runs over the **cTrader Open API** (`VENUE=ctrader`, now the default; stops
+are attached to the position and closes are by `positionId`). Research and the OANDA
+paper book run on the Mac.
 
-One command, after the change is in the working DB (`retire_strategy(id, reason)`, or
-`start_live_trading(id)` to promote):
+**Authoritative deploy & monitoring runbook:** see [`AGENTS.md`](AGENTS.md) and
+`.claude/skills/sleeve-ops/references/deploy.md`.
+
+Ship a book change to ds81 (compact DB built by `scripts/build_deploy_db.py` where
+research runs):
 
 ```bash
-./scripts/deploy_book.sh --reason "what changed and why"
+./scripts/deploy_book_local.sh --reason "what changed and why" \
+    --db /path/to/deploy.db --state /path/to/portfolio_state.json
 ```
 
-It recomputes weights, builds the compact deploy DB, commits on `feature/ctrader-adapter` in the
-`.podwt` worktree (blob staged via `hash-object` + `update-index`, so the 485 MB working DB can
-never be committed), then `interlock on` -> 0 pods -> push -> poll image -> `reset-db` -> `off` ->
-one pass -> verify. A trap releases the `pods=0` quota on ANY failure, it refuses to run inside the
-00:05-00:35 UTC pass window, and `--dry-run` changes nothing. Reference:
-`.claude/skills/sleeve-ops/references/deploy.md` (section B is the manual fallback).
+Binding rails:
 
-Rails that still bind:
-
-- Never `git add pipeline.db` - only the hash-staged blob holds the compact DB.
-- Never commit `fix_runner_state.json`: per-host broker state, and a shipped copy makes a fresh
-  volume claim positions it does not own.
-- `reset-db` (NOT `reset-volume`) after a book change: the volume otherwise keeps serving the OLD
-  book through any number of pushes. `reset-volume` only when the account is flat.
-- One `fix_runner` per account: `interlock on` and confirm 0 pods before any push, or a
-  `replicas=1` RollingUpdate runs two runners on the same account.
-- No pty? `scripts/zeabur_interlock.sh` falls back to paramiko (`scripts/pod_remote.py`) by itself.
-- Verify: pod `state` has no retired id, log says `loaded N cTrader-tradeable sleeves`,
-  `trigger-status` receipt `ok: true`, exactly one `fix_runner` process.
-
-#### Manual fallback (reference)
-
-Full procedure: `.claude/skills/sleeve-ops/references/deploy.md`. Invoke the skill
-rather than working from this summary.
-
-1. Activate it as `paper_trading`.
-2. **Restart the paper book AND roll the Zeabur pod.** `com.lich.papertrading` runs
-   locally; the prop book is a Zeabur pod (`com.lich.fixtrading` on the Mac is disabled
-   as `.plist.disabled`). Each freezes its sleeve list at process start, so until both
-   restart a new sleeve never trades and a retired one keeps trading (and re-enters on
-   its next flip).
-3. Rebuild `portfolio_state.json`, then re-check deployed risk — cluster caps don't
-   renormalise, so changing the sleeve count moves every remaining position.
-4. Build a compact `pipeline.db` with `scripts/build_deploy_db.py --no-units`
-   (`paper_trading` rows plus matching `validation_results` / `live_status`).
-5. Never replace or commit the large local research `pipeline.db`.
-6. Stage the compact DB from a temporary file with `git hash-object` and
-   `git update-index --cacheinfo`, leaving the working DB untouched.
-7. Commit only `pipeline.db`, `portfolio_state.json`, and `portfolio.py` when its
-   conviction multiplier changed. Never stage unrelated working-tree changes.
-   **Never commit `fix_runner_state.json`** — it is per-host live broker state, and
-   a shipped copy makes a fresh volume claim positions it doesn't own.
-8. Verify: state `pos_id` count equals `broker_positions=N` in the log; every open
-   position carries a broker-side `stopLoss` with **zero** standalone stop orders.
-   Repair mismatches from real PosIDs, never from a count.
-
-**Zeabur is production for the prop book; the Mac is paper trading and research**
-(since the 2026-07-27 cutover). Execution runs over the **cTrader Open API**, not FIX
-— `VENUE=ctrader` in the pod's env and now the default, so rollback is an explicit
-`VENUE=fix`, never a code revert. Stops are ATTACHED to the position, and closes are
-by `positionId`.
-
-Exactly **one `fix_runner` may run per broker account** — both hosts share the same
-account, so two runners trade it blind to each other and double the effective size.
-The Mac's job must stay `~/Library/LaunchAgents/com.lich.fixtrading.plist.disabled`.
-
-**`git push` to `feature/ctrader-adapter` is a TRADING ACTION**: it auto-deploys, and
-`fix_runner` runs a full trading pass on startup. Worse, with `replicas=1` the default
-RollingUpdate starts the new pod BEFORE killing the old, so a plain push briefly runs
-TWO runners. Always `./scripts/zeabur_interlock.sh on` -> confirm **0 pods** -> push ->
-`off`. The push itself resets `spec.replicas` to 1; only the `pods=0` ResourceQuota
-holds it down.
-
-The mounted `/data/pipeline.db` is only seeded when absent, so no push refreshes a live
-volume's book — use `./scripts/zeabur_interlock.sh reset-db` (deletes only the DB).
-Never `reset-volume` unless the account is FLAT: it wipes state too, and a pod that
-forgets its positions re-enters every sleeve and doubles the book.
+- **One `fix_runner` per broker account.** Stop the other host before starting this
+  one (`./scripts/zeabur_interlock.sh on` on Zeabur, or `docker compose stop` on ds81).
+  The Mac job must stay `~/Library/LaunchAgents/com.lich.fixtrading.plist.disabled`.
+- **Never commit the large research `pipeline.db`** — ship compact deploy DBs built by
+  `scripts/build_deploy_db.py`.
+- **Never commit or copy `fix_runner_state.json` onto a fresh volume** — it is per-host
+  live broker state, and closing a dead `pos_id` over FIX opens the opposite position.
+- **Zeabur rollback only:** `./scripts/deploy_book.sh` (`feature/ctrader-adapter`
+  auto-deploys on push; always hold `interlock on` at 0 pods before pushing, and use
+  `reset-db`, never `reset-volume` unless flat). Full fallback detail lives in
+  `.claude/skills/sleeve-ops/references/deploy.md`.
