@@ -187,6 +187,7 @@ class TestShippedFileIsValid:
         assert s.focus_slot_every >= 1
         assert s.timeframe_rotation
         assert all(tf in {'M30', 'H1', 'H4', 'D', 'W'} for tf in s.timeframe_rotation)
+        assert s.bucket_weights_mode == 'baseline'
 
 
 # --------------------------------------------------------- bucket weights ---
@@ -261,6 +262,42 @@ class TestSaturationDamping:
         self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'asset': 64}})
         s = steering.load(_write(tmp_path, 'bucket_weights:\n  asset: 1'))
         assert s.bucket_weights['asset'] == 1
+
+    def test_target_mode_keeps_final_weights_and_only_logs_divisor(self, monkeypatch, tmp_path):
+        # 2026-12-20: one owner per allocation. target mode means the hand-edited
+        # weight is FINAL; saturation still records the divisor but never divides.
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'macro': 4}})
+        s = steering.load(_write(tmp_path,
+            'bucket_weights_mode: target\nbucket_weights:\n  macro: 6'))
+        assert s.bucket_weights['macro'] == 6
+        assert s.bucket_divisors['macro'] == 4
+        ew = steering.effective_weights(s)
+        assert ew['macro'] == {'raw': 6, 'divisor': 4, 'effective': 6}
+
+    def test_baseline_mode_effective_weights_expose_raw_and_effective(self, monkeypatch, tmp_path):
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'macro': 4}})
+        s = steering.load(_write(tmp_path, 'bucket_weights:\n  macro: 6'))
+        assert s.bucket_weights_mode == 'baseline'
+        ew = steering.effective_weights(s)
+        assert ew['macro'] == {'raw': 6, 'divisor': 4, 'effective': 2}
+
+    def test_unknown_mode_falls_back_to_baseline(self, monkeypatch, tmp_path):
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'macro': 2}})
+        s = steering.load(_write(tmp_path,
+            'bucket_weights_mode: bogus\nbucket_weights:\n  macro: 6'))
+        assert s.bucket_weights_mode == 'baseline'
+        assert s.bucket_weights['macro'] == 3
+
+    def test_allocation_log_reports_mode_weights_and_dealt_slots(self, monkeypatch, tmp_path, capsys):
+        self._sat(monkeypatch, tmp_path, {'bucket_divisor': {'macro': 4}})
+        s = steering.load(_write(tmp_path,
+            'bucket_weights_mode: target\nbucket_weights:\n  macro: 6'))
+        sch = ar._build_batch_schedule(INSTRUMENTS, 31, 0, exploit_pool=[], steer=s)
+        ar._log_steering_allocation(s, sch)
+        out = capsys.readouterr().out
+        assert 'mode=target' in out
+        assert 'macro 6/4=6' in out
+        assert 'dealt 31 slots' in out and 'macro=' in out
 
     def test_equal_baseline_still_damps_and_reverts(self, monkeypatch, tmp_path):
         # Equal baseline is 4, not 1, so division leaves headroom before the

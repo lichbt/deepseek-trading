@@ -74,6 +74,15 @@ category at zero slots stops producing the per-family pass *rate* that the equal
 deal was introduced to measure, so silencing one would destroy the evidence
 needed to justify silencing it.
 
+**`bucket_weights_mode`** — who owns bucket allocation:
+- **`baseline`** (default): `bucket_weights` are pre-saturation baselines; the
+  recent-pass saturation divisors from `.auto-research-logs/saturation.json`
+  divide them before the deal. The effective shares move as passes age in/out.
+- **`target`**: `bucket_weights` are the FINAL effective weights. Saturation
+  divisors are still read and logged by `steering.effective_weights()`, but are
+  NOT applied to buckets. Use this when hand-tuning family allocation; don't
+  mix both owners.
+
 Why this knob exists now. The equal deal (`_EQUAL_BUCKETS`, 2026-09-16) bought
 interpretable per-family rates at a known cost — its own comment books "macro
 drops 9 -> 3, total pass yield falls ~2-3x until other families convert". Three
@@ -131,8 +140,9 @@ timeframe_rotation: [D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D]
 # rate at H4), not a rotation position that silently collides with pinned slots.
 # H1 stays out for the same reason it was dropped: 0.019% honest-era.
 
-bucket_weights:                # equal baseline; saturation divides on top
-  macro: 4                     # 4 leaves room for saturation cap 4x: 4 -> 2 -> 1
+bucket_weights_mode: baseline  # baseline = saturation divides; target = final weights
+bucket_weights:                # equal baseline; saturation divides on top in baseline mode
+  macro: 4
   pair: 4
   standard: 4
   event: 4
@@ -144,7 +154,7 @@ bucket_weights:                # equal baseline; saturation divides on top
   asset: 4
 ```
 
-Each batch reloads this equal baseline and applies the current rolling-window
+Each batch reloads this baseline and applies the current rolling-window
 saturation divisors fresh, so dampening resets by itself when the passes age
 out. Do not drop the baseline to 1: the weight floor of 1 would clamp every
 divisor to a no-op and all categories would stay equal forever.
