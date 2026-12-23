@@ -152,18 +152,23 @@ class TestFailsSafeWithoutEnv:
         The window may be NARROWER than the band but never wider, because an hour
         outside bills at 2x and would silently double the run. DeepSeek's band is
         now UTC peak (01-04 & 06-10 UTC, Mon-Fri) with everything else off-peak,
-        so `is_offpeak` converts LOCAL window times to UTC before checking. Assert
-        containment: local window hours -> aware local datetimes -> off-peak.
+        and DEFAULT_RUN_WINDOW is anchored to the Mac operator's local timezone
+        (Asia/Bangkok, UTC+7: 00:00-05:00 +07 == 17:00-22:00 UTC). Pin that
+        timezone explicitly so this test is portable across UTC CI / non-+07 hosts.
         """
         import llm_prices as lp
-        local_tz = datetime.now(timezone.utc).astimezone().tzinfo
+        try:
+            from zoneinfo import ZoneInfo
+            op_tz = ZoneInfo('Asia/Bangkok')
+        except Exception:
+            op_tz = timezone(timedelta(hours=7))
         ran = [h for h in range(24)
                if tb.in_run_window(tb.DEFAULT_RUN_WINDOW, datetime(2026, 1, 1, h, 30))[0]]
         assert ran, 'default window matches no hour — the loop would never run'
         for hour in ran:
-            # Aware LOCAL datetime; is_offpeak converts to UTC and must still
-            # find the hour off-peak.
-            local_dt = datetime(2026, 1, 1, hour, 0, tzinfo=local_tz)
+            # Aware operator-local datetime; is_offpeak converts to UTC and must
+            # still find the hour off-peak.
+            local_dt = datetime(2026, 1, 1, hour, 0, tzinfo=op_tz)
             assert lp.is_offpeak(local_dt), hour
 
     def test_cap_binds_when_env_is_absent(self, tmp_path, monkeypatch, capsys):

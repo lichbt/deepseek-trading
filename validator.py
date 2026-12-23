@@ -312,7 +312,7 @@ MIN_CALMAR_RATIO = 0.3         # Flag strategy if Calmar ratio below 0.3 (soft g
 
 # --- Hard drawdown gate (2026-06-14) ---
 # Reconstruct the strategy's CONTINUOUS full-history equity (dev + WF + holdout,
-# fixed WF-chosen params) and HARD-REJECT if peak-to-trough exceeds this. The
+# fixed dev/IS-chosen params) and HARD-REJECT if peak-to-trough exceeds this. The
 # GT-score is risk-adjusted but a strategy can still post a strong WF while
 # carrying a crater-deep drawdown that would blow a prop account's static limit
 # — exactly the class that kept reaching manual review (BTC 51%, Brent 36.5%,
@@ -513,7 +513,7 @@ def compute_signal_fingerprint(code, param_grid, timeframe='D', archetype='stand
 def reconstructed_max_drawdown(strategy_func, best_params, full_data, holdout_data,
                                instrument, granularity) -> float:
     """Continuous full-history peak-to-trough drawdown (fraction >= 0) of the
-    strategy at its WF-chosen params: dev+WF (full_data) spliced with the holdout
+    strategy at its dev/IS-chosen params: dev+WF (full_data) spliced with the holdout
     into ONE equity series, so a drawdown crossing the WF/holdout boundary is
     measured rather than hidden by a peak reset. Returns 0.0 when it can't be
     computed (too little data / any error) so the DD gate FAILS OPEN — a

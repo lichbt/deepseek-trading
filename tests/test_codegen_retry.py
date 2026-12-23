@@ -3,7 +3,28 @@
 Transient failures (429 / network blip) retry the whole free list after a backoff;
 model-specific failures (empty/parse) do not, so a bad generation doesn't waste time.
 """
+import pytest
+
 import auto_research as A
+
+
+@pytest.fixture(autouse=True)
+def _stub_provider_creds(monkeypatch):
+    """Isolate retry tests from host .env so every configured provider is routable."""
+    monkeypatch.setattr(A, '_PROVIDER_HEALTH', {})
+    monkeypatch.setattr(A, 'OPENROUTER_API_KEY', 'sk-test-or')
+    monkeypatch.setattr(A, 'BYTEPLUS_BASE', 'https://byteplus.test/v1')
+    monkeypatch.setattr(A, 'BYTEPLUS_KEY', 'sk-test-bp')
+    monkeypatch.setattr(A, 'NINEROUTER_BASE', 'http://localhost:20128/v1')
+    monkeypatch.setattr(A, 'NINEROUTER_KEY', 'sk-test-9r')
+    monkeypatch.setattr(A, 'ALIBABA_BASE', 'https://alibaba.test/v1')
+    monkeypatch.setattr(A, 'ALIBABA_KEY', 'sk-test-ali')
+    monkeypatch.setattr(A, 'DEEPSEEK_BASE', 'https://api.deepseek.com')
+    monkeypatch.setattr(A, 'DEEPSEEK_KEY', 'sk-test-ds')
+    monkeypatch.setattr(A, 'OPENCODE_BASE', 'https://opencode.test/v1')
+    monkeypatch.setattr(A, 'OPENCODE_KEY', 'sk-test-oc')
+    monkeypatch.setattr(A, 'CLINE_BASE', 'https://cline.test/v1')
+    monkeypatch.setattr(A, 'CLINE_KEY', 'sk-test-cl')
 
 
 def test_is_transient_classification():
