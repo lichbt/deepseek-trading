@@ -130,6 +130,14 @@ def _emit_job_log(sid: str, text: str) -> None:
         sys.stderr.flush()
 
 
+class WorkerJobTimeoutError(TimeoutError):
+    """Subprocess timeout carrying the validator_hash captured at job launch."""
+
+    def __init__(self, message: str, validator_hash: str):
+        super().__init__(message)
+        self.validator_hash = validator_hash
+
+
 def _run_validation_subprocess(candidate: dict, timeout: Optional[float] = None) -> dict:
     """Run validate_strategy_captured(candidate) in an isolated child process.
 
@@ -156,6 +164,7 @@ def _run_validation_subprocess(candidate: dict, timeout: Optional[float] = None)
         sys.executable, '-u', str(Path(__file__).resolve()),
         '--exec-one', '--candidate-file', cand_path, '--result-file', res_path,
     ]
+    launch_hash = _current_disk_validator_hash()
     proc = None
     try:
         with open(cand_path, 'w', encoding='utf-8') as cf:
@@ -180,7 +189,10 @@ def _run_validation_subprocess(candidate: dict, timeout: Optional[float] = None)
         except subprocess.TimeoutExpired:
             _kill_process_group(proc)
             _emit_job_log(sid, _read_tail_bytes(log_path))
-            raise TimeoutError(f'validation subprocess exceeded {eff_timeout}s timeout')
+            raise WorkerJobTimeoutError(
+                f'validation subprocess exceeded {eff_timeout}s timeout',
+                validator_hash=launch_hash,
+            )
 
         tail = _read_tail_bytes(log_path)
         _emit_job_log(sid, tail)
@@ -303,21 +315,22 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with _SLOTS:
                 result = _run_validation_subprocess(candidate)
-            self._send(200, result)
-        except TimeoutError as e:
+        except WorkerJobTimeoutError as e:
             with _LOG_LOCK:
                 sys.stderr.write(f'[worker] timeout: {e}\n')
                 sys.stderr.flush()
             self._send(504, {
                 'error': str(e),
                 'timeout': True,
-                'validator_hash': _current_disk_validator_hash(),
+                'validator_hash': e.validator_hash,
             })
         except Exception as e:
             with _LOG_LOCK:
                 sys.stderr.write(f'[worker] error: {e}\n{traceback.format_exc()}\n')
                 sys.stderr.flush()
             self._send(500, {'error': str(e)})
+        else:
+            self._send(200, result)
 
 
 def main():

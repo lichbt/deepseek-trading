@@ -6493,21 +6493,23 @@ class AutoResearcher:
             try:
                 if e.code == 504:
                     try:
-                        raw_err = e.read().decode('utf-8', errors='replace')
+                        raw_err = e.read(65536).decode('utf-8', errors='replace')
                         body = json.loads(raw_err)
                     except Exception:
                         body = None
                     sid = candidate.get('strategy_id')
-                    if (isinstance(body, dict) and body.get('timeout') is True
-                            and isinstance(body.get('error'), str) and sid):
+                    err_str = body.get('error').strip()[:300] if (
+                        isinstance(body, dict) and isinstance(body.get('error'), str)
+                    ) else ''
+                    if isinstance(body, dict) and body.get('timeout') is True and err_str and sid:
                         got_hash = body.get('validator_hash')
                         if got_hash != target_hash:
                             print(f"  [Remote] timeout validator_hash mismatch "
                                   f"(worker={got_hash!r} vs local={target_hash!r}) — "
                                   f"falling back locally", flush=True)
                             return None
-                        msg = f"FAIL: Strategy timed out on remote worker ({body['error']})"
-                        print(f"  [Remote] worker killed hung candidate ({body['error']}) — "
+                        msg = f"FAIL: Strategy timed out on remote worker ({err_str})"
+                        print(f"  [Remote] worker killed hung candidate ({err_str}) — "
                               f"recording timeout failure without local retry", flush=True)
                         return {
                             'passed': False,

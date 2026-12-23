@@ -591,7 +591,7 @@ def _classify_gate(status: str) -> str:
     s = (status or '').lower()
     if 'duplicate' in s:
         return 'duplicate'
-    if 'code error' in s or 'syntax' in s:
+    if 'code error' in s or 'syntax' in s or 'strategy timed out' in s:
         return 'code'
     if 'data' in s or 'candles' in s:
         return 'data'
