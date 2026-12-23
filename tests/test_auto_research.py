@@ -616,11 +616,12 @@ class TestMacroRotation:
         assert 'real-yield level' in c or 'us_real_yield' in c
         assert 'ASSIGNED DRIVER' in c
 
-    def test_macro_constraint_unpinned_when_n_is_none(self):
-        """Backward-compatible: no driver counter -> the {driver} token fills to
-        empty (no crash), so callers that don't rotate still work."""
-        c = ar._macro_constraint_for('EUR_USD')
-        assert '{driver}' not in c              # token always filled (to '')
+    def test_macro_constraint_failsoft_never_interpolates_none(self, monkeypatch):
+        """When n is None or no driver is expressible, {driver} fills to '' rather than 'None'."""
+        assert '{driver}' not in ar._macro_constraint_for('EUR_USD')
+        monkeypatch.setattr(ar, '_macro_driver_for', lambda inst, n: None)
+        out = ar._macro_constraint_for('EUR_USD', 0)
+        assert ': None' not in out and '{driver}' not in out
 
     def test_macro_driver_gated_on_available_columns(self):
         """A driver whose required columns are absent must be excluded, and pure-US
@@ -1043,12 +1044,17 @@ class TestValidateThesis:
         'baseline=ema-slope|confirmation=roc|volatility-filter=none',
         'axis=size-only|exit=half-fill',
     ])
-    @pytest.mark.parametrize('raw_filter', ['', 'None', 'No filter', 'N/A'])
-    def test_ungated_pin_accepts_short_or_empty_filter_and_skips_fabricated_default(self, pin, raw_filter):
+    @pytest.mark.parametrize('raw_filter', ['', 'None', 'No filter', 'No vol filter', 'N/A'])
+    def test_ungated_pin_accepts_short_or_empty_filter(self, pin, raw_filter):
         t = _good_thesis(filter_condition=raw_filter, _pinned=pin)
         assert ar._validate_thesis(t) is None
         assert t['filter_condition'] == ar._UNGATED_FILTER_SENTINEL
-        # Codegen prompt must never inject a fabricated ATR filter on ungated pins
+
+    @pytest.mark.parametrize('pin', [
+        'baseline=ema-slope|confirmation=roc|volatility-filter=none',
+        'axis=size-only|exit=half-fill',
+    ])
+    def test_ungated_pin_skips_fabricated_codegen_default_filter(self, pin):
         prompt, _tf, _static = ar._build_codegen_prompt(
             _good_thesis(filter_condition='', _pinned=pin), 'EUR_USD'
         )

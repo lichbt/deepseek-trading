@@ -1592,7 +1592,7 @@ def _macro_constraint_for(instrument: str, n: int = None) -> str:
     # the fix that broke the real-yield/DXY/carry monoculture.
     from macro_fetcher import list_available_columns
     cols = sorted(list_available_columns(instrument).keys())
-    driver = _macro_driver_for(instrument, n) if n is not None else ''
+    driver = (_macro_driver_for(instrument, n) or '') if n is not None else ''
     return _category_constraint('macro', instrument=instrument, cols=cols, driver=driver)
 
 
@@ -2045,8 +2045,9 @@ def _exploit_batch_period(max_iterations: int) -> int:
 # 5 is empty (measured on EUR_USD/SPX500/HK33), so the three concepts that used to
 # say day_of_week==4 — the two NFP-Friday windows and the AUD Friday spillover —
 # selected NOTHING and would have failed at IS=0 the moment this slot was revived.
-# The paired day_of_month bounds shifted with them (<=7 -> <=6): the stamp of a
-# first-Friday session carries the Thursday's day-of-month.
+# First-Friday / first-Tuesday sessions whose 1st falls on Fri/Tue carry the
+# previous month's last calendar day on their bar-OPEN stamp, so bounds use
+# `(date+1d).dt.day<=7` (shifted to the session date) rather than `dt.day<=6`.
 _ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
     # FX majors — deterministic daily date patterns only (pandas .dt.day / .dt.day_of_week)
     'EUR_USD':   ['NFP Friday window (first Friday of month — day_of_week==3 AND (date+1d).dt.day<=7)',
@@ -4274,7 +4275,10 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
                 "built-in drawdown control — regime gating, tighter ATR stops, "
                 "smaller position size, shorter holds."
             )
-            detector = _REGIME_DETECTORS[(n_exploit_cycle + n_exploit) % len(_REGIME_DETECTORS)]
+            detector = _REGIME_DETECTORS[
+                (n_exploit_cycle // _exploit_batch_period(max_iterations) + n_exploit)
+                % len(_REGIME_DETECTORS)
+            ]
         elif macro:
             # Own persistent tf walk. Macro used to take its tf from the CREATIVE
             # walk's counter expression, which only worked because a creative slot
@@ -4481,6 +4485,14 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
             if family in _MECH_DAY_RESOLUTION:
                 d_tf = 'D'          # see _MECH_DAY_RESOLUTION
                 d_detector = None   # the calendar/event window IS the regime gate
+            else:
+                # Re-derive a fresh detector so converting STANDARD_6/STANDARD_8
+                # (whose detector is None) never leaves a non-day directed slot
+                # without a regime gate, and avoid vol-on-vol for 'volatility'.
+                _d_compat = ([d for d in _REGIME_DETECTORS
+                              if 'realized volatility' not in d.lower()]
+                             if family == 'volatility' else _REGIME_DETECTORS)
+                d_detector = _d_compat[(pool_offset + k + 3) % len(_d_compat)]
             schedule[pos] = (d_inst, directed_constraint, d_wild, d_i, d_detector, d_tf)
             # The creative constraint this slot was holding is NOT rendered, so
             # the persistent walk must not count it. Advancing by a slot that was
@@ -5451,7 +5463,7 @@ def _infer_instrument2(text: str, primary: str) -> Optional[str]:
 
 _NO_FILTER_PINS = frozenset({'volatility-filter=none', 'axis=size-only'})
 _UNGATED_FILTER_RE = re.compile(
-    r'^\s*(?:none|no\s+(?:regime\s+|volatility\s+)?filter|n/a|ungated)\b', re.I
+    r'^\s*(?:none|no\s+(?:regime\s+|vol(?:atility)?\s+)?filter|n/a|ungated)\b', re.I
 )
 _UNGATED_FILTER_SENTINEL = 'None — intentionally ungated per slot pin'
 
@@ -6985,7 +6997,9 @@ class AutoResearcher:
 
                 # Validate thesis structure before proceeding to code gen
                 thesis_data = thesis_result['candidate']
-                _pinned = _slot_pin(_batch_item) or _pin_tag(constraint)
+                _pinned = (_slot_pin(_batch_item)
+                           if _batch_item is not None
+                           else _pin_tag(constraint))
                 if thesis_data:
                     thesis_data.setdefault('_served_by', thesis_result.get('served_by'))
                     if _pinned:

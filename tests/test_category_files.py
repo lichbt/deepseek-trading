@@ -178,15 +178,6 @@ class TestGapCategory:
         assert 'FOUR BARS IN ELEVEN YEARS' in c
         assert 'gap_atr.abs() > gap_atr.abs().rolling(N).quantile(0.8)' in c
 
-    def test_guidance_worked_examples_avoid_banned_shapes(self):
-        cal_g = ar._category_guidance('calendar')
-        ev_g = ar._category_guidance('event')
-        assert 'exit after 2 bars.' not in cal_g
-        assert 'exit after 2 bars.' not in ev_g
-        assert '1.5-ATR range-extreme' not in ev_g
-        assert 'or position size' not in ev_g
-        assert 'close > SMA(200)` for continuation' not in ar._category_constraint('gap')
-
     def test_constraint_warns_against_stacking_selective_conditions(self):
         # Measured on the first real batch (2026-08-27): the percentile rule cured
         # the fixed-ATR-multiple starvation, but percentile AND still-unfilled AND

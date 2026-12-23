@@ -127,6 +127,18 @@ def test_non_day_family_keeps_its_rotated_timeframe(monkeypatch, tmp_path):
             assert tf == before[i]   # unchanged by the swap
 
 
+def test_non_day_directed_slot_keeps_a_detector_when_converting_standard_6_or_8(monkeypatch, tmp_path):
+    p = tmp_path / 's.json'
+    p.write_text(json.dumps({'boost': ['trend'], 'damp': 'x', 'n': 99}))
+    monkeypatch.setattr(ar, '_STEER_FAMILIES_PATH', str(p))
+    monkeypatch.setenv('DIRECTED_SLOTS', '1')
+    for off in range(len(ar._STANDARD_CONSTRAINTS)):
+        sched = ar._build_batch_schedule(INSTRUMENTS, MAX_ITER, 0,
+                                         academic_offset=0, creative_offset=off)
+        directed = [s for s in sched if s[1] == ar._MECH_CONSTRAINTS['trend']]
+        assert directed and all(s[4] is not None for s in directed), (off, directed)
+
+
 @pytest.mark.parametrize('payload', ['', 'not json', '{}', '{"boost": []}',
                                      '{"boost": ["no-such-family"]}',
                                      '{"boost": [1, 2]}'])
