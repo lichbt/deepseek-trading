@@ -22,7 +22,10 @@ import re
 import hashlib
 import argparse
 import contextlib
+import inspect
+import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 import pandas as pd
 import numpy as np
 import traceback
@@ -41,20 +44,40 @@ from pipeline_utils import (
     compute_net_strategy_returns,
     gt_score_zero_reason,
     STOP_MULT_SWEEP,
+    validator_hash,
 )
 from data_fetcher import get_candles_date_range
 from supplementary_data import inject_supplementary_data
 from risk import compute_max_drawdown, compute_calmar_ratio, compute_ulcer_index
 
-# Remote-validation capture: when _CAPTURE is a dict, record_validation() and
-# _honesty_record() collect events instead of writing SQLite. The Mac process
-# replays them as the single DB writer; the ds81 worker runs read-only-ish.
-_CAPTURE = None
+# Remote-validation capture: thread-local event buffer so concurrent requests in
+# research_worker.py's ThreadingHTTPServer never cross-contaminate or reset each
+# other's capture state. The Mac process replays captured events as sole writer.
+_CAPTURE_LOCAL = threading.local()
+
+# Snapshot the loaded validator code hash & DB-record signature at import time.
+# A long-lived worker whose on-disk files are overwritten by rsync BEFORE restart
+# must keep reporting the hash of the in-memory code it actually executed.
+_BOOT_VALIDATOR_HASH = validator_hash()
+_RECORD_VALIDATION_SIG = inspect.signature(_db_record_validation)
+
+
+def _get_capture():
+    return getattr(_CAPTURE_LOCAL, 'events', None)
+
+
+def _set_capture(events):
+    _CAPTURE_LOCAL.events = events
+
+
+class RemotePayloadError(ValueError):
+    """Raised when a remote validation payload fails pre-insert integrity checks."""
 
 
 def record_validation(*args, **kwargs):
-    if _CAPTURE is not None:
-        _CAPTURE['validation'].append({'args': list(args), 'kwargs': kwargs})
+    cap = _get_capture()
+    if cap is not None:
+        cap['validation'].append({'args': list(args), 'kwargs': kwargs})
         return
     return _db_record_validation(*args, **kwargs)
 
@@ -110,8 +133,9 @@ def _honesty_record(strategy_id, strategy_func, best_params, data,
         ret = np.asarray(ret, dtype=float)
         sd = ret.std()
         sharpe = float(ret.mean() / sd) if sd > 0 else 0.0
-        if _CAPTURE is not None:
-            _CAPTURE['trials'].append({
+        cap = _get_capture()
+        if cap is not None:
+            cap['trials'].append({
                 'strategy_id': strategy_id, 'sharpe': sharpe,
                 'passed_wf': bool(passed_wf), 'passed_ho': bool(passed_ho),
                 'failure': _failure_tag(final_status),
@@ -151,9 +175,22 @@ def _matching_trial_sharpes(strategy_id, granularity):
     meaningless. Both are required for the deflation to be valid."""
     import sqlite3, json as _json, strategy_honesty as H
     prefix = _search_space_prefix(strategy_id)
-    con = sqlite3.connect(TRIALS_DB); con.execute(H._SCHEMA)
-    rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
-    con.close()
+    cap = _get_capture()
+    readonly = (cap is not None
+                or os.getenv('RESEARCH_WORKER_READONLY', '0') == '1')
+    rows = []
+    if readonly:
+        if os.path.exists(TRIALS_DB):
+            uri = f"{Path(TRIALS_DB).resolve().as_uri()}?mode=ro"
+            try:
+                with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+                    rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+    else:
+        with contextlib.closing(sqlite3.connect(TRIALS_DB)) as con:
+            con.execute(H._SCHEMA)
+            rows = con.execute("SELECT hash, sharpe, meta FROM trials").fetchall()
     out = []
     for h, s, m in rows:
         if _search_space_prefix(h) != prefix:
@@ -164,6 +201,11 @@ def _matching_trial_sharpes(strategy_id, granularity):
             tf = None
         if tf == granularity:
             out.append(s)
+    if cap is not None:
+        for tr in cap.get('trials') or []:
+            if (_search_space_prefix(tr.get('strategy_id') or '') == prefix
+                    and (tr.get('meta') or {}).get('tf') == granularity):
+                out.append(tr['sharpe'])
     return out
 
 
@@ -1273,12 +1315,87 @@ def prepare_candidate(candidate: dict) -> tuple:
     return True, 'OK'
 
 
-def apply_remote_result(candidate: dict, payload: dict) -> tuple:
+def verify_remote_payload(candidate: dict, payload: dict,
+                          expected_hash: str = None) -> None:
+    """Validate a worker payload BEFORE touching pipeline.db.
+
+    Raises RemotePayloadError on any schema, hash, strategy_id, or pass/status
+    mismatch so the caller can fall back locally without stranding a 'proposed'
+    row or cross-contaminating another strategy's validation events.
+    """
+    if not isinstance(payload, dict) or 'passed' not in payload:
+        raise RemotePayloadError('malformed remote payload: missing passed flag')
+
+    target_hash = expected_hash if expected_hash is not None else validator_hash()
+    got_hash = payload.get('validator_hash')
+    if got_hash != target_hash:
+        raise RemotePayloadError(
+            f'validator_hash mismatch (worker={got_hash!r} vs local={target_hash!r})'
+        )
+
+    events = payload.get('events')
+    if not isinstance(events, dict):
+        raise RemotePayloadError('remote payload missing events dict')
+    val_events = events.get('validation')
+    if not isinstance(val_events, list) or not val_events:
+        raise RemotePayloadError('remote payload has no captured validation events')
+
+    sid = candidate.get('strategy_id')
+    if not sid:
+        raise RemotePayloadError('candidate missing strategy_id')
+
+    bound_last = None
+    for i, ev in enumerate(val_events):
+        if not isinstance(ev, dict):
+            raise RemotePayloadError(f'validation event {i} is not a dict')
+        args = ev.get('args')
+        kwargs = ev.get('kwargs')
+        if kwargs is None:
+            kwargs = {}
+        if not isinstance(args, list) or not isinstance(kwargs, dict):
+            raise RemotePayloadError(f'validation event {i} has malformed args/kwargs')
+        try:
+            bound = _RECORD_VALIDATION_SIG.bind(*args, **kwargs)
+        except TypeError as exc:
+            raise RemotePayloadError(
+                f'validation event {i} invalid record_validation signature: {exc}'
+            ) from exc
+        if bound.arguments.get('strategy_id') != sid:
+            raise RemotePayloadError(
+                f'cross-contaminated validation event: expected {sid!r}, '
+                f'got {bound.arguments.get("strategy_id")!r}'
+            )
+        bound_last = bound
+
+    trials = events.get('trials') or []
+    if not isinstance(trials, list):
+        raise RemotePayloadError('remote payload trials is not a list')
+    for i, tr in enumerate(trials):
+        if not isinstance(tr, dict):
+            raise RemotePayloadError(f'trial event {i} is not a dict')
+        if tr.get('strategy_id') != sid:
+            raise RemotePayloadError(
+                f'cross-contaminated trial event: expected {sid!r}, got {tr.get("strategy_id")!r}'
+            )
+
+    last_status = bound_last.arguments.get('final_status', '')
+    ev_passed = str(last_status or '').lower().startswith('pass')
+    if bool(payload.get('passed')) != ev_passed:
+        raise RemotePayloadError(
+            f'passed flag ({bool(payload.get("passed"))}) disagrees with '
+            f'captured final_status ({last_status!r})'
+        )
+
+
+def apply_remote_result(candidate: dict, payload: dict,
+                        expected_hash: str = None) -> tuple:
     """Apply a worker's captured validation events to THIS process's DB.
 
-    The Mac coordinator stays the only writer of pipeline.db/trials.db. A
-    duplicate candidate is rejected before any remote validation row is applied.
+    The Mac coordinator stays the only writer of pipeline.db/trials.db. Payload
+    integrity is verified BEFORE prepare_candidate() so a corrupt or stale
+    remote response never strands a 'proposed' row.
     """
+    verify_remote_payload(candidate, payload, expected_hash=expected_hash)
     ok, msg = prepare_candidate(candidate)
     if not ok:
         return False, msg
@@ -1298,15 +1415,19 @@ def apply_remote_result(candidate: dict, payload: dict) -> tuple:
 
 def validate_strategy_captured(candidate: dict) -> dict:
     """Run validation without writing DB: returns passed/message + captured events."""
-    global _CAPTURE
-    old = _CAPTURE
-    _CAPTURE = {'validation': [], 'trials': []}
+    old = _get_capture()
+    cap = {'validation': [], 'trials': []}
+    _set_capture(cap)
     try:
         passed, msg = validate_strategy(candidate, skip_insert=True)
-        events = _CAPTURE
     finally:
-        _CAPTURE = old
-    return {'passed': bool(passed), 'message': msg, 'events': events}
+        _set_capture(old)
+    return {
+        'passed': bool(passed),
+        'message': msg,
+        'events': cap,
+        'validator_hash': _BOOT_VALIDATOR_HASH,
+    }
 
 
 def validate_strategy(candidate: dict, skip_insert: bool = False) -> tuple:

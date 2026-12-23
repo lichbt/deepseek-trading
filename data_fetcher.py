@@ -1,6 +1,7 @@
 """Data Fetcher with retry logic and local caching."""
 import hashlib
 import json
+import threading
 import time
 import os
 from datetime import datetime, timedelta
@@ -86,9 +87,16 @@ def _load_cached_dataframe(*parts: str, immutable: bool = False) -> Optional[pd.
 
 def _store_cached_dataframe(df: pd.DataFrame, *parts: str) -> None:
     path = _cache_path(*parts)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        df.to_parquet(path, index=False)
+        df.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
     except Exception as e:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
         # a cache-write failure must never break the fetch
         print(f"  [cache] parquet write skipped: {str(e)[:80]}")
 

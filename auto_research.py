@@ -32,7 +32,8 @@ import jev_client
 
 import pipeline_utils as pu
 from validator import (validate_strategy, apply_remote_result,
-                       create_strategy_function, get_dev_window)
+                       RemotePayloadError, create_strategy_function,
+                       get_dev_window)
 from telegram_bot import notify_strategy_passed, notify_research_complete
 
 
@@ -6229,6 +6230,74 @@ def _prefetch_codegen_batch(thesis_batch, schedule, max_iterations):
     return cache
 
 
+def _drain_remote_pending(pending: list, validate_local, finish_fn,
+                          results: Dict[str, Any], wait: bool = False,
+                          expected_hash: Optional[str] = None) -> None:
+    """Drain completed remote validation futures without head-of-line blocking.
+
+    - wait=False: drain ALL futures that are already done (non-FIFO), leaving
+      still-running ones in `pending`.
+    - wait=True: wait for remaining futures in completion order (`as_completed`)
+      with progress output so a long end-of-batch drain does not trip silence
+      watchdogs.
+    - On `RemotePayloadError` (corrupt/cross-contaminated/stale-hash payload
+      rejected BEFORE DB insert), fall back to `validate_local(cand)` cleanly.
+    """
+    if not pending:
+        return
+
+    def _apply_one(fut, cand):
+        try:
+            payload = fut.result()
+        except Exception as e:
+            print(f"  [Remote] future error ({e}); validating locally", flush=True)
+            payload = None
+        if payload is None:
+            passed, message = validate_local(cand)
+        else:
+            try:
+                passed, message = apply_remote_result(
+                    cand, payload, expected_hash=expected_hash)
+            except RemotePayloadError as e:
+                print(f"  [Remote] payload rejected ({e}); validating locally",
+                      flush=True)
+                passed, message = validate_local(cand)
+            except Exception as e:
+                print(f"  [Remote] apply failed ({e})", flush=True)
+                passed, message = False, f'Remote apply error: {e}'
+        finish_fn(cand, passed, message, results)
+
+    if not wait:
+        # Process completed futures in place, removing each only after it has
+        # been handled so an exception mid-drain never drops remaining futures.
+        idx = 0
+        while idx < len(pending):
+            fut, cand = pending[idx]
+            if not fut.done():
+                idx += 1
+                continue
+            _apply_one(fut, cand)
+            pending.pop(idx)
+        return
+
+    from concurrent.futures import as_completed
+    by_fut: Dict[Any, List[Dict[str, Any]]] = {}
+    for fut, cand in pending:
+        by_fut.setdefault(fut, []).append(cand)
+    total = len(pending)
+    drained = 0
+    for fut in as_completed(list(by_fut.keys())):
+        for cand in by_fut[fut]:
+            drained += 1
+            print(f"  [Remote] drained {drained}/{total} ({cand.get('strategy_id', '?')})",
+                  flush=True)
+            _apply_one(fut, cand)
+            try:
+                pending.remove((fut, cand))
+            except ValueError:
+                pass
+
+
 class AutoResearcher:
     """Automated research loop: generate → validate → record → repeat."""
 
@@ -6316,7 +6385,8 @@ class AutoResearcher:
         except Exception as e:
             return False, f'Validator exception: {e}'
 
-    def _remote_validate_call(self, candidate: Dict):
+    def _remote_validate_call(self, candidate: Dict,
+                              expected_hash: Optional[str] = None):
         """POST pure validation request to ds81 worker. Returns payload or None."""
         try:
             import urllib.request
@@ -6334,6 +6404,13 @@ class AutoResearcher:
                 data = json.loads(resp.read().decode('utf-8'))
             if not isinstance(data, dict) or 'passed' not in data:
                 print(f"  [Remote] malformed worker response", flush=True)
+                return None
+            target_hash = expected_hash if expected_hash is not None else pu.validator_hash()
+            got_hash = data.get('validator_hash')
+            if got_hash != target_hash:
+                print(f"  [Remote] validator_hash mismatch "
+                      f"(worker={got_hash!r} vs local={target_hash!r}) — "
+                      f"falling back locally", flush=True)
                 return None
             return data
         except Exception as e:
@@ -6499,27 +6576,17 @@ class AutoResearcher:
 
         _pending_remote = []
         _remote_executor = None
+        _batch_validator_hash = pu.validator_hash()
 
         def _drain_remote(wait=False):
-            while _pending_remote:
-                fut, cand = _pending_remote[0]
-                if not wait and not fut.done():
-                    break
-                _pending_remote.pop(0)
-                try:
-                    payload = fut.result()
-                except Exception as e:
-                    print(f"  [Remote] future error ({e}); validating locally", flush=True)
-                    payload = None
-                if payload is None:
-                    passed, message = self._validate_candidate(cand)
-                else:
-                    try:
-                        passed, message = apply_remote_result(cand, payload)
-                    except Exception as e:
-                        print(f"  [Remote] apply failed ({e})", flush=True)
-                        passed, message = False, f'Remote apply error: {e}'
-                self._finish_validation(cand, passed, message, results)
+            _drain_remote_pending(
+                _pending_remote,
+                self._validate_candidate,
+                self._finish_validation,
+                results,
+                wait=wait,
+                expected_hash=_batch_validator_hash,
+            )
 
         for iteration in range(1, max_iterations + 1):
             results['iterations'] = iteration
@@ -7406,7 +7473,8 @@ MANDATORY FIX:
                     print(f"  [Remote] dispatched to ds81 worker", flush=True)
                     _pending_remote.append(
                         (_remote_executor.submit(self._remote_validate_call,
-                                                 dict(candidate)),
+                                                 dict(candidate),
+                                                 _batch_validator_hash),
                          dict(candidate)))
                     time.sleep(self.min_delay)
                     continue

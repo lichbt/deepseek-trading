@@ -14,6 +14,7 @@ Supported columns per instrument:
 Monthly series (CPI, some yields, CB rates) are forward-filled to daily.
 """
 
+import contextlib
 import os
 import sqlite3
 import time
@@ -249,13 +250,17 @@ def _check_freshness(col_name: str, series_id: str) -> None:
     fetch that just ran will have written it, and a genuinely absent series shows
     up as an all-NaN column in the reconstruction instead.
     """
-    if series_id in _SEEN_STALE:
+    if series_id in _SEEN_STALE or not MACRO_DB.exists():
         return
     try:
-        conn = sqlite3.connect(str(MACRO_DB))
-        row = conn.execute('SELECT MAX(date) FROM fred_series WHERE series_id=?',
-                           (series_id,)).fetchone()
-        conn.close()
+        if os.getenv('RESEARCH_WORKER_READONLY', '0') == '1':
+            uri = f"{MACRO_DB.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
+        else:
+            conn = sqlite3.connect(str(MACRO_DB))
+        with contextlib.closing(conn):
+            row = conn.execute('SELECT MAX(date) FROM fred_series WHERE series_id=?',
+                               (series_id,)).fetchone()
     except Exception:
         return
     if not row or not row[0]:
@@ -360,12 +365,33 @@ def get_fred_series(
     Returns a pd.Series with DatetimeIndex (native FRED frequency).
     Caller is responsible for resampling/forward-filling to target frequency.
     """
-    _init_macro_db()
-
     # Fetch 60 extra days so forward-fill has context before start_date
     expanded_start = (
         datetime.strptime(start_date, '%Y-%m-%d') - timedelta(days=60)
     ).strftime('%Y-%m-%d')
+
+    # Stateless remote worker mode: never execute DDL or write FRED updates to
+    # macro_data.db (Mac owns all DB writes and syncs snapshots to ds81).
+    if os.getenv('RESEARCH_WORKER_READONLY', '0') == '1':
+        if not MACRO_DB.exists():
+            return pd.Series(dtype=float, name=series_id)
+        uri = f"{MACRO_DB.resolve().as_uri()}?mode=ro"
+        try:
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+                rows = conn.execute(
+                    'SELECT date, value FROM fred_series '
+                    'WHERE series_id=? AND date >= ? AND date <= ? ORDER BY date',
+                    (series_id, expanded_start, end_date)
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return pd.Series(dtype=float, name=series_id)
+        if not rows:
+            return pd.Series(dtype=float, name=series_id)
+        dates = pd.to_datetime([r[0] for r in rows])
+        values = [r[1] for r in rows]
+        return pd.Series(values, index=pd.DatetimeIndex(dates), name=series_id)
+
+    _init_macro_db()
 
     # Fetch fresh only when a key is present AND the cache is stale/incomplete.
     # Without a key we still serve whatever is already cached — macro_data.db
