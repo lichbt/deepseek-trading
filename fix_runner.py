@@ -493,7 +493,8 @@ def load_sleeves():
             skipped.append((sid, 'no weight')); continue
         out.append(dict(sid=sid, inst=inst, tf=tf, code=row['code'],
                         params=json.loads(row['best_params'] or '{}'),
-                        arch=P._infer_archetype(row['code'], row.get('archetype') or 'standard'),
+                        arch=P._infer_archetype(row['code'], row.get('archetype') or 'standard',
+                                                instrument2=row.get('instrument2')),
                         instrument2=row.get('instrument2'),
                         ws=min(W[sid]*N, 3.0),
                         decay_kelly_scale=float(decay.get(sid, 1.0)),

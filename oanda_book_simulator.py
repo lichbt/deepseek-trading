@@ -867,7 +867,8 @@ def load_sleeves(start, end, warmup_days, state_path, allow_partial=False,
             _first = data["date"].iloc[0] if len(data) else None
             _cov = int((pd.Timestamp(start) - _first).days) if _first is not None else 0
             coverage.append((sid, inst, _first, _cov))
-            archetype = portfolio._infer_archetype(row["code"], row.get("archetype") or "standard")
+            archetype = portfolio._infer_archetype(row["code"], row.get("archetype") or "standard",
+                                                   instrument2=row.get("instrument2"))
             if archetype != "standard":
                 data = inject_supplementary_data(data, archetype, inst, row.get("instrument2"), fetch_start, fetch_end, tf)
             data = _add_quote_to_usd(data, inst, fetch_start, fetch_end, tf)

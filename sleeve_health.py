@@ -54,7 +54,8 @@ def _reconstruct_sleeve(row, start, end):
         actual_start = max(start, ds)
         df = get_candles_date_range(inst, actual_start, end, granularity=tf).reset_index(drop=True)
         df["date"] = pd.to_datetime(df["date"])
-        archetype = P._infer_archetype(row["code"], row.get("archetype") or "standard")
+        archetype = P._infer_archetype(row["code"], row.get("archetype") or "standard",
+                                       instrument2=row.get("instrument2"))
         if archetype != "standard":
             df = inject_supplementary_data(df, archetype, inst, row.get("instrument2"), actual_start, end, tf)
         f = create_strategy_function(row["code"])

@@ -2798,14 +2798,18 @@ def _extract_code_batch(text, n):
     for lang, content in blocks:
         lang = lang.strip().lower()
         if lang == 'python':
-            pending_py = content.strip() if content.strip() else None
-        elif lang == 'json' and pending_py:
+            if pending_py is not None or not content.strip():
+                return out
+            pending_py = content.strip()
+        elif lang == 'json':
+            if pending_py is None:
+                return out
             try:
                 parsed.append(_code_candidate_from_pair(pending_py, content.strip()))
             except ValueError:
                 return out
             pending_py = None
-    if len(parsed) != n:
+    if pending_py is not None or len(parsed) != n:
         return out
     return parsed
 
@@ -4907,11 +4911,16 @@ def _validate_code(code: str) -> tuple:
         if stripped.startswith('#') or re.match(r'(?:if|elif|while)\b', stripped):
             repaired_lines.append(ln)
             continue
+        # For assignment lines, inspect ONLY the RHS so a scalar loop target
+        # named `long_ok = ...` or `enter_signal = ...` never triggers Series
+        # rewriting on scalar-indexed expressions like `long_entry[i]`.
+        m_assign = re.match(r'^[^=]+=(?!=)(.*)', stripped)
+        rhs = m_assign.group(1) if m_assign else ln
+        _has_pandas = bool(re.search(_pandas_expr_pat, rhs))
+        _has_unindexed_series = bool(re.search(_series_token_pat, rhs))
+        _has_scalar_sub = bool(re.search(r'\b(?!df\b|params\b)\w+\s*\[[^\'"\]]+\]', rhs))
         # Pass 1: (expr) and (expr) / (expr) or (expr) on non-control-flow lines,
-        # skipping purely scalar-indexed assignments (e.g. `ok = (not in_pos) and (a[i])`)
-        _has_pandas = bool(re.search(_pandas_expr_pat, ln))
-        _has_unindexed_series = bool(re.search(_series_token_pat, ln))
-        _has_scalar_sub = bool(re.search(r'\b(?!df\b|params\b)\w+\s*\[[^\'"\]]+\]', ln))
+        # skipping purely scalar-indexed assignments (e.g. `enter_signal = (not in_pos) and (a[i])`)
         if not (_has_scalar_sub and not _has_pandas and not _has_unindexed_series):
             for _ in range(15):
                 prev = ln
@@ -4930,8 +4939,7 @@ def _validate_code(code: str) -> tuple:
         # Pass 2: bare Series boolean assignments
         # Target lines like: long_signal = long_entry and uptrend and vol_ok
         if re.search(r'\band\b|\bor\b', ln):
-            is_assignment = '=' in ln and not re.match(r'(?:if|elif|while)\b', stripped)
-            if is_assignment and _has_unindexed_series:
+            if m_assign and _has_unindexed_series:
                 ln = re.sub(r'\band\b', '&', ln)
                 ln = re.sub(r'\bor\b', '|', ln)
         repaired_lines.append(ln)
@@ -4955,12 +4963,14 @@ def _validate_code(code: str) -> tuple:
         # Scalar variables inside loops (e.g. s = arr[i]; if not in_pos and long_entry[i]:)
         # are valid Python and must NOT be flagged.
         if re.search(r'\band\b|\bor\b', line):
+            m_assign = re.match(r'^\s*[^=]+=(?!=)(.*)', line)
+            check_expr = m_assign.group(1) if (m_assign and not re.match(r'\s*(?:if|elif|while)\b', line)) else line
             is_series_context = bool(re.search(
                 r'df\[|\.rolling\b|\.shift\b|\.ewm\b|\.cumsum\b|\.pct_change\b|'
                 r'\b(?:long_entry|short_entry|uptrend|downtrend)\b(?!\s*\[)|'
                 r'\b\w+_entry\s*[=&|]|\b\w+_filter\s*[=&|]|\b\w+_signal\s*[=&|]|'
                 r'\b\w+_break\s*[=&|]|\b\w+_cross\s*[=&|]',
-                line
+                check_expr
             ))
             if is_series_context:
                 return (f'line {i}: uses Python "and"/"or" between expressions (use "&" and "|" with parentheses)', code)
@@ -7403,7 +7413,7 @@ THESIS (DO NOT CHANGE):
                 # so archetype=='pair' here means the code truly needs a second leg.
                 # Without instrument2 it always aborts at 'No valid data' — skip and
                 # regenerate instead of wasting a full validation.
-                if candidate['archetype'] == 'pair' and not str(candidate.get('instrument2', '')).strip():
+                if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2')):
                     _i2 = _infer_instrument2(
                         (candidate.get('rationale', '') or '') + ' ' + (candidate.get('code', '') or ''),
                         instrument)

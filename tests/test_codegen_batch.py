@@ -121,18 +121,20 @@ def test_validate_code_preserves_scalar_loops_and_still_catches_series_misuse():
         "    in_pos = False\n"
         "    for i in range(len(close)):\n"
         "        enter_ok = not in_pos and long_entry[i] and trend_ok[i]\n"
+        "        long_signal = (not in_pos) and (long_entry[i]) and (trend_ok[i])\n"
         "        if (not in_pos) and (long_entry[i]) and (trend_ok[i]):\n"
         "            in_pos = True\n"
         "            pos[i] = 1\n"
-        "        elif(in_pos == True and not trend_ok[i] and enter_ok):\n"
+        "        elif(in_pos == True and not trend_ok[i] and enter_ok and long_signal):\n"
         "            in_pos = False\n"
         "    return pd.Series(pos, index=df.index)\n"
     )
     err, cleaned = ar._validate_code(valid_loop)
     assert err is None
     assert 'enter_ok = not in_pos and long_entry[i] and trend_ok[i]' in cleaned
+    assert 'long_signal = (not in_pos) and (long_entry[i]) and (trend_ok[i])' in cleaned
     assert 'if (not in_pos) and (long_entry[i]) and (trend_ok[i]):' in cleaned
-    assert 'elif(in_pos == True and not trend_ok[i] and enter_ok):' in cleaned
+    assert 'elif(in_pos == True and not trend_ok[i] and enter_ok and long_signal):' in cleaned
 
     for bad_if in (
         "    if long_entry and params['use_filter']:\n        pass\n",

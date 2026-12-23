@@ -203,7 +203,9 @@ def _infer_archetype(code: str, declared: str = "standard",
     if "close_leg2" in refs:
         return "pair"
     if "spread" in refs:
-        has_i2 = isinstance(instrument2, str) and bool(instrument2.strip())
+        has_i2 = (isinstance(instrument2, str)
+                  and bool(instrument2.strip())
+                  and instrument2.strip().lower() not in ("none", "null", "n/a"))
         return "pair" if (declared == "pair" or has_i2) else "spread"
     return declared or "standard"
 
