@@ -122,6 +122,9 @@ _RE_FAIL_TIMEOUT_GRID = re.compile(
 _RE_FAIL_TIMEOUT_WF = re.compile(
     r"^Strategy\s+timed\s+out\s+during\s+walk-forward", _RE_FLAGS
 )
+_RE_FAIL_TIMEOUT_REMOTE = re.compile(
+    r"^Strategy\s+timed\s+out\s+on\s+remote\s+worker", _RE_FLAGS
+)
 _RE_FAIL_CODE_ERROR = re.compile(r"^Code\s+error", _RE_FLAGS)
 
 # Window / edge-count gates
@@ -281,7 +284,7 @@ def classify(new_status: str, reason: str) -> str:
         if _RE_FAIL_WF.match(r) or _RE_FAIL_WF_GT.match(r):
             return GATE_FAIL_WF
 
-        if _RE_FAIL_TIMEOUT_GRID.match(r):
+        if _RE_FAIL_TIMEOUT_GRID.match(r) or _RE_FAIL_TIMEOUT_REMOTE.match(r):
             return CODE_TIMEOUT
 
         if _RE_FAIL_CODE_ERROR.match(r):

@@ -6463,8 +6463,10 @@ class AutoResearcher:
     def _remote_validate_call(self, candidate: Dict,
                               expected_hash: Optional[str] = None):
         """POST pure validation request to ds81 worker. Returns payload or None."""
+        import urllib.error
+        import urllib.request
+        target_hash = expected_hash if expected_hash is not None else pu.validator_hash()
         try:
-            import urllib.request
             headers = {'Content-Type': 'application/json'}
             if DS81_WORKER_TOKEN:
                 headers['X-Worker-Token'] = DS81_WORKER_TOKEN
@@ -6480,7 +6482,6 @@ class AutoResearcher:
             if not isinstance(data, dict) or 'passed' not in data:
                 print(f"  [Remote] malformed worker response", flush=True)
                 return None
-            target_hash = expected_hash if expected_hash is not None else pu.validator_hash()
             got_hash = data.get('validator_hash')
             if got_hash != target_hash:
                 print(f"  [Remote] validator_hash mismatch "
@@ -6488,6 +6489,47 @@ class AutoResearcher:
                       f"falling back locally", flush=True)
                 return None
             return data
+        except urllib.error.HTTPError as e:
+            try:
+                if e.code == 504:
+                    try:
+                        raw_err = e.read(65536).decode('utf-8', errors='replace')
+                        body = json.loads(raw_err)
+                    except Exception:
+                        body = None
+                    sid = candidate.get('strategy_id')
+                    err_str = body.get('error').strip()[:300] if (
+                        isinstance(body, dict) and isinstance(body.get('error'), str)
+                    ) else ''
+                    if isinstance(body, dict) and body.get('timeout') is True and err_str and sid:
+                        got_hash = body.get('validator_hash')
+                        if got_hash != target_hash:
+                            print(f"  [Remote] timeout validator_hash mismatch "
+                                  f"(worker={got_hash!r} vs local={target_hash!r}) — "
+                                  f"falling back locally", flush=True)
+                            return None
+                        msg = f"FAIL: Strategy timed out on remote worker ({err_str})"
+                        print(f"  [Remote] worker killed hung candidate ({err_str}) — "
+                              f"recording timeout failure without local retry", flush=True)
+                        return {
+                            'passed': False,
+                            'message': msg,
+                            'validator_hash': target_hash,
+                            'events': {
+                                'validation': [{
+                                    'args': [sid, {}, 0.0, 0.0, 0.0, msg],
+                                    'kwargs': {},
+                                }],
+                                'trials': [],
+                            },
+                        }
+                print(f"  [Remote] unavailable/failed ({e}) — falling back locally", flush=True)
+                return None
+            finally:
+                try:
+                    e.close()
+                except Exception:
+                    pass
         except Exception as e:
             print(f"  [Remote] unavailable/failed ({e}) — falling back locally", flush=True)
             return None

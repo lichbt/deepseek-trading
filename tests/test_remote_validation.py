@@ -414,6 +414,8 @@ def test_worker_subprocess_timeout_kills_process_group_and_returns_504(tmp_path,
         resp = conn.getresponse()
         payload = json.loads(resp.read().decode('utf-8'))
         assert resp.status == 504
+        assert payload['timeout'] is True
+        assert payload['validator_hash'] == PU.validator_hash()
         assert 'timeout' in payload['error'].lower()
         assert len(spawned) == 1
         assert spawned[0].poll() is not None
@@ -429,6 +431,69 @@ def test_worker_subprocess_timeout_kills_process_group_and_returns_504(tmp_path,
         conn.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_remote_validate_call_records_worker_504_timeout_without_local_fallback(monkeypatch):
+    """Worker HTTP 504 JSON timeout becomes a recorded CODE_TIMEOUT failure (no local retry);
+    non-worker HTML 504 or hash-mismatched 504 still falls back locally (returns None)."""
+    import io
+    import urllib.error
+    import meta_review as MR
+    import reason_codes as RC
+    import refine_codes as RFC
+
+    vhash = 'test_vhash_504'
+    researcher = AR.AutoResearcher.__new__(AR.AutoResearcher)
+
+    def _http_err(code, body_bytes):
+        return urllib.error.HTTPError(
+            'http://127.0.0.1:20229/validate', code, 'Gateway Timeout',
+            {}, io.BytesIO(body_bytes))
+
+    # 1. Genuine worker 504 timeout -> valid fail payload, classified as CODE_TIMEOUT / INFRA / code
+    worker_504 = json.dumps({
+        'error': 'validation subprocess exceeded 540s timeout',
+        'timeout': True,
+        'validator_hash': vhash,
+    }).encode('utf-8')
+    monkeypatch.setattr('urllib.request.urlopen',
+                        lambda *a, **k: (_ for _ in ()).throw(_http_err(504, worker_504)))
+    cand = {'strategy_id': 's_hung_remote'}
+    out = researcher._remote_validate_call(cand, expected_hash=vhash)
+    assert out is not None and out['passed'] is False
+    V.verify_remote_payload(cand, out, expected_hash=vhash)
+    assert RC.classify('research_failed', out['message']) == RC.CODE_TIMEOUT
+    assert RFC.classify('research_failed', out['message']) == RFC.INFRA
+    assert MR._classify_gate(out['message']) == 'code'
+    assert MR._classify_gate('FAIL: Strategy timed out during grid search (infinite loop)') == 'code'
+
+    # 1b. Empty error string on 504 -> fall back locally (None)
+    empty_err_504 = json.dumps({
+        'error': '   ', 'timeout': True, 'validator_hash': vhash,
+    }).encode('utf-8')
+    monkeypatch.setattr('urllib.request.urlopen',
+                        lambda *a, **k: (_ for _ in ()).throw(_http_err(504, empty_err_504)))
+    assert researcher._remote_validate_call(cand, expected_hash=vhash) is None
+
+    # 2. Hash mismatch on 504 -> fall back locally (None)
+    stale_504 = json.dumps({
+        'error': 'validation subprocess exceeded 540s timeout',
+        'timeout': True,
+        'validator_hash': 'different_hash',
+    }).encode('utf-8')
+    monkeypatch.setattr('urllib.request.urlopen',
+                        lambda *a, **k: (_ for _ in ()).throw(_http_err(504, stale_504)))
+    assert researcher._remote_validate_call(cand, expected_hash=vhash) is None
+
+    # 3. Non-worker proxy HTML 504 -> fall back locally (None)
+    monkeypatch.setattr('urllib.request.urlopen',
+                        lambda *a, **k: (_ for _ in ()).throw(_http_err(504, b'<html>504</html>')))
+    assert researcher._remote_validate_call(cand, expected_hash=vhash) is None
+
+    # 4. Worker 500 error -> fall back locally (None)
+    monkeypatch.setattr('urllib.request.urlopen',
+                        lambda *a, **k: (_ for _ in ()).throw(_http_err(500, b'{"error":"boom"}')))
+    assert researcher._remote_validate_call(cand, expected_hash=vhash) is None
 
 
 def test_read_tail_bytes_truncates_large_log(tmp_path):
