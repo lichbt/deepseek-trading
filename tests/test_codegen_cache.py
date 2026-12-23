@@ -95,3 +95,12 @@ def test_codegen_lists_calendar_archetype_and_dow_mapping():
         assert col in static, f'calendar column {col} missing from codegen.md'
     assert '6=Mon' in static
     assert '0=Mon..4=Fri' not in static
+
+
+def test_codegen_lists_all_macro_columns():
+    """codegen.md must list every live macro_fetcher column so codegen does not
+    treat universal curve or foreign series as unavailable."""
+    from macro_fetcher import ALL_MACRO_COLS
+    _spec, static = ar._split_codegen_template()
+    for col in sorted(ALL_MACRO_COLS):
+        assert col in static, f'macro column {col} missing from codegen.md'

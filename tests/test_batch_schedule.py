@@ -206,6 +206,38 @@ class TestRotationAliasing:
                if c.startswith(ar._NNFX_CONSTRAINT[:40])}
         assert tfs == {'D'}, tfs
 
+    def test_detectors_are_not_welded_and_respect_standard_constraints(self):
+        """Each detector-bearing bucket must visit all 7 detectors across batches,
+        and standard constraints must never receive contradictory detectors."""
+        import steering
+        pool = list(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
+        seen = {'MACRO': set(), 'PAIR': set(), 'ASSET': set()}
+        std_dets = {j: set() for j in range(len(ar._STANDARD_CONSTRAINTS))}
+        for b in range(21):
+            sch = ar._build_batch_schedule(
+                pool, 31, pool_offset=b, exploit_pool=[], exploit_offset=1,
+                steer=steering.Steering(),
+                academic_offset=0, creative_offset=b * 3, macro_offset=b * 3,
+                pair_offset=b * 3, nnfx_offset=0, calendar_offset=0,
+                gap_offset=0, wild_offset=0, event_offset=0)
+            for _inst, c, w, _i, det, _tf in sch:
+                lab = ar._slot_label(c, w)
+                if lab in seen:
+                    seen[lab].add(det)
+                elif lab.startswith('CREATIVE['):
+                    j = int(lab[len('CREATIVE['):-1])
+                    std_dets[j].add(det)
+        for fam, dets in seen.items():
+            assert dets == set(ar._REGIME_DETECTORS), (fam, dets)
+        # STANDARD_1 bans autocorrelation; STANDARD_5 reads vol state in entry;
+        # STANDARD_6 and STANDARD_8 dictate their own filter contract.
+        assert all('autocorrelation' not in d.lower() for d in std_dets[1] if d)
+        assert len(std_dets[1]) == len(ar._REGIME_DETECTORS) - 1
+        assert all('realized volatility' not in d.lower() for d in std_dets[5] if d)
+        assert len(std_dets[5]) == len(ar._REGIME_DETECTORS) - 1
+        assert std_dets[6] == {None}
+        assert std_dets[8] == {None}
+
 
 class TestSlotLabel:
     """The run loop recomputed its log label from the iteration number, which is
@@ -715,7 +747,13 @@ class TestAssetInstrumentOwnership:
 
     def test_menu_has_no_hour_window_because_the_slot_is_daily(self):
         # 738/738 ASSET generations are D bars and a daily bar is stamped at
-        # 21:00/22:00 UTC, so an "hour 13-15 UTC" concept selects nothing.
-        for inst, concepts in ar._ASSET_MODE_CONCEPTS.items():
+        # 21:00/22:00 UTC, so an hour/intraday concept or invalid .dt.day_of_month
+        # attribute selects nothing or raises AttributeError.
+        for inst, concepts in ar._ASSET_MODE_CONCEPTS_V2.items():
             assert concepts, inst
-            assert all('intraday only' not in c for c in concepts), (inst, concepts)
+            for c in concepts:
+                lc = c.lower()
+                assert 'hour' not in lc, (inst, c)
+                assert 'intraday' not in lc, (inst, c)
+                assert 'day_of_month' not in lc, (inst, c)
+                assert '{4,5}' not in lc, (inst, c)

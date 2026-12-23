@@ -9,7 +9,7 @@ NNFX MODE: design a lean No Nonsense Forex strategy with TWO mandatory independe
 
 2. CONFIRMATION — one independent momentum family: Fisher transform, ROC, CCI, Stochastic, or Awesome Oscillator. It must not derive from the baseline family. DO NOT default to MACD.
 
-3. OPTIONAL VOLATILITY/STRUCTURE FILTER — only when it does not starve entries: Bollinger-width percentile, realized-volatility percentile, or ATR percentile. Do not require this fourth gate.
+3. OPTIONAL VOLATILITY/STRUCTURE FILTER — only when it does not starve entries: Bollinger-width vs its 60-bar median, realized-volatility vs its 60-bar median, or ATR vs its 60-bar median. Do not require this fourth gate; when omitted or pinned to `none`, set `filter_condition` to `"None — intentionally ungated per slot pin"`.
 
 EXIT — baseline cross or confirmation reversal. The validator owns the ATR stop through `compute_returns_with_stop`; generated code MUST NOT implement ATR/Chandelier trailing-stop state, per-bar position loops, or entry-price tracking.
 
@@ -31,8 +31,7 @@ enough trades for walk-forward testing.
   slope, or Kijun-Sen. Rotate families instead of repeating Kijun.
 - **Confirmation**: Fisher transform, ROC, CCI, Stochastic, or Awesome
   Oscillator. It must measure momentum independently from the baseline.
-- **Optional regime filter**: Bollinger bandwidth percentile, realized-volatility
-  percentile, or ATR percentile. Omit it when it starves signals.
+- **Optional regime filter**: Bollinger bandwidth vs its 60-bar median, realized-volatility vs its 60-bar median, or ATR vs its 60-bar median. Omit it when it starves signals.
 - **Exit**: baseline cross or confirmation reversal. The validator applies the
   common ATR stop model; generated signal code stays stateless and vectorized.
 

@@ -9,7 +9,7 @@ The `rationale` field MUST begin with the literal prefix `ACADEMIC(<anomaly name
 
 SINGLE INSTRUMENT ONLY — there is no cross-section here. Every strategy trades ONE instrument's own history, so cross-sectional forms are impossible: do NOT propose ranking a universe, sorting deciles, long-short baskets, betting-against-beta across names, or per-name earnings drift. Implement the TIME-SERIES form of the anomaly on this instrument.
 
-If the assigned anomaly is driven by macro data (carry, value/PPP, policy divergence, real yields), you MUST reference one or more of these EXACT macro columns, which are the ONLY ones available for {instrument}: {cols}. Do NOT invent a column name outside that list — it will not be injected and the strategy will fail. Declare this a macro-archetype strategy when you use them. Macro values arrive with real-world PUBLICATION lags (daily rates/yields ~1 day, dollar index ~1 week, CPI and monthly series ~6 weeks), so design around persistent conditions and slow-moving differentials, never same-day reactions. If the anomaly is price-based (momentum, reversal, breakout, volatility), use OHLC only and declare a standard-archetype strategy.
+If the assigned anomaly is driven by macro data (carry, value/PPP, policy divergence, real yields), you MUST reference one or more of these EXACT macro columns, which are the ONLY ones available for {instrument}: {cols}. Do NOT invent a column name outside that list — it will not be injected and the strategy will fail. Declare this a macro-archetype strategy when you use them. Macro values arrive with real-world PUBLICATION lags (daily rates/yields ~1 day, dollar index ~1 week, CPI and monthly series ~6 weeks), so design around persistent conditions and slow-moving differentials, never same-day reactions. For turn-of-month calendar anomalies, use the calendar columns (`turn_of_month`/`tdom`/`tdom_left`) and declare a calendar-archetype strategy. If the anomaly is price-based (momentum, reversal, breakout, volatility), use OHLC only and declare a standard-archetype strategy.
 
 The published version of an anomaly is a starting point, not the strategy: state the regime dependency the literature documents and encode it as the `filter_condition`. Prefer a two-sided edge — the time-series form of most of these anomalies flips sign, and a one-sided long-only version of a drifting instrument is a beta harvest, not the anomaly.
 
@@ -40,35 +40,26 @@ as a realized-vol term-structure proxy, never as implied-minus-realized.
 
 Each slot is assigned one of these, in order:
 
-- **Time-series momentum (12-1)** — a positive trailing return over ~12 months
-  excluding the most recent month predicts continuation; documented across futures
-  and FX (Moskowitz–Ooi–Pedersen). Decays in choppy, mean-reverting regimes.
-- **Short-term reversal** — 1–5 bar overreaction to liquidity shocks reverts.
-  Strongest after high-volume or high-range bars; it inverts during strong trends.
-- **Long-term reversal** — multi-year overextension corrects (De Bondt–Thaler).
-  Needs a long lookback; on daily bars this is a very slow filter, prefer weekly.
-- **FX carry** — high-rate currencies earn a premium as compensation for crash
-  risk. Requires a rate differential from the macro columns; it unwinds sharply in
-  risk-off, so a volatility gate is part of the anomaly, not an addition.
-- **Real-exchange-rate value (PPP deviation)** — currencies far from purchasing-
-  power parity mean-revert over long horizons. Slow, and the mechanism is the
-  deviation itself, not price momentum.
-- **Monetary-policy divergence** — a widening policy-rate or real-yield gap drives
-  a persistent directional flow. Publication-lagged, so it is a *condition*, not an
-  event trade.
-- **Low-volatility effect (time-series form)** — risk-adjusted returns are better
-  when realized volatility is low; leverage constraints keep the effect alive.
-  Expressed as exposure gated on a volatility percentile.
-- **Volatility risk premium proxy** — the term structure of *realized* volatility
-  (short-window vs long-window) carries information about compensation for variance
-  risk. No options data exists here, so this is a proxy and should be described as
-  one.
-- **Turn-of-the-month flow** — institutional rebalancing concentrates returns
-  around month boundaries. Day-resolution; overlaps the calendar category, so it
-  must be justified as flow, not fitted to a specific day.
-- **Time-series breakout / managed futures** — the trend-following premium: a
-  breakout of an N-bar range persists. The oldest documented form, and the one most
-  likely to have decayed — say so and gate it.
+- **Time-series momentum (12-1)** — trailing ~12m return ex-last-month predicts
+  continuation (Moskowitz–Ooi–Pedersen). Decays in choppy regimes.
+- **Short-term reversal** — 1–5 bar liquidity overreaction reverts; inverts in
+  strong trends.
+- **FX carry** — high-rate currencies earn a crash-risk premium. Needs a macro
+  rate/yield differential and a volatility gate for risk-off unwinds.
+- **Time-series breakout / managed futures** — N-bar range breakouts persist.
+  Oldest documented form and most likely decayed — state so and gate it.
+- **Real-exchange-rate value (PPP deviation)** — currencies far from PPP
+  mean-revert over long horizons; slow state, not price momentum.
+- **Low-volatility effect (time-series form)** — risk-adjusted returns improve
+  in low-vol regimes (leverage constraints); gate exposure on vol level.
+- **Monetary-policy divergence** — widening policy-rate/real-yield gap drives
+  persistent flow; publication-lagged, so a slow state, not an event trade.
+- **Volatility risk premium proxy** — short-vs-long *realized* vol term
+  structure proxies variance-risk compensation (no options data exists here).
+- **Long-term reversal** — multi-year overextension corrects (De Bondt–Thaler);
+  weekly-pinned (active only when `W` is in `timeframe_rotation`).
+- **Turn-of-the-month flow** — institutional rebalancing around month
+  boundaries (`turn_of_month`/`tdom`/`tdom_left`, `archetype="calendar"`).
 
 ### ⚠ The failure mode this category actually hits
 
@@ -85,7 +76,7 @@ often inside that window:
 - ❌ entry = "12-month return positive", filter = "vol below median" → two slow
   selective conditions multiplied together → nothing fires.
 - ✅ filter = "12-month return excluding the last month is positive" (the anomaly),
-  entry = "pull-back to the 20-bar low, both directions" (fires often), exit = a
+  entry = "pull-back below the prior 20-bar low, both directions" (fires often), exit = a
   mechanism reading the same quantity.
 
 The same shape applies to long-term reversal, PPP value and policy divergence.

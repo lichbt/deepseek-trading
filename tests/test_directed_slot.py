@@ -79,7 +79,6 @@ def test_no_forced_family_loses_a_slot(monkeypatch, steer):
     assert after.count('directed') == 2
     assert after.count('creative') == before.count('creative') - 2
     # and every non-creative slot is untouched, position by position
-    base = _render.__wrapped__ if hasattr(_render, '__wrapped__') else None
     for k, (b, a) in enumerate(zip(before, after)):
         if b in ('forced', 'wild'):
             assert a == b, f'slot {k} changed from {b} to {a}'

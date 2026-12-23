@@ -7,7 +7,7 @@ MACRO MODE: build a strategy whose edge IS a macro relationship. entry_condition
 
 ASSIGNED DRIVER (build the edge on THIS, not a default): {driver}
 
-Use home+US columns TOGETHER for a differential (never one side); for curve/term structure use us10y2y or us10y-us2y and trade the spread's TURN. Two-sided (long AND short) — one-sided macro→LONG is beta and is rejected.
+For differential/divergence drivers, use home+US columns TOGETHER (never one side); for US-only level/curve drivers, use the assigned US series; for curve/term structure use us10y2y or us10y-us2y and trade the spread's TURN. Two-sided (long AND short) — one-sided macro→LONG is beta and is rejected.
 
 ## GUIDANCE
 

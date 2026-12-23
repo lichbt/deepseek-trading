@@ -3,7 +3,7 @@
 
 ## CONSTRAINT
 
-CALENDAR/SEASONAL: design a TWO-SIDED edge from a dated institutional flow with a NAMED origin (month-end index/pension rebalancing, turn-of-month retirement inflows, options-expiry positioning, day-of-week liquidity). Build it from the calendar columns (dow, cal_month, tdom, tdom_left, turn_of_month) — NOT df.index. Name the flow and a falsifiable window; do NOT fish for the best weekday. The calendar window is the ENTRY trigger. The filter_condition MUST add a SEPARATE price/volatility regime condition (e.g. realized vol vs its median, ATR-vs-median, trend strength) — restating the entry's calendar window as the filter is a redundant gate and is REJECTED. You MAY repeat the window as ONE conjunct provided a real gate sits beside it (`turn_of_month==1 AND realized_vol > median`). Aim for balanced long/short occurrence. If you use a weekday, the mapping is the bar's OPEN stamp — `6`=Mon, `0`=Tue, `1`=Wed, `2`=Thu, `3`=Fri — and `4`/`5` are EMPTY on FX/index/metals (measured 2019 H1: `4` → 0-5 bars, `5` → 0), so a `dow==4` "Friday" condition fires zero times; prefer `tdom`/`turn_of_month` for dated flows.
+CALENDAR/SEASONAL: design a TWO-SIDED edge from a dated institutional flow with a NAMED origin (month-end index/pension rebalancing, turn-of-month retirement inflows, options-expiry positioning, futures roll, or multi-month seasonality). Build it from the calendar columns (dow, cal_month, tdom, tdom_left, turn_of_month) — NOT df.index. Name the flow and a falsifiable window; do NOT fish for the best weekday. The calendar window is the ENTRY trigger. The filter_condition MUST add a SEPARATE price/volatility regime condition (e.g. realized vol vs its median, ATR-vs-median, trend strength) — restating the entry's calendar window as the filter is a redundant gate and is REJECTED. You MAY repeat the window as ONE conjunct provided a real gate sits beside it (`turn_of_month==1 AND realized_vol > median`). Aim for balanced long/short occurrence (the validator hard-rejects calendar strategies whose minor side is <20% of active bars). If you use a weekday, the mapping is the bar's OPEN stamp — `6`=Mon, `0`=Tue, `1`=Wed, `2`=Thu, `3`=Fri — and `4`/`5` are EMPTY on FX/index/metals (measured 2019 H1: `4` → 0-5 bars, `5` → 0), so a `dow==4` "Friday" condition fires zero times; prefer `tdom`/`turn_of_month` for dated flows.
 
 ## GUIDANCE
 
@@ -23,7 +23,7 @@ Columns added (every instrument, daily):
 
 Use it when the edge is a **dated institutional flow with a named origin** —
 month-end index/pension rebalancing, turn-of-month retirement inflows,
-options-expiry positioning, day-of-week liquidity patterns. The code generator
+options-expiry positioning, futures roll, or multi-month seasonality. The code generator
 sets `archetype: "calendar"` so the columns are present.
 
 Calendar edges admit genuinely *two-sided* design and are *regime-independent*
@@ -41,4 +41,5 @@ flow generalise: **turn-of-month / month-end rebalancing** (`turn_of_month`,
 `tdom_left<=1`) beats "day X of week" every time. If you can't name the flow and
 why it recurs, don't propose it. **Worked example:** entry LONG `turn_of_month==1`
 (pension inflow window) / SHORT `tdom==1 & prev-month-return<0` (rebalancing sells
-into the new month), gated by a vol-regime filter, exit after 2 bars.
+into the new month), gated by a vol-regime filter, exit when close crosses back
+across its 5-bar SMA or after 3 bars.

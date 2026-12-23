@@ -134,12 +134,17 @@ def _isolate_rotation_counters(tmp_path_factory):
         yield
         return
     d = tmp_path_factory.mktemp('rotation')
-    names = ('_ACADEMIC_ROTATION_FILE', '_CREATIVE_ROTATION_FILE',
-             '_MACRO_ROTATION_FILE', '_EXPLOIT_ROTATION_FILE')
+    names = (
+        '_ACADEMIC_ROTATION_FILE', '_CREATIVE_ROTATION_FILE',
+        '_MACRO_ROTATION_FILE', '_EXPLOIT_ROTATION_FILE',
+        '_PAIR_TF_FILE', '_NNFX_ROTATION_FILE',
+        '_CALENDAR_ROTATION_FILE', '_GAP_ROTATION_FILE',
+        '_WILD_ROTATION_FILE', '_EVENT_ROTATION_FILE',
+    )
     saved = {n: getattr(ar, n, None) for n in names}
     for n in names:
         if saved[n] is not None:
-            setattr(ar, n, d / ('.' + n.replace('_ROTATION_FILE', '').lower() + '_rotation'))
+            setattr(ar, n, d / ('.' + n.strip('_').lower()))
     yield
     for n, v in saved.items():
         if v is not None:
