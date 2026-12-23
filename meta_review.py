@@ -336,16 +336,20 @@ Recent failed rationales:
 Current directive:
 {current_directive}
 
+Scheduler allocation for the NEXT batch (fixed in Python BEFORE the thesis model sees any slot — steering.md bucket_weights + saturation):
+{scheduler_slots}
+
 Generate 3 new bullet points (under 100 chars each) for research focus. Base them on the OVERALL picture above: push toward families/instruments that survive or near-miss, away from those dying at the IS gate. Coarse direction only.
 
-THREE HARD RULES for these bullets:
+FOUR HARD RULES for these bullets:
 
 1. Do NOT prescribe a TIMEFRAME. Timeframe is chosen in Python by the scheduler BEFORE the thesis model is ever called, from the rotation in steering.md — a directive cannot move it, so timeframe advice is inert to the pipeline and misleading to the humans reading it. Say it in steering.md or not at all. (The same applies to instrument SELECTION: name instruments only as context for a mechanism, never as "generate more X".)
 
 2. Do NOT infer from a difference this window cannot resolve. The bracketed baselines above give the all-time rate and the number of passes this window could even show — where that expected number is below ~1, a '0 passed' is what the base rate predicts and is NOT evidence the timeframe or family is broken. Only claim something has stopped working when the window is large enough to have seen it work.
 
 Advise on MECHANISM and DESIGN — the things a thesis prompt can actually change.
-3. Jev signals are EVIDENCE, not instructions. Base the research DIRECTION on them, but never tell the pipeline to hand-craft strategies, to retire or switch the generator, or to change process -- the only lever here is which mechanism the next theses try."""
+3. Jev signals are EVIDENCE, not instructions. Base the research DIRECTION on them, but never tell the pipeline to hand-craft strategies, to retire or switch the generator, or to change process -- the only lever here is which mechanism the next theses try.
+4. Do NOT prescribe FAMILY/BUCKET ALLOCATION ("push the MACRO slot", "generate MORE event", "cut pair slots"). Family shares are fixed in Python by steering.md bucket_weights + saturation before the thesis model is called; the Scheduler allocation block above is fixed for the next batch. Advise on MECHANISM and DESIGN inside whatever slot the model is given — never on which family gets more slots."""
 
 
 # ============================================================================
@@ -978,6 +982,35 @@ def _measured_feature_block(days: int = 14) -> str:
         return ''
 
 
+def _scheduler_slots_block() -> str:
+    """Current effective bucket allocation for the directive prompt.
+
+    Fail-soft: steering.md / saturation.json may be missing or malformed; the
+    directive still needs to render with a placeholder rather than crash.
+    """
+    try:
+        import steering
+        s = steering.load()
+        ew = steering.effective_weights(s)
+        weights = ', '.join(
+            f"{b}={ew[b]['effective']}"
+            + (f" (raw {ew[b]['raw']}/{ew[b]['divisor']})"
+               if ew[b]['divisor'] != 1 or ew[b]['effective'] != ew[b]['raw'] else '')
+            for b in steering.KNOWN_BUCKETS
+        )
+        try:
+            import auto_research as ar
+            from collections import Counter
+            deal = ar._weighted_deal(31, s.bucket_weights)
+            slots = ', '.join(f"{b}={n}" for b, n in Counter(deal).most_common())
+        except Exception:
+            slots = '(deal unavailable)'
+        return (f"  mode={s.bucket_weights_mode}; effective weights: {weights}\n"
+                f"  31-slot deal: {slots}")
+    except Exception as e:
+        return f"  (unavailable: {e})"
+
+
 def _build_llm_prompt(analysis: Dict, current_directive: Optional[str]) -> str:
     """Build the LLM prompt from analysis data."""
     total = analysis.get('total', 0)
@@ -1055,6 +1088,7 @@ def _build_llm_prompt(analysis: Dict, current_directive: Optional[str]) -> str:
         failed_rationales=failed_rationales,
         measured_features=(_measured_feature_block() or '  (unavailable)'),
         current_directive=current,
+        scheduler_slots=_scheduler_slots_block(),
     )
 
 
@@ -1511,7 +1545,10 @@ def apply_role_proposal(proposal_path: Optional[str] = None) -> bool:
 _MECH_BUCKETS = [
     ('calendar',      ['month-end', 'turn-of-month', 'day-of-week', 'seasonal', 'rebalanc', 'expiry', 'calendar', 'weekday']),
     ('cross-market',  ['cross-market', 'related instrument', 'divergence', ' vs ', 'spread between', 'lead-lag', 'inter-market', 'intermarket']),
-    ('event',         ['nfp', 'cpi release', 'fomc', 'central bank', 'announcement', 'surprise release', 'scheduled release', 'post-cpi', 'post-nfp']),
+    ('event',         ['nfp', 'cpi release', 'fomc', 'central bank', 'announcement',
+                       'surprise release', 'scheduled release', 'post-cpi', 'post-nfp',
+                       'high-impact', 'economic release', 'macro release', 'us release',
+                       'release calendar', 'event_window', 'days_to_event', 'scheduled us']),
     ('volatility',    ['volatil', 'squeeze', 'compress', 'vol regime', 'atr expansion', 'contraction before']),
     ('flow',          ['order flow', 'order-flow', 'liquidity', 'stop-hunt', 'imbalance', 'spread blow']),
     ('carry/macro',   ['carry', 'yield', 'rate differ', 'policy', 'dxy', ' cpi', 'real yield']),
@@ -1802,9 +1839,10 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
     # research directives, because this function rewrites the <!-- RESEARCH_PHASE --> block
     # that every thesis prompt splices in. Guarding here too covers the manual
     # `python meta_review.py` path, which bypasses the loop entirely.
-    if os.environ.get('AB_TEST_CHAIN', '').strip():
-        print('  FROZEN — AB_TEST_CHAIN is active; the research directives must not move '
-              'mid-experiment. No directive written.')
+    if (os.environ.get('AB_TEST_CHAIN', '').strip()
+            or os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1'):
+        print('  FROZEN — a generation A/B is active; the research directives must not '
+              'move mid-experiment. No directive written.')
         return ''
 
     # Saturation damp rides every meta-review, even when the directive itself is

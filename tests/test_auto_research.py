@@ -178,10 +178,15 @@ class TestCreativeConstraints:
 
     def test_the_batch_gets_three_different_event_windows(self):
         import re
+        import steering as _st
         sch = _live_schedule()
         events = [s for s in sch if ar._slot_label(s[1], s[2]) == 'EVENT']
-        assert len(events) == 3
-        assert len({re.search(r'WINDOW = (\S+?):', s[1]).group(1) for s in events}) == 3
+        expected = ar._weighted_deal(31, _st.load().bucket_weights).count('event')
+        assert len(events) == expected >= 1
+        # the persistent event walk spreads the pins across batches; a batch with
+        # fewer than three event slots can still repeat a window within the batch,
+        # so pin the distinctness only at allocation >= 3.
+        assert len({re.search(r'WINDOW = (\S+?):', s[1]).group(1) for s in events}) == min(3, expected)
         assert {s[5] for s in events} == {'D'}, 'event columns are day-resolution'
 
     def test_wild_mechanism_is_pinned_off_taxonomy(self):
@@ -195,6 +200,10 @@ class TestCreativeConstraints:
         assert len(ar._WILD_MECHANISMS) == 6
         assert len({n for n, _ in ar._WILD_MECHANISMS}) == 6
         assert len({p for _, p in ar._WILD_MECHANISMS}) == 6
+        # 2026-12-20: session-clock wild theses were ~78 generated with 4/78 IS>0
+        # and 0/78 WF>0.05; replaced with a daily-compatible path-asymmetry pin.
+        assert 'session-clock' not in {n for n, _ in ar._WILD_MECHANISMS}
+        assert 'path-asymmetry' in {n for n, _ in ar._WILD_MECHANISMS}
         # the wild charter survives — the pin narrows the mechanism, not the freedom
         for v in (0, 3, None, 'junk', -2):
             text = ar._wild_mode_for(v)
@@ -322,6 +331,13 @@ class TestCreativeConstraints:
         # the weekday-liquidity pin was removed: the category's own guidance says
         # plain day-of-week seasonals have the worst holdout durability.
         assert 'day-of-week-liquidity' not in fx
+        # 2026-12-20: last night's calendar slots starved 67% when the pin gave a
+        # single cal_month (6-month probe often misses that month). The pinned
+        # monthly-seasonality mechanism now demands a multi-month window.
+        ms = next(prose for name, _, prose in ar._CALENDAR_MECHANISMS
+                  if name == 'monthly-seasonality')
+        assert 'MULTI-MONTH' in ms and '2-4 month' in ms
+        assert 'NEVER a single' in ms
         # a currency pair is never asked for pension/index rebalancing
         assert not any('index-rebalanc' in p or 'quarterly' in p or 'expiry' in p for p in fx)
         assert 'futures-roll-or-expiry' in pins('WTICO_USD', 8)
@@ -385,6 +401,17 @@ class TestCreativeConstraints:
         vols = {re.search(r'VOLATILITY FILTER = (\S+)', ar._nnfx_mode_for(v)).group(1)
                 for v in range(len(ar._NNFX_COMBOS) * len(ar._NNFX_VOL_FILTERS))}
         assert vols == {v for v, _ in ar._NNFX_VOL_FILTERS}
+        # 2026-12-20: pinned vol filters starved 30-40% of NNFX slots vs 9% for
+        # 'none' (last night: 483 slots). 'none' must now cover at least half the
+        # rotation, and the confirmation pins may not demand rare outer extremes.
+        n_phases = len(ar._NNFX_COMBOS) * len(ar._NNFX_VOL_FILTERS)
+        none_count = sum(
+            1 for v in range(n_phases)
+            if 'VOLATILITY FILTER = none' in ar._nnfx_mode_for(v))
+        assert none_count * 2 >= n_phases
+        conf_text = ' '.join(prose for _, prose in ar._NNFX_CONFIRMATIONS)
+        assert 'only the outer 20% bands counting' not in conf_text
+        assert 'no fresh crossover required' in conf_text
 
     def test_nnfx_pinning_keeps_the_slot_label_and_fails_soft(self):
         # A pinned variant must still be recognisable as the nnfx slot: the
@@ -694,6 +721,18 @@ class TestAssetModeRotation:
                     f'event-tag column and produce 0 signals.'
                 )
 
+    def test_no_bare_weekday_bias_concepts(self):
+        """2026-12-20: last night's day_of_week asset theses were weak (16/80
+        IS>0, 5/80 IS>=0.3 vs 88/161 IS>0 for month/season concepts), so the
+        pure weekday-bias buckets were removed; EIA/NFP/meeting date patterns
+        stay because they name a real scheduled event."""
+        removed = ('Tuesday quiet-window', 'Friday Asian-data spillover',
+                   'RBNZ-meeting proxy')
+        for inst, concepts in ar._ASSET_MODE_CONCEPTS.items():
+            for c in concepts:
+                for r in removed:
+                    assert r not in c, (inst, c)
+
     def test_no_concept_references_known_fictitious_columns(self):
         """Explicit blocklist of columns the LLM previously invented when
         following loose asset hints (see audit in batch 092056)."""
@@ -993,6 +1032,19 @@ class TestExitMustCarryAMechanism:
 class TestValidateThesis:
     def test_valid_thesis_returns_none(self):
         assert ar._validate_thesis(_good_thesis()) is None
+
+    @pytest.mark.parametrize('cond', [
+        'cal_month == 12',
+        'cal_month == 4 and close > SMA(20)',
+        'cal_month in {11}',
+    ])
+    def test_single_month_calendar_gate_is_rejected(self, cond):
+        err = ar._validate_thesis(_good_thesis(entry_condition=cond))
+        assert err is not None and 'cal_month' in err, cond
+
+    def test_multi_month_calendar_window_passes(self):
+        t = _good_thesis(entry_condition='cal_month in {11,12,1} and close > SMA(20)')
+        assert ar._validate_thesis(t) is None
 
     def test_not_a_dict_rejected(self):
         err = ar._validate_thesis("not a dict")
@@ -2335,3 +2387,53 @@ class TestInstrumentDampingQuota:
 
     def test_single_call_without_a_counter_still_works(self):
         assert ar._pick_instrument(self.INSTR, 7, {'A': 2}) in self.INSTR
+
+class TestThesisQualityAB:
+    """2026-12-20: production A/B for the thesis-quality bundle. Alternating
+    batches on one DB/loop must build the legacy vs V2 constants in-process
+    (they were module-level before) and tag/ledger every candidate."""
+
+    def test_runtime_switch_rebuilds_all_affected_constants(self):
+        try:
+            ar._apply_thesis_quality_v2(False)
+            assert ar.THESIS_QUALITY_V2 is False
+            assert 'session-clock' in {n for n, _ in ar._WILD_MECHANISMS}
+            assert len(ar._NNFX_VOL_FILTERS) == 4
+            assert 'MULTI-MONTH' not in ar._CALENDAR_MECHANISMS[1][2]
+            assert 'Tuesday quiet-window' in ' '.join(ar._ASSET_MODE_CONCEPTS['USD_CHF'])
+            ar._apply_thesis_quality_v2(True)
+            assert ar.THESIS_QUALITY_V2 is True
+            assert 'path-asymmetry' in {n for n, _ in ar._WILD_MECHANISMS}
+            assert len(ar._NNFX_VOL_FILTERS) == 6
+            assert 'MULTI-MONTH' in ar._CALENDAR_MECHANISMS[1][2]
+            assert 'Month-start CHF' in ' '.join(ar._ASSET_MODE_CONCEPTS['USD_CHF'])
+        finally:
+            ar._apply_thesis_quality_v2(True)
+
+    def test_arm_alternates_control_challenger_and_writes_ledger(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ar, '_AB_DIR', tmp_path / '.ab_test')
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT', 'AB_TEST_NOVELTY_AVOID'):
+            monkeypatch.delenv(other, raising=False)
+        old_state = dict(ar._AB_STATE)
+        old_seed = ar._AB_PAIR_SEED
+        try:
+            a0 = ar._ab_thesis_quality_arm()
+            assert a0 and a0['arm'] == 'control' and a0['batch'] == 0
+            assert ar.THESIS_QUALITY_V2 is False
+            a1 = ar._ab_thesis_quality_arm()
+            assert a1 and a1['arm'] == 'challenger' and a1['batch'] == 1
+            assert ar.THESIS_QUALITY_V2 is True
+            assert a0['seed'] == a1['seed'] == 0
+            rows = [l for l in (tmp_path / '.ab_test' / 'ledger-thesis-quality.jsonl'
+                                ).read_text().splitlines() if l.strip()]
+            assert len(rows) == 2 and 'gen_sha' in rows[0]
+        finally:
+            ar._AB_STATE.clear(); ar._AB_STATE.update(old_state)
+            ar._AB_PAIR_SEED = old_seed
+            ar._apply_thesis_quality_v2(True)
+
+    def test_refuses_without_any_previous_arm_when_another_ab_is_active(self, monkeypatch):
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        monkeypatch.setenv('AB_TEST_CHAIN', 'thesis')
+        assert ar._ab_thesis_quality_arm() is None

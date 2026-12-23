@@ -704,6 +704,18 @@ class TestDirectiveWindowCalibration:
         assert 'D: 0/77 pass, 77% WF=0' in prompt
         assert 'all-time' not in prompt.split('Instrument breakdown')[0]
 
+    def test_prompt_shows_scheduler_allocation_and_forbids_bucket_prescription(self, monkeypatch):
+        # 2026-12-20: directives pushed MACRO slots while saturation had macro on
+        # 1 weight. The prompt now shows the fixed Python allocation and forbids
+        # prescribing family/bucket share.
+        monkeypatch.setattr(mr, '_tf_baselines', lambda: {})
+        prompt = mr._build_llm_prompt(self._analysis(), None)
+        assert 'Scheduler allocation for the NEXT batch' in prompt
+        assert 'mode=baseline' in prompt
+        assert '31-slot deal:' in prompt
+        assert 'Do NOT prescribe FAMILY/BUCKET ALLOCATION' in prompt
+        assert 'never on which family gets more slots' in prompt
+
 class TestSaturation:
     """Recent pass RATES drive the NEXT batch's category/instrument damping.
 
@@ -814,3 +826,17 @@ class TestSaturation:
         assert payload['bucket_divisor']['macro'] == 2
         assert payload['mechanism_divisor']           # recorded for phase 2
         assert payload['rows_in_window'] > payload['passes_in_window']
+
+class TestMechanismClassifierEvent:
+    """2026-12-20: last night's event theses said 'high-impact US releases' and
+    'scheduled US macro releases', neither matched the event keyword list, so the
+    diversity directive reported event <5% under-used and told the generator to
+    make MORE event theses — the weakest family in the same run."""
+
+    def test_event_release_wording_maps_to_event(self):
+        for r in (
+            'US high-impact releases compress NZD/USD positioning before the print',
+            'Into scheduled US macro releases (CPI, NFP, GDP) positioning compresses',
+            'Pre-release positioning compresses into a narrow range before high-impact US releases',
+        ):
+            assert mr._mechanism_of(r) == 'event', (r, mr._mechanism_of(r))

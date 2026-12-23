@@ -4,6 +4,7 @@ venv
 .env
 .env.*
 !.env.example
+!.env.zeabur.example
 .DS_Store
 __pycache__
 .pytest_cache
@@ -29,6 +30,11 @@ launchd
 .opencode
 graphify-out
 scratch
+.scratch
+.hermes-shared
+reports
+.auto-research-status.json
+.auto-research-status.txt
 
 # Generated analysis output. The Dockerfile is `COPY . .`, so anything not named
 # here SHIPS — and *.log alone does not cover these. They are inert (nothing

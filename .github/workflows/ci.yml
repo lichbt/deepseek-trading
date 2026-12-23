@@ -1,0 +1,38 @@
+name: Repo Hygiene
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Block forbidden or oversized tracked artifacts
+        run: |
+          set -euo pipefail
+          bad=0
+          while IFS= read -r f; do
+            case "$f" in
+              *.pkl|.hermes-shared/*|pipeline.db|pipeline.db.*|venv|venv/*|.venv/*|fix_runner_state.json|prop_guard_state*.json|.ctrader_tokens.json|.ab_test/*|reports/passed_sleeves.html|reports/book_snapshot.db|reports/book_state.json|.auto-research-status.*)
+                echo "::error file=$f::Forbidden runtime/scratch artifact tracked in git"
+                bad=1
+                ;;
+            esac
+            if [ -f "$f" ] && [ ! -L "$f" ]; then
+              sz=$(wc -c < "$f")
+              if [ "$sz" -gt 5242880 ]; then
+                echo "::error file=$f::Tracked file exceeds 5 MB (${sz} bytes)"
+                bad=1
+              fi
+            fi
+          done < <(git ls-files)
+          exit "$bad"
+
+      - name: Python syntax check
+        run: |
+          set -euo pipefail
+          python3 -m py_compile $(git ls-files '*.py')

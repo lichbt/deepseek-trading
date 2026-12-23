@@ -11,7 +11,7 @@ Marks live in the page's own localStorage (key `passed_done_v1`), never in the
 DB: moving strategies.status would also move the research loop's saturation
 divisor, and a review click must not do that. No server, no sidecar file — the
 static HTML is fully functional. Clear site data to un-review everything.
-Run: python scripts/passed_dashboard.py [--open] [--book-db PATH]
+Run: python scripts/passed_dashboard.py [--open] [--book-db PATH] [--state PATH]
 """
 import argparse
 import json
@@ -582,7 +582,15 @@ def main():
     ap.add_argument("--code-db", metavar="PATH",
                     help="full-history DB supplying code for sleeves the book DB lacks; "
                          "default: the --book-db snapshot, which carries the book's own code")
+    ap.add_argument("--state", metavar="PATH",
+                    help="portfolio_state.json supplying live book weights/membership "
+                         "(e.g. a copy of ds81's /srv/ctrader/data/portfolio_state.json); "
+                         "default: $BOOK_STATE or portfolio_state.json")
     args = ap.parse_args()
+    global STATE
+    state_path = args.state or os.getenv("BOOK_STATE")
+    if state_path:
+        STATE = Path(state_path)
     con = sqlite3.connect(DB)
     data = rows(con, with_bt=not args.no_backtest)
     book_path = args.book_db or os.getenv("BOOK_DB")
