@@ -48,10 +48,22 @@ ABS_LIMIT=7200      # 2 h absolute backstop
 # in-place truncate frees the space immediately and writing continues at EOF.
 LAUNCHD_LOG_CAP=$((500 * 1024 * 1024))   # 500 MB per file
 LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-14}"
+
+# Portable stat helpers: try GNU (-c) first because BSD stat rejects -c with no
+# stdout and falls through cleanly to -f, whereas GNU stat treats -f as
+# --file-system and prints multi-line filesystem info to stdout before exiting 1.
+file_mtime() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo "${2:-0}"
+}
+
+file_size() {
+    stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || echo 0
+}
+
 cap_launchd_logs() {
     for f in "$LOG_DIR/launchd_stdout.log" "$LOG_DIR/launchd_stderr.log"; do
         [ -f "$f" ] || continue
-        sz=$(stat -f %z "$f" 2>/dev/null || echo 0)
+        sz=$(file_size "$f")
         if [ "$sz" -gt "$LAUNCHD_LOG_CAP" ]; then
             : > "$f"
             echo "[$(date)] Capped $(basename "$f") (was $((sz/1024/1024)) MB)" >&2
@@ -93,6 +105,16 @@ collect_descendants() {
     done
 }
 
+pid_alive() {
+    kill -0 "$1" 2>/dev/null || return 1
+    local st
+    st=$(ps -o stat= -p "$1" 2>/dev/null | tr -d '[:space:]')
+    case "$st" in
+        ""|Z*) return 1 ;;
+    esac
+    return 0
+}
+
 kill_pid_tree() {
     local root_pid="$1"
     [ -n "$root_pid" ] || return 0
@@ -117,7 +139,7 @@ kill_pid_tree() {
         while [ "$waited" -lt 2 ]; do
             alive=0
             for p in $desc; do
-                if kill -0 "$p" 2>/dev/null; then
+                if pid_alive "$p"; then
                     alive=1
                     break
                 fi
@@ -133,7 +155,7 @@ kill_pid_tree() {
     kill "$root_pid" 2>/dev/null || true
     local waited=0
     while [ "$waited" -lt 2 ]; do
-        if ! kill -0 "$root_pid" 2>/dev/null; then
+        if ! pid_alive "$root_pid"; then
             break
         fi
         sleep 1
@@ -168,7 +190,7 @@ acquire_lock() {
         # Only reclaim an empty lock dir if it is genuinely old (>30s).
         local lock_mtime now
         now=$(date +%s)
-        lock_mtime=$(stat -f %m "$LOCKDIR" 2>/dev/null || stat -c %Y "$LOCKDIR" 2>/dev/null || echo "$now")
+        lock_mtime=$(file_mtime "$LOCKDIR" "$now")
         if [ $((now - lock_mtime)) -lt 30 ]; then
             echo "[$(date)] Lock initialization in progress — exiting duplicate." >&2
             return 1
@@ -185,7 +207,7 @@ acquire_lock() {
         # Clear an abandoned reclaim dir only if >30s old (e.g. SIGKILL mid-reclaim).
         local r_mtime r_now
         r_now=$(date +%s)
-        r_mtime=$(stat -f %m "$reclaim" 2>/dev/null || stat -c %Y "$reclaim" 2>/dev/null || echo "$r_now")
+        r_mtime=$(file_mtime "$reclaim" "$r_now")
         if [ $((r_now - r_mtime)) -lt 30 ] || ! rmdir "$reclaim" 2>/dev/null || ! mkdir "$reclaim" 2>/dev/null; then
             echo "[$(date)] Lock contention — exiting duplicate." >&2
             return 1
@@ -196,7 +218,7 @@ acquire_lock() {
     if [ -z "$existing_pid" ] && [ -d "$LOCKDIR" ]; then
         local lock_mtime2 now2
         now2=$(date +%s)
-        lock_mtime2=$(stat -f %m "$LOCKDIR" 2>/dev/null || stat -c %Y "$LOCKDIR" 2>/dev/null || echo "$now2")
+        lock_mtime2=$(file_mtime "$LOCKDIR" "$now2")
         if [ $((now2 - lock_mtime2)) -lt 30 ]; then
             echo "[$(date)] Lock initialization in progress — exiting duplicate." >&2
             rmdir "$reclaim" 2>/dev/null || true
@@ -311,7 +333,7 @@ while true; do
             wait "$SLEEP_PID" 2>/dev/null || break
             now=$(date +%s)
             if [ -f "$LOG_FILE" ]; then
-                last_mod=$(stat -f %m "$LOG_FILE" 2>/dev/null || echo "$batch_started")
+                last_mod=$(file_mtime "$LOG_FILE" "$batch_started")
                 if [ $((now - last_mod)) -gt "$STALE_LIMIT" ]; then
                     echo "[$(date)] Watchdog: no log output for ${STALE_LIMIT}s — batch hung, killing." | tee -a "$LOG_FILE"
                     kill_pid_tree "$BATCH_PID"

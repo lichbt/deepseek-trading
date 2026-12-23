@@ -927,7 +927,7 @@ def _ab_chain_arm() -> Optional[Dict[str, Any]]:
         print(f"  [A/B] IGNORED — AB_TEST_CHAIN={chain!r} is not one of "
               f"{sorted(_AB_CHAIN_VARS)}", flush=True)
         return None
-    if os.environ.get('AB_TEST_FINGERPRINT', '0') == '1':
+    if os.environ.get('AB_TEST_FINGERPRINT', '0').strip() == '1':
         print("  [A/B] REFUSING — AB_TEST_FINGERPRINT is also active; running two A/Bs "
               "at once confounds both. Disable one.", flush=True)
         return None
@@ -7674,7 +7674,7 @@ MANDATORY FIX:
                 meta_review.run_meta_review()
             except Exception as e:
                 print(f"  Meta-review error: {e}")
-        else:
+        elif meta_review is not None:
             print(f"\n[Meta-Review] skipped — {len(results['failed'])} failures "
                   f"< {META_REVIEW_MIN_FAILURES}")
 
@@ -7785,7 +7785,7 @@ def main():
     # A/B test: alternate the whole DATA-DRIVEN generation package per batch, so a
     # DRIVEN batch (fingerprint + exploit slots) is compared against a NORMAL batch
     # (the original pure-random rotation) interleaved over the same hours/instruments.
-    if os.environ.get('AB_TEST_FINGERPRINT', '0') == '1':
+    if os.environ.get('AB_TEST_FINGERPRINT', '0').strip() == '1':
         global FINGERPRINT_ENABLED, EXPLOIT_ENABLED
         arm = _ab_select_fingerprint_arm()        # True = DRIVEN, False = NORMAL baseline
         FINGERPRINT_ENABLED = arm

@@ -942,17 +942,29 @@ class TestMetaReviewHardening:
         env_file = tmp_path / '.env'
         env_file.write_text('ROLE_PROPOSAL=0\nCLEAN_ERA_START=2026-09-01\n')
         monkeypatch.setattr(mr, 'REPO', tmp_path)
-        monkeypatch.delenv('ROLE_PROPOSAL', raising=False)
-        monkeypatch.delenv('CLEAN_ERA_START', raising=False)
-        old_role = mr.ROLE_PROPOSAL_ENABLED
-        old_clean = mr.CLEAN_ERA_START
-        try:
-            mr._load_cli_env()
-            assert mr.ROLE_PROPOSAL_ENABLED is False
-            assert mr.CLEAN_ERA_START == '2026-09-01'
-        finally:
-            mr.ROLE_PROPOSAL_ENABLED = old_role
-            mr.CLEAN_ERA_START = old_clean
+        for var in (
+            'ROLE_PROPOSAL', 'CLEAN_ERA_START',
+            'STEER_FAMILIES_PATH', 'SATURATION_PATH', 'SATURATION_WINDOW_DAYS',
+            'JEV_CATEGORY_MAX', 'JEV_CATEGORY_LOG',
+        ):
+            monkeypatch.delenv(var, raising=False)
+        for attr in (
+            'ROLE_PROPOSAL_ENABLED', 'CLEAN_ERA_START',
+            'STEER_FAMILIES_PATH', 'SATURATION_PATH', 'SATURATION_WINDOW_DAYS',
+            'JEV_CATEGORY_MAX', 'JEV_CATEGORY_LOG',
+            'OPENROUTER_API_KEY', 'BYTEPLUS_BASE', 'BYTEPLUS_KEY',
+            'ALIBABA_BASE', 'ALIBABA_KEY', 'DEEPSEEK_BASE', 'DEEPSEEK_KEY',
+            'NINEROUTER_BASE', 'NINEROUTER_KEY',
+            'STEERING_MODELS', 'META_MODELS', 'META_MODEL', 'META_MODEL_FALLBACK',
+            'ROLE_MODELS', 'ROLE_MODEL',
+        ):
+            monkeypatch.setattr(mr, attr, getattr(mr, attr))
+
+        mr._load_cli_env()
+        assert mr.ROLE_PROPOSAL_ENABLED is False
+        assert mr.CLEAN_ERA_START == '2026-09-01'
+        assert mr.STEER_FAMILIES_PATH == tmp_path / '.auto-research-logs' / 'steer_families.json'
+        assert mr.SATURATION_PATH == tmp_path / '.auto-research-logs' / 'saturation.json'
 
     def test_exploit_pool_respects_avoid_instruments(self):
         import auto_research as ar
