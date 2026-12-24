@@ -5133,7 +5133,7 @@ def _ruff_error(code: str) -> str:
         return ''
     try:
         p = subprocess.run(
-            [exe, 'check', '--isolated', '--select', 'F,E9', '--ignore', 'F401',
+            [exe, 'check', '--isolated', '--select', 'F,E9', '--ignore', 'F401,F841',
              '--no-cache', '-'],
             input=code, text=True, capture_output=True, timeout=5,
         )
@@ -5165,13 +5165,33 @@ def _infer_archetype(code: str, declared: str = 'standard',
         return 'session'
     if refs & {'days_to_event', 'days_since_event', 'event_window'}:
         return 'news'
-    if 'close_leg2' in refs:
+    if 'close_leg2' in refs or re.search(r'\bdf\.close_leg2\b', code or ''):
         return 'pair'
-    if 'spread' in refs:
+    if 'spread' in refs or re.search(r'\bdf\.spread\b', code or ''):
         if declared == 'pair' or _parse_instrument2(instrument2):
             return 'pair'
         return 'spread'
+    # Pair injection only adds close_leg2 and spread. If the code references
+    # neither (e.g. a WILD single-series thesis mis-tagged as cross-market),
+    # do not leave it labeled 'pair' with a phantom second leg.
+    if declared == 'pair':
+        return 'standard'
     return declared or 'standard'
+
+
+def _reconcile_pair_metadata(candidate: dict) -> str:
+    """Infer archetype from candidate code and drop phantom pair instrument2."""
+    arch = _infer_archetype(
+        candidate.get('code', ''),
+        candidate.get('archetype', 'standard'),
+        instrument2=candidate.get('instrument2'),
+    )
+    candidate['archetype'] = arch
+    if arch != 'pair' and candidate.get('instrument2'):
+        dropped = candidate.pop('instrument2', None)
+        print(f"  ↳ code uses no second leg — cleared phantom instrument2={dropped} "
+              f"(archetype={arch})", flush=True)
+    return arch
 
 
 def _normalize_param_grid(candidate: dict) -> bool:
@@ -7496,9 +7516,9 @@ Examples:
   GOOD: sig = (long_entry) & (uptrend) & (vol_ok)  → correct"""
                     else:
                         fix_guidance = """BROKEN CODE (fix exactly the reported error, change nothing else):
-The code is linted with ruff (F/E9: syntax errors, undefined names, duplicate definitions,
-unused locals). Define every variable/name you use, fix the reported diagnostic directly,
-and keep the strategy logic identical."""
+The code is linted with ruff (F/E9 except F401/F841: syntax errors, undefined names,
+duplicate definitions). Define every variable/name you use, fix the reported diagnostic
+directly, and keep the strategy logic identical."""
 
                     fix_prompt = f"""The previous code had this error: {code_err}
 {broken_line_example}
@@ -7557,9 +7577,7 @@ THESIS (DO NOT CHANGE):
                 # Infer archetype from the code — the LLM's self-reported tag is
                 # unreliable, and a mis-tagged macro strategy skips macro
                 # injection and KeyErrors on us10y/fed_rate.
-                candidate['archetype'] = _infer_archetype(
-                    candidate['code'], candidate.get('archetype', 'standard'),
-                    instrument2=candidate.get('instrument2'))
+                _reconcile_pair_metadata(candidate)
                 # DEFINITIVE pair guard (code-level): the thesis text guard misses
                 # cases where the model describes a pair in PROSE ('nat gas / crude
                 # ratio') with a non-cross-market family, and code-gen then
@@ -7657,9 +7675,7 @@ MANDATORY FIX:
                         candidate['code'] = cleaned_code2
                         # Re-infer archetype from the regenerated code (the loose
                         # retry doesn't ask for it; the code is authoritative).
-                        candidate['archetype'] = _infer_archetype(
-                            candidate['code'], candidate.get('archetype', 'standard'),
-                            instrument2=candidate.get('instrument2'))
+                        _reconcile_pair_metadata(candidate)
                         if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2')):
                             _i2_retry = _infer_instrument2(
                                 (candidate.get('rationale', '') or '') + ' ' + (candidate.get('code', '') or ''),

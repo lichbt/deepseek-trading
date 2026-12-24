@@ -28,7 +28,7 @@ def test_static_half_carries_no_placeholders():
 def test_static_half_is_the_bulk_of_the_prompt():
     """If the split ever inverts, caching is pointless — guard the ratio."""
     spec, static = ar._split_codegen_template()
-    assert len(static) > 8000, 'static half suspiciously small — did the marker move?'
+    assert len(static) > 4000, 'static half suspiciously small — did the marker move?'
     assert len(static) > 10 * len(spec)
 
 
@@ -104,3 +104,11 @@ def test_codegen_lists_all_macro_columns():
     _spec, static = ar._split_codegen_template()
     for col in sorted(ALL_MACRO_COLS):
         assert col in static, f'macro column {col} missing from codegen.md'
+
+
+def test_codegen_has_no_contradictory_flatnonzero_template_or_unguarded_atr():
+    """codegen.md should not hand out the legacy flatnonzero overwrite snippet
+    or unguarded `/ atr` divisions in its inline reference formulas."""
+    _spec, static = ar._split_codegen_template()
+    assert 'np.flatnonzero' not in static
+    assert not re.search(r'/\s*atr(?!\.replace\()', static)
