@@ -303,3 +303,81 @@ class TestRedundantGateDeadlock:
             assert 'Forced slot (' not in head, (name, head)
             if name in ('calendar', 'event', 'gap', 'nnfx', 'pair', 'wild'):
                 assert 'DEALT' in head, (name, head)
+
+
+class TestCategoryHardening20261224:
+    """Regression pins for the 2026-12-24 14-day empirical category audit fixes."""
+
+    def test_list_fresh_columns_filters_stale_series(self, tmp_path):
+        import sqlite3
+        import pandas as pd
+        import macro_fetcher as mf
+
+        db = tmp_path / 'macro_data.db'
+        con = sqlite3.connect(str(db))
+        con.execute('CREATE TABLE fred_series (series_id TEXT, date TEXT, value REAL)')
+        fresh_dt = pd.Timestamp.now().strftime('%Y-%m-%d')
+        con.executemany(
+            'INSERT INTO fred_series VALUES (?, ?, ?)',
+            [
+                ('DGS10', fresh_dt, 4.2),
+                ('JPNCPIALLMINMEI', '2021-01-01', 100.0),
+                ('IRLTLT01JPM156N', '2025-01-01', 1.1),
+            ],
+        )
+        con.commit()
+        con.close()
+
+        fresh = mf.list_fresh_columns('USD_JPY', db_path=db)
+        assert 'us10y' in fresh
+        assert 'jp_cpi' not in fresh
+        assert 'jp10y' not in fresh
+
+        # Missing DB fails soft to all available columns
+        fallback = mf.list_fresh_columns('USD_JPY', db_path=tmp_path / 'missing.db')
+        assert fallback == mf.list_available_columns('USD_JPY')
+
+    def test_nnfx_vol_filter_alternates_none_per_visit_with_full_coverage(self):
+        import re
+        # Even visits get 'none', odd visits get a vol filter (no 20-visit starvation streak)
+        vols6 = [
+            re.search(r'VOLATILITY FILTER = (\S+)', ar._nnfx_mode_for(v)).group(1)
+            for v in range(6)
+        ]
+        assert vols6[0] == 'none' and vols6[2] == 'none' and vols6[4] == 'none'
+        assert all(vols6[i] != 'none' for i in (1, 3, 5))
+
+        # Full Cartesian coverage of all 20 combos x 6 vol filter phases = 120 visits
+        seen_pairs = set()
+        for v in range(len(ar._NNFX_COMBOS) * len(ar._NNFX_VOL_FILTERS)):
+            t = ar._nnfx_mode_for(v)
+            b = re.search(r'BASELINE = (\S+)', t).group(1)
+            c = re.search(r'CONFIRMATION = (\S+)', t).group(1)
+            vf = re.search(r'VOLATILITY FILTER = (\S+)', t).group(1)
+            seen_pairs.add((b, c, vf))
+        # 20 combos x 4 distinct vol labels (none + 3 filters) = 80 distinct triples
+        assert len(seen_pairs) == len(ar._NNFX_COMBOS) * len({v for v, _ in ar._NNFX_VOL_FILTERS})
+
+    def test_event_slot_routes_to_us_macro_instruments(self):
+        pool = list(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
+        sch = ar._build_batch_schedule(
+            pool, 62, 0, exploit_pool=[], exploit_offset=0, academic_offset=0
+        )
+        event_insts = [s[0] for s in sch if ar._slot_label(s[1], s[2]) == 'EVENT']
+        assert event_insts
+        assert all(inst in ar._EVENT_US_INSTRUMENTS for inst in event_insts), event_insts
+
+        # Fail-soft when a caller's pool has no US macro instruments
+        non_us = ['CN50_USD', 'CORN_USD', 'HK33_HKD']
+        sch2 = ar._build_batch_schedule(
+            non_us, 31, 0, exploit_pool=[], exploit_offset=0, academic_offset=0
+        )
+        assert any(ar._slot_label(s[1], s[2]) == 'EVENT' for s in sch2)
+
+    def test_wild_and_event_constraints_carry_audit_guards(self):
+        w = ar._wild_mode_for(0)
+        assert '<= 16' in w
+        assert 'H1' in w and 'H4' in w
+        e = ar._category_constraint('event')
+        assert 'compute_returns_with_stop' in e
+        assert 'atr_stop_mult' in e

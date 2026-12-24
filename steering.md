@@ -141,17 +141,17 @@ timeframe_rotation: [D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D]
 # H1 stays out for the same reason it was dropped: 0.019% honest-era.
 
 bucket_weights_mode: baseline  # baseline = saturation divides; target = final weights
-bucket_weights:                # equal baseline; saturation divides on top in baseline mode
-  macro: 4
-  pair: 4
-  standard: 4
-  event: 4
-  nnfx: 4
-  academic: 4
-  calendar: 4
-  wild: 4
-  gap: 4
-  asset: 4
+bucket_weights:                # evidence-weighted baseline (2026-12-24 14d audit, n=22,206); every bucket >= 2
+  macro: 6      # 0.37% 14d pass (5/1,345), 57.7% IS / 8.1% WF — keeps 3 slots even when /2 damped
+  pair: 5       # 0.23% 14d pass (6/2,636), 67.2% IS / 17.0% WF
+  gap: 4        # 0.26% 14d pass (5/1,918)
+  standard: 4   # 0.11% 14d pass (3/2,719), 48.2% IS / 5.2% WF
+  asset: 3      # 0.25% 14d pass (4/1,593), trimmed to reduce calendar overlap
+  academic: 3   # 0.04% 14d pass (1/2,554)
+  nnfx: 3       # 0.11% 14d pass (2/1,844), recovering after per-visit vol alternation
+  wild: 3       # 0.07% 14d pass (2/2,941), trimmed while W lookback cap proves out
+  event: 2      # 0.04% 14d pass (1/2,835), 12.5% IS / 0.3% WF — halved while US-only pool proves out
+  calendar: 2   # 0.00% 14d pass (0/1,733), 0.6% WF — halved while wider expiry/rebalance windows prove out
 ```
 
 Each batch reloads this baseline and applies the current rolling-window
