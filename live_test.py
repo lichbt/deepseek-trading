@@ -603,13 +603,15 @@ def _infer_archetype(code: str, declared: str = 'standard',
         return 'session'
     if refs & {'event_impact', 'event_surprise', 'days_to_event', 'event_window'}:
         return 'news'
-    if 'close_leg2' in refs:
+    if 'close_leg2' in refs or re.search(r'\bdf\.close_leg2\b', code or ''):
         return 'pair'
-    if 'spread' in refs:
+    if 'spread' in refs or re.search(r'\bdf\.spread\b', code or ''):
         has_i2 = (isinstance(instrument2, str)
                   and bool(instrument2.strip())
                   and instrument2.strip().lower() not in ('none', 'null', 'n/a'))
         return 'pair' if (declared == 'pair' or has_i2) else 'spread'
+    if declared == 'pair':
+        return 'standard'
     return declared or 'standard'
 
 

@@ -106,6 +106,35 @@ def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
     assert 'XAG_USD' in prompt
 
 
+def test_single_series_code_clears_phantom_pair_archetype_and_instrument2():
+    """A single-series OHLC strategy (e.g. WILD thesis mis-tagged cross-market)
+    that never references close_leg2 or spread must downgrade to 'standard' and
+    drop any phantom instrument2."""
+    import portfolio
+    import live_test
+
+    single_code = (
+        "import pandas as pd\n"
+        "def generate_signals(df, params):\n"
+        "    c = df['close']\n"
+        "    return (c > c.rolling(params['n']).mean()).astype(int)\n"
+    )
+    assert ar._infer_archetype(single_code, declared='pair', instrument2='EUR_USD') == 'standard'
+    assert portfolio._infer_archetype(single_code, declared='pair', instrument2='EUR_USD') == 'standard'
+    assert live_test._infer_archetype(single_code, declared='pair', instrument2='EUR_USD') == 'standard'
+
+    cand = {'code': single_code, 'archetype': 'pair', 'instrument2': 'EUR_USD'}
+    assert ar._reconcile_pair_metadata(cand) == 'standard'
+    assert cand['archetype'] == 'standard'
+    assert 'instrument2' not in cand
+
+    # Genuine pair code (subscript or attribute access) keeps archetype='pair' and instrument2
+    pair_attr_code = "def generate_signals(df, params):\n    return (df.close > df.close_leg2).astype(int)\n"
+    pair_cand = {'code': pair_attr_code, 'archetype': 'pair', 'instrument2': 'EUR_USD'}
+    assert ar._reconcile_pair_metadata(pair_cand) == 'pair'
+    assert pair_cand['instrument2'] == 'EUR_USD'
+
+
 def test_validate_code_preserves_scalar_loops_and_still_catches_series_misuse():
     """Stateful numpy loops (bare, parenthesized, inline scalar assignment, if(...))
     must not be rewritten or rejected, while real un-subscripted Series misuse in if

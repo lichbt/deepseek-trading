@@ -194,9 +194,9 @@ CRITICAL — POSITION MUST BE CAUSAL AT EVERY BAR (auto-rejected by a truncation
   (b) SCAN-AND-FILL a hold span: for each entry, scanning FORWARD to LOCATE the exit bar, then back-filling `pos[entry:exit] = dir`. This looks causal but is NOT — until the exit is found the held bars are left 0, so mid-hold (future hidden) the signal reads FLAT and live exits the position a bar after entry, never reproducing the backtest's multi-bar hold. `for i in entries: for j in range(i+1,n): if low[j]<=stop: break; pos[i:j]=dir` is exactly this bug.
 The FIX — set pos[t] from STATE known at t, not from a located exit. Prefer vectorized (trailing stop = `close - m*ATR` running-max via cummax; exit = first bar `low <= stop`). If you must loop, use ONE stateful pass over ALL bars carrying (in_position, dir, trailing_stop): at each bar update the stop, check the exit, and set pos[t] = dir while in_position else 0 — so a still-open position reads `dir` at t WITHOUT needing to know when it eventually exits. A position opened at t is fixed at t; later bars may CLOSE it going forward, but nothing may reach back or leave held bars unresolved pending a future exit.
 
-LINT-CLEAN CODE (auto-checked by ruff F/E9 and retried on failure):
+LINT-CLEAN CODE (auto-checked by ruff F/E9 except F401/F841 and retried on failure):
 - Define every name before use. `df` and `params` are provided; pandas/numpy import lines are added if missing.
-- No unused local variables, no duplicate definitions, no syntax errors, no f-strings without placeholders.
+- No duplicate definitions, no syntax errors, no f-strings without placeholders (avoid unused local variables and dead params).
 - Keep `generate_signals` untyped; mypy is not run on the snippet.
 
 Output EXACTLY two fenced blocks:
