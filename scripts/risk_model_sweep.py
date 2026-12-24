@@ -28,6 +28,7 @@ DELIBERATE REDUCTIONS, stated rather than hidden:
     both trading books read. Logged as a dropped axis.
 """
 import argparse
+import hashlib
 import itertools
 import pickle
 import sys
@@ -74,10 +75,11 @@ def recapped_weight_scales(sleeves, cap):
     """
     n = len(sleeves)
     weights = {s.sid: s.weight_scale / n for s in sleeves}
+    inst_map = {s.sid: s.instrument for s in sleeves}
     old = P.CLUSTER_CAP
     try:
         P.CLUSTER_CAP = cap
-        recapped = P._apply_cluster_caps(weights)
+        recapped = P._apply_cluster_caps(weights, instruments=inst_map)
     finally:
         P.CLUSTER_CAP = old
     return {sid: min(w * n, 3.0) for sid, w in recapped.items()}
@@ -89,12 +91,13 @@ def recapped_weight_scales(sleeves, cap):
 
 def mc(returns, halt_fraction, mode, p_miss, block, daily=-0.03, total=-0.10,
        consistency=0.50, targets=(0.10, 0.05), paths=PATHS,
-       total_mode="underwater", post_halt_flat=1):
+       total_mode="underwater", post_halt_flat=1, bootstrap="circular"):
     """-> dict. Reuses prop_guarded_mc.run_step so the prop rules live in one place."""
     a = SimpleNamespace(
         mode=mode, halt=daily * halt_fraction, slip=0.004, p_miss=p_miss,
         daily=daily, total=total, total_mode=total_mode,
-        post_halt_flat=post_halt_flat, consistency=consistency, block=block,
+        post_halt_flat=post_halt_flat, bootstrap=bootstrap,
+        consistency=consistency, block=block,
         max_days=MC_MAX_DAYS, targets=list(targets), paths=paths, seed=SEED)
     rng = np.random.default_rng(SEED)
     res = {"pass": 0, "daily": 0, "total": 0, "timeout": 0}
@@ -136,6 +139,20 @@ def returns_of(df, initial=100000.0):
 
 # ---------------------------------------------------------------------------
 
+def _code_fingerprint():
+    """Hash core simulation/model source files so code changes auto-invalidate cache."""
+    h = hashlib.sha256()
+    for p in (
+        HERE / "risk_model_sim.py",
+        HERE / "prop_guarded_mc.py",
+        HERE.parent / "prop_risk_model.py",
+        HERE.parent / "oanda_book_simulator.py",
+    ):
+        if p.exists():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/frontier.csv")
@@ -147,9 +164,21 @@ def main():
     state_mtime = state_path.stat().st_mtime
 
     blob = Path(args.sleeves).read_bytes()
+    blob_hash = hashlib.sha256(blob).hexdigest()[:16]
+    cache_meta = {
+        "blob_sha256": blob_hash,
+        "state_mtime": state_mtime,
+        "code_sha256": _code_fingerprint(),
+    }
     cache = {}
     if Path(args.cache).exists():
-        cache = pickle.loads(Path(args.cache).read_bytes())
+        loaded = pickle.loads(Path(args.cache).read_bytes())
+        if isinstance(loaded, dict) and loaded.get("__meta__") == cache_meta:
+            cache = loaded
+        else:
+            print("  [cache] invalidated stale sweep cache (sleeves/state/sim changed)",
+                  flush=True)
+    cache["__meta__"] = cache_meta
 
     def sim(key, cfg, guard=False, wso=None):
         if key in cache:

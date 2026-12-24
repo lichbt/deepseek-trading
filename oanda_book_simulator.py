@@ -806,6 +806,9 @@ class Sleeve:
     # a bar this sleeve did not trade (instruments do not share a calendar).
     mark: float = 0.0
     markq: float = 1.0
+    # Cumulative unrealized P&L of the currently open position (in evaluation),
+    # tracked so realized_balance + sum(s.unrealized) == equity exactly.
+    unrealized: float = 0.0
 
 
 def _state(path):
@@ -930,6 +933,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
              swap_pct_override=None):
     timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
     equity = float(initial_equity)
+    realized_balance = float(initial_equity)
     daily = []
     for ts in timestamps:
         if ts > pd.Timestamp(end):
@@ -937,7 +941,10 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
         in_evaluation = ts >= pd.Timestamp(start)
         bar_sleeves = [s for s in sleeves if ts in set(s.frame.date)]
         pre_equity = equity
+        pre_balance = realized_balance
+        day_base = max(pre_balance, pre_equity)
         pnl = 0.0
+        realized_delta = 0.0
         directions = {s.sid: s.direction for s in sleeves}
         for sleeve in sorted(bar_sleeves, key=lambda s: s.sid):
             i = int(sleeve.frame.index[sleeve.frame.date == ts][0])
@@ -983,6 +990,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                     gap_move = sleeve.direction * (float(row.open) - float(prev.close)) * sleeve.units * q2u_open
                     pnl += gap_move
                     sleeve.pnl += gap_move
+                    c_exit = 0.0
                     if in_evaluation:
                         sleeve.pnl_eval += gap_move
                     sleeve.closed_returns.append(
@@ -992,11 +1000,14 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                                            float(row.open), q2u_open)
                         cm = -_commission(sleeve.instrument, sleeve.units,
                                           float(row.open), q2u_open, venue, 1)
-                        c = sp + cm
-                        pnl += c; sleeve.pnl += c
+                        c_exit = sp + cm
+                        pnl += c_exit; sleeve.pnl += c_exit
                         if in_evaluation:
                             sleeve.spread_paid += sp; sleeve.comm_paid += cm
-                            sleeve.pnl_eval += c
+                            sleeve.pnl_eval += c_exit
+                    if in_evaluation:
+                        realized_delta += sleeve.unrealized + gap_move + c_exit
+                    sleeve.unrealized = 0.0
                 sleeve.units = sleeve.direction = 0
                 if target:
                     corr = 0.5 if any(directions.get(peer) == target for peer in sleeve.peers) else 1.0
@@ -1007,6 +1018,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                     if units:
                         sleeve.direction, sleeve.units, sleeve.entry = target, units, float(row.open)
                         sleeve.stop = sleeve.entry - target * sleeve.stop_mult * sleeve.atr.iloc[i - 1]
+                        sleeve.unrealized = 0.0
                         sleeve.entries += 1
                         bar_ref = float(row.open)
                         if charge_spread:
@@ -1020,6 +1032,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                             if in_evaluation:
                                 sleeve.spread_paid += sp; sleeve.comm_paid += cm
                                 sleeve.pnl_eval += c
+                                realized_delta += c
                         if sleeve.decay == 0.5:
                             sleeve.decay_events += 1
 
@@ -1041,6 +1054,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                 active_return = sleeve.direction * (exit_price - bar_ref) / bar_ref
                 sleeve.active_returns.append(active_return)
                 if stopped:
+                    c_stop = 0.0
                     sleeve.closed_returns.append(
                         sleeve.direction * (exit_price - sleeve.entry) / sleeve.entry)
                     if charge_spread:
@@ -1048,12 +1062,17 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                                            exit_price, q2u_close)
                         cm = -_commission(sleeve.instrument, sleeve.units,
                                           exit_price, q2u_close, venue, 1)
-                        c = sp + cm
-                        pnl += c; sleeve.pnl += c
+                        c_stop = sp + cm
+                        pnl += c_stop; sleeve.pnl += c_stop
                         if in_evaluation:
                             sleeve.spread_paid += sp; sleeve.comm_paid += cm
-                            sleeve.pnl_eval += c
+                            sleeve.pnl_eval += c_stop
+                    if in_evaluation:
+                        realized_delta += sleeve.unrealized + move + c_stop
+                    sleeve.unrealized = 0.0
                     sleeve.units = sleeve.direction = 0
+                elif in_evaluation:
+                    sleeve.unrealized += move
 
             if in_evaluation:
                 sleeve.bars_seen += 1
@@ -1083,41 +1102,28 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                                                  sleeve.instrument)):
                 sleeve.closed_returns.append(
                     sleeve.direction * (row.close - sleeve.entry) / sleeve.entry)
+                c_wf = 0.0
                 if charge_spread:
                     sp = -_half_spread(sleeve.instrument, sleeve.units,
                                        float(row.close), sleeve.markq)
                     cm = -_commission(sleeve.instrument, sleeve.units,
                                       float(row.close), sleeve.markq, venue, 1)
-                    c = sp + cm
-                    pnl += c; sleeve.pnl += c
+                    c_wf = sp + cm
+                    pnl += c_wf; sleeve.pnl += c_wf
                     if in_evaluation:
                         sleeve.spread_paid += sp; sleeve.comm_paid += cm
-                        sleeve.pnl_eval += c
+                        sleeve.pnl_eval += c_wf
+                if in_evaluation:
+                    realized_delta += sleeve.unrealized + c_wf
+                sleeve.unrealized = 0.0
                 sleeve.units = sleeve.direction = 0
                 if monday_reentry:
-                    # THE DEPLOYED ARM since 2026-08-17 (it was a counterfactual
-                    # when written; fix_runner.weekend_flat_reopen now does it).
-                    # ONE MISMATCH REMAINS AND IT FLATTERS THIS SIDE: the reopen
-                    # here fills at the Sunday-stamped bar's OPEN, the 21:00 UTC
-                    # weekly open, while the pod's first pass of the week is 00:15
-                    # UTC Monday — about 3.25h later. Read any figure from this
-                    # flag as an upper bound. Resetting prev_target to FLAT(0) is how a
-                    # deliberate flatten is expressed live: the next bar then
-                    # reads target != prev_target, flips, and opens at that bar's
-                    # OPEN — which for the Sunday-stamped bar is the Sunday-evening
-                    # weekly reopen, the intended re-entry moment. Exactly the
-                    # mechanism risk_model_sim already uses for a guard halt.
                     sleeve.prev_target = 0
 
             # ROLL-FLAT: close before the 21:00 roll and reopen after, so the
             # position is never ON the books at the rollover instant and no swap
-            # is charged. The daily bar boundary IS 21:00 UTC, so this is a
-            # round trip at the bar edge — modelled as its cost (a full spread
-            # plus commission) in place of the day's carry. The POSITION is
-            # deliberately left intact: it is closed and reopened within the same
-            # bar edge, so signal state, stop and entry are unchanged, and no
-            # re-entry rule is involved. That is what distinguishes this from
-            # --weekend-flat, which surrenders exposure until the next flip.
+            # is charged. Closing and reopening across midnight also realizes
+            # floating P&L into balance on the live venue.
             if (roll_flat != "off" and charge_swap and sleeve.direction
                     and sleeve.units
                     and _roll_flat_applies(roll_flat, sleeve.instrument)):
@@ -1130,6 +1136,8 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                 if in_evaluation:
                     sleeve.spread_paid += sp; sleeve.comm_paid += cm
                     sleeve.pnl_eval += c
+                    realized_delta += sleeve.unrealized + c
+                    sleeve.unrealized = 0.0
             # SWAP on whatever is still open, carried into the next bar.
             elif charge_swap and sleeve.direction and sleeve.units:
                 cost = swap_charge(sleeve.instrument, sleeve.units, float(row.close),
@@ -1139,33 +1147,22 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                 sleeve.pnl += cost
                 if in_evaluation:
                     sleeve.pnl_eval += cost
-                    # pnl from the warmup span is discarded (`equity` only moves
-                    # under in_evaluation), so the reported swap total has to be
-                    # gated the same way or it prints five years of warmup carry
-                    # the book never actually paid.
+                    realized_delta += cost
                     sleeve.swap_paid += cost
         if in_evaluation:
             equity += pnl
-            # BOOK-LEVEL EXPOSURE carried into the next bar. Recorded, never acted
-            # on: nothing in this repo gates on aggregate risk. CLUSTER_CAP is
-            # per-cluster (RISK x CLUSTER_CAP = 1.00% each) and MAXRISK is
-            # per-trade, so open positions stack toward the 3% daily wall with no
-            # ceiling. The arithmetic max across today's 6 clusters is 4.25%,
-            # above the wall — and the block bootstrap in prop_realsim_mc CANNOT
-            # price that day, because it can only resample days that occurred.
-            # These two columns are how you find out whether it is reachable.
-            #   open_risk_initial — sum of the risk each open position was SIZED for
-            #   open_risk_to_stop — what the book actually loses if every open
-            #                       position stops from here (the daily-DD number)
+            realized_balance += realized_delta
             r_init = r_stop = 0.0
             for s in sleeves:
                 if not s.direction or not s.units or not s.stop:
                     continue
                 r_init += s.units * abs(s.entry - s.stop) * s.markq
                 r_stop += max(0.0, s.direction * (s.mark - s.stop)) * s.units * s.markq
-            daily.append((ts, equity, pnl, r_init / equity, r_stop / equity))
+            daily.append((ts, equity, pnl, r_init / equity, r_stop / equity,
+                          realized_balance, day_base))
     result = pd.DataFrame(
-        daily, columns=["date", "equity", "pnl", "open_risk_initial", "open_risk_to_stop"]
+        daily, columns=["date", "equity", "pnl", "open_risk_initial",
+                        "open_risk_to_stop", "realized_balance", "day_base"]
     ).set_index("date")
     return result
 

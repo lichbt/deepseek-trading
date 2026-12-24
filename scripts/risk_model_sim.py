@@ -29,13 +29,11 @@ WHAT IS NEW HERE.
                            estimate.
    Quote both or neither.
 
-2. THE GUARD'S REAL COST. When the breaker fires it flattens, and because entries
-   fire on a signal CHANGE, live resets sleeves to FLAT(0) — so the book RE-ENTERS
-   on the next bar. Modelling the halt as a free truncation (which is what
-   prop_guarded_mc necessarily does on bootstrapped days) makes it look strictly
-   beneficial. Here the flatten sets prev_target = 0 as well, so the re-entries are
-   paid. montecarlo.md notes this cost "is not modelled anywhere"; it is modelled
-   here, on the real historical path.
+2. THE GUARD'S REAL COST. When the breaker fires it flattens; live `guard_tick`
+   uses `preserve_signal=True` (`--halt-resume wait`, now the default here) so
+   sleeves sit flat until a genuine signal flip, while `--halt-resume reopen`
+   models the `FLAT(0)` next-bar re-entry arm. Both are modelled on the real
+   historical path.
 
 REPRODUCTION IS THE ACCEPTANCE TEST. With every component disabled and guard off,
 this must reproduce oanda_book_simulator.simulate() to 1e-6 on every bar. Run
@@ -63,7 +61,7 @@ import prop_risk_model as M
 SCRATCH = Path(__file__).resolve().parent.parent / ".scratch" / "costed"
 DEFAULT_SLEEVES = SCRATCH / "sleeves_ctrader.pkl"
 
-COMPONENTS = ("throttle", "budget_gate", "ramp", "endgame", "consistency")
+COMPONENTS = ("throttle", "budget_gate", "ramp", "endgame", "consistency", "uw_throttle")
 
 
 
@@ -245,6 +243,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
 
     timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
     equity = float(initial_equity)
+    realized_balance = float(initial_equity)
     step_start = float(initial_equity)
     acct_peak = float(initial_equity)   # EOD high-water mark, carries across steps
     step = 1
@@ -261,18 +260,27 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
         in_evaluation = ts >= pd.Timestamp(start)
         bar_sleeves = [s for s in sleeves if ts in set(s.frame.date)]
         pre_equity = equity
+        pre_balance = realized_balance
+        # The5ers daily base: max(realized balance, equity) at midnight roll.
+        day_base = max(pre_balance, pre_equity)
         pnl = 0.0
+        realized_delta = 0.0
         adverse = []
         bar_pnl = {}
         directions = {s.sid: s.direction for s in sleeves}
+        # Snapshot bar-open open risk-to-stop BEFORE any sleeve simulates bar i,
+        # eliminating intrabar look-ahead (alphabetically earlier sleeves' EOD
+        # marks or intraday stop-outs cannot leak into later sleeves' open checks).
+        bar_open_risk_usd = {
+            s.sid: (max(0.0, s.direction * ((s.mark or s.entry) - s.stop))
+                    * s.units * s.markq)
+            for s in sleeves
+            if s.direction and s.units and s.stop
+        }
 
-        # The account view used for SIZING. day_base is pre_equity because the firm
-        # anchors on max(balance, equity) at the day roll and, at a daily bar's
-        # close, balance == equity. day_low is pre_equity too: positions are opened
-        # at THIS bar's open, when none of this day's loss has happened yet.
         state = M.AccountState(
             equity=pre_equity, initial_balance=float(initial_equity),
-            step_start_balance=step_start, day_base=pre_equity,
+            step_start_balance=step_start, day_base=day_base,
             day_low=pre_equity, step=step, best_day_profit=best_day_profit,
             peak_equity=acct_peak)
 
@@ -313,8 +321,8 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
             c_stop = 0.0
             had_exposure = bool(sleeve.direction)
             target = int(sleeve.signal.iloc[i - 1])
-            flipped = sleeve.prev_target is None or target != sleeve.prev_target
-            sleeve.prev_target = target
+            prev_target_before = sleeve.prev_target
+            flipped = prev_target_before is None or target != prev_target_before
             if flipped and target != sleeve.direction:
                 if sleeve.direction:
                     gap_move = sleeve.direction * (float(row.open) - float(prev.close)) * sleeve.units * q2u_open
@@ -322,6 +330,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                     sleeve.pnl += gap_move
                     bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + gap_move
                     open_net += gap_move
+                    c_exit = 0.0
                     sleeve.closed_returns.append(
                         sleeve.direction * (float(row.open) - sleeve.entry) / sleeve.entry)
                     if charge_spread:
@@ -329,13 +338,18 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                                              float(row.open), q2u_open)
                         cm = -S._commission(sleeve.instrument, sleeve.units,
                                             float(row.open), q2u_open, venue, 1)
-                        c = sp + cm
-                        pnl += c; sleeve.pnl += c
-                        bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c
-                        open_net += c
+                        c_exit = sp + cm
+                        pnl += c_exit; sleeve.pnl += c_exit
+                        bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c_exit
+                        open_net += c_exit
                         if in_evaluation:
                             sleeve.spread_paid += sp; sleeve.comm_paid += cm
+                    if in_evaluation:
+                        realized_delta += sleeve.unrealized + gap_move + c_exit
+                    sleeve.unrealized = 0.0
+                bar_open_risk_usd.pop(sleeve.sid, None)
                 sleeve.units = sleeve.direction = 0
+                admitted = True
                 if target:
                     corr = 0.5 if any(directions.get(p) == target
                                       for p in sleeve.peers) else 1.0
@@ -343,30 +357,41 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                     fraction = M.size_fraction(
                         state, cfg, weight_scale=sleeve.weight_scale,
                         corr_scale=corr, kelly=sleeve.kelly, decay=sleeve.decay)
-                    stop_risk = fraction  # loss-to-stop as a fraction of equity
-                    if M.admit_open(stop_risk, state, cfg):
-                        units = _units_from_fraction(
-                            fraction, pre_equity, atr_value, sleeve.stop_mult, q2u_open,
-                            sleeve.instrument, cfg, venue, skip_min_lot)
-                        carried = getattr(sleeve, 'wf_carry', None)
-                        wf_stopped = False
-                        if carried and carried[3] == target:
-                            c_stop_px, c_entry_px, c_units, _ = carried
-                            if ((target > 0 and row.open <= c_stop_px)
-                                    or (target < 0 and row.open >= c_stop_px)):
-                                sleeve.wf_carry = None
-                                sleeve.prev_target = target
-                                wf_stopped = True
-                            else:
-                                sleeve.stop, sleeve.entry = c_stop_px, c_entry_px
-                                if wf_carry_size:
-                                    units = c_units
-                        sleeve.wf_carry = None
-                        if not wf_stopped and units:
+                    units = _units_from_fraction(
+                        fraction, pre_equity, atr_value, sleeve.stop_mult, q2u_open,
+                        sleeve.instrument, cfg, venue, skip_min_lot)
+                    carried = getattr(sleeve, 'wf_carry', None)
+                    wf_stopped = False
+                    cand_entry = float(row.open)
+                    cand_stop = cand_entry - target * sleeve.stop_mult * atr_value
+                    if carried and carried[3] == target:
+                        c_stop_px, c_entry_px, c_units, _ = carried
+                        if ((target > 0 and row.open <= c_stop_px)
+                                or (target < 0 and row.open >= c_stop_px)):
+                            sleeve.wf_carry = None
+                            wf_stopped = True
+                        else:
+                            cand_stop, cand_entry = c_stop_px, c_entry_px
+                            if wf_carry_size:
+                                units = c_units
+                    if not wf_stopped and units:
+                        # Check admit_open on ACTUAL rounded-unit risk-to-stop
+                        # against bar-open risk snapshot (strictly causal).
+                        actual_stop_risk = (
+                            max(0.0, target * (float(row.open) - cand_stop))
+                            * units * q2u_open / max(pre_equity, 1e-9)
+                        )
+                        open_risk_frac = sum(bar_open_risk_usd.values()) / max(pre_equity, 1e-9)
+                        admitted = M.admit_open(
+                            actual_stop_risk, state, cfg,
+                            open_risk_fraction=open_risk_frac,
+                        )
+                        if admitted:
+                            bar_open_risk_usd[sleeve.sid] = actual_stop_risk * pre_equity
+                            sleeve.wf_carry = None
                             sleeve.direction, sleeve.units = target, units
-                            if not (carried and carried[3] == target):
-                                sleeve.entry = float(row.open)
-                                sleeve.stop = sleeve.entry - target * sleeve.stop_mult * atr_value
+                            sleeve.entry, sleeve.stop = cand_entry, cand_stop
+                            sleeve.unrealized = 0.0
                             sleeve.entries += 1
                             bar_ref = float(row.open)
                             had_exposure = True
@@ -381,8 +406,17 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                                 c_entry += c
                                 if in_evaluation:
                                     sleeve.spread_paid += sp; sleeve.comm_paid += cm
+                                    realized_delta += c
                             if sleeve.decay == 0.5:
                                 sleeve.decay_events += 1
+                    else:
+                        sleeve.wf_carry = None
+                # Match live fix_runner: advance prev_target only when not
+                # rejected by admit_open, so a cap-blocked signal retries next bar.
+                if admitted:
+                    sleeve.prev_target = target
+            else:
+                sleeve.prev_target = target
 
             if sleeve.direction:
                 # Adverse excursion includes gap-through-stop (open past stop
@@ -423,7 +457,12 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                         c_stop += c
                         if in_evaluation:
                             sleeve.spread_paid += sp; sleeve.comm_paid += cm
+                    if in_evaluation:
+                        realized_delta += sleeve.unrealized + move + c_stop
+                    sleeve.unrealized = 0.0
                     sleeve.units = sleeve.direction = 0
+                elif in_evaluation:
+                    sleeve.unrealized += move
 
             if had_exposure:
                 sleeve_adv = min(0.0, open_net, open_net + c_entry + intrabar_adv + c_stop)
@@ -443,45 +482,26 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                                                  sleeve.instrument)):
                 sleeve.closed_returns.append(
                     sleeve.direction * (row.close - sleeve.entry) / sleeve.entry)
+                c_wf = 0.0
                 if charge_spread:
                     sp = -S._half_spread(sleeve.instrument, sleeve.units,
                                          float(row.close), sleeve.markq)
                     cm = -S._commission(sleeve.instrument, sleeve.units,
                                         float(row.close), sleeve.markq, venue, 1)
-                    c = sp + cm
-                    pnl += c; sleeve.pnl += c
-                    bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c
+                    c_wf = sp + cm
+                    pnl += c_wf; sleeve.pnl += c_wf
+                    bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c_wf
                     if in_evaluation:
                         sleeve.spread_paid += sp; sleeve.comm_paid += cm
                 if wf_carry_stop and sleeve.direction:
-                    # CARRY THE STOP ACROSS THE WEEKEND. Mirrors what
-                    # fix_runner._carry does for roll-flat: the sleeve is
-                    # surrendering exposure, not abandoning the trade, so the level
-                    # that says "this trade is wrong" should not follow price to
-                    # wherever Monday opens. Measured 2026-08-17: weekend gaps are
-                    # 0.05-0.08 ATR at the median and NEVER exceeded a 2x ATR stop
-                    # in ~1,500 instrument-weekends, so carrying a level across the
-                    # gap cannot collapse the stop distance the size is derived from.
                     sleeve.wf_carry = (sleeve.stop, sleeve.entry, sleeve.units,
                                        sleeve.direction)
+                if in_evaluation:
+                    realized_delta += sleeve.unrealized + c_wf
+                sleeve.unrealized = 0.0
                 sleeve.units = sleeve.direction = 0
                 if monday_reentry:
-                    # THE DEPLOYED ARM since 2026-08-17 (fix_runner's
-                    # WEEKEND_FLAT_REENTRY, default on). Fills at the Sunday-stamped
-                    # bar's open — the 21:00 UTC weekly open — while the pod's first
-                    # pass of the week is 01:15 UTC Monday, so this is an UPPER
-                    # BOUND by about 2.25h. Same mechanism as the guard halt: reset to
-                    # FLAT(0) so the next bar flips and opens at its OPEN, which
-                    # for the Sunday-stamped bar is the weekly reopen.
                     sleeve.prev_target = 0
-            # ROLL-FLAT — identical semantics to oanda_book_simulator: close
-            # before the 21:00 roll and reopen after, so nothing is on the books
-            # at the rollover instant and no swap is charged. Priced as its cost
-            # (a full spread plus commission) INSTEAD of the day's carry, hence
-            # the elif. The position is deliberately left intact — same bar edge,
-            # so signal state, stop and entry are unchanged and no re-entry rule
-            # is involved. Like swap, it is a cash adjustment at the bar close and
-            # so does NOT enter `adverse`: the intraday low is unaffected.
             if (roll_flat != "off" and charge_swap and sleeve.direction
                     and sleeve.units
                     and S._roll_flat_applies(roll_flat, sleeve.instrument)):
@@ -494,29 +514,14 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                 bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c
                 if in_evaluation:
                     sleeve.spread_paid += sp; sleeve.comm_paid += cm
+                    realized_delta += sleeve.unrealized + c
+                    sleeve.unrealized = 0.0
                 if rf_reanchor:
-                    # WHAT LIVE DID BEFORE 5acb588. The default models roll-flat as
-                    # a pure cash charge with the position left intact — one trade
-                    # with a gap in it. The runner instead wrote FLAT(0), which
-                    # nulls the stop, so the reopen re-anchored BOTH stop and size
-                    # to the next bar. This arm prices that, so the fidelity fix can
-                    # be judged on outcome and not only on matching the model.
-                    #
-                    # Re-anchoring at the NEXT bar's open with that bar's ATR is the
-                    # faithful reproduction: the runner's reopen is the ordinary
-                    # entry path, which reads a live price and the current ATR.
                     nxt_atr = (sleeve.atr.iloc[i] if i < len(sleeve.atr) else None)
                     if nxt_atr and nxt_atr > 0:
                         sleeve.entry = float(row.close)
                         sleeve.stop = (sleeve.entry
                                        - sleeve.direction * sleeve.stop_mult * nxt_atr)
-                        # AND RE-SIZE, because the pre-fix runner did. FLAT(0) sent
-                        # the reopen down the ordinary entry path, which recomputes
-                        # units from the CURRENT ATR — so a night that expanded
-                        # volatility shrank the position. Moving the stop without
-                        # this models only half of what live actually did, and the
-                        # weekend-flat test showed the sizing leg is the larger of
-                        # the two effects.
                         corr_r = 0.5 if any(directions.get(p) == sleeve.direction
                                             for p in sleeve.peers) else 1.0
                         q2u_r = float(sleeve.quote_to_usd.iloc[i - 1])
@@ -529,9 +534,6 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                         if u_r:
                             sleeve.units = u_r
             elif charge_swap and sleeve.direction and sleeve.units:
-                # Charged at the bar CLOSE, so it moves equity but deliberately
-                # not the intraday low — the roll is a cash adjustment at 21:00,
-                # not an excursion the floating equity passes through.
                 cost = S.swap_charge(sleeve.instrument, sleeve.units,
                                      float(row.close), sleeve.markq,
                                      gap_days, gap_days >= 3, tee_swap_free,
@@ -541,51 +543,35 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                 bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + cost
                 if in_evaluation:
                     sleeve.swap_paid += cost
+                    realized_delta += cost
 
         if not in_evaluation:
             continue
 
         equity += pnl
+        realized_balance += realized_delta
         low_cotimed = pre_equity + sum(adverse)
         low_worst1 = pre_equity + (min(adverse) if adverse else 0.0)
         halted = ""
 
         if guard:
-            # TOTAL anchor is the ACCOUNT peak, not step_start: the max loss is
-            # underwater drawdown (10% off the high-water mark, which trails up).
-            # Passing step_start (pre-2026-11-24) modelled a per-step static floor.
-            verdict = M.halt_decision(equity, pre_equity, acct_peak, cfg,
+            # Judge daily against day_base = max(realized_balance, pre_equity)
+            # and total against acct_peak (underwater drawdown).
+            verdict = M.halt_decision(equity, day_base, acct_peak, cfg,
                                       day_low=low_cotimed, total_low=low_cotimed)
             if verdict == "total":
                 halted, halted_total = "total", True
             elif verdict == "daily":
-                # Once the breaker fires, trading STOPS for the day, so the session
-                # ends at the halt level (plus flatten slippage) regardless of where
-                # it would otherwise have closed. That cuts BOTH ways and both are
-                # real: a -5% day is stopped at -2.8%, and a day that dipped past the
-                # line and would have recovered green is LOCKED at -2.8%.
-                #
-                # An earlier version applied this only when it worsened the day,
-                # which modelled a breaker that can lose money but never save any —
-                # it made the guard look purely costly at every risk level.
-                halt_level = pre_equity * (1.0 - cfg.daily_limit * cfg.halt_fraction)
-                halt_level -= cfg.guard_lag_pp * pre_equity
+                halt_level = day_base * (1.0 - cfg.daily_limit * cfg.halt_fraction)
+                halt_level -= cfg.guard_lag_pp * day_base
                 equity = halt_level
                 pnl = equity - pre_equity
+                realized_balance = equity
                 halts_daily += 1
                 halted = "daily"
                 for s in sleeves:
-                    # WHICH KIND OF FLAT the halt leaves behind — fix_runner's
-                    # flatten_all(preserve_signal=...) contract, modelled:
-                    #   "wait"    prev_target untouched -> a SURRENDER. Nothing
-                    #             re-enters until the strategy genuinely says
-                    #             something new. This is what LIVE does today
-                    #             (fix_runner.guard_tick calls flatten_all with
-                    #             preserve_signal=True).
-                    #   "reopen"  prev_target = 0 -> a PAUSE. The next bar reads
-                    #             0 -> sig as a change, so the book re-establishes
-                    #             and pays the spread on every sleeve.
                     s.units = s.direction = 0
+                    s.unrealized = 0.0
                     if halt_resume == "reopen":
                         s.prev_target = 0
 
@@ -598,8 +584,8 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
 
         best_day_profit = max(best_day_profit, pnl)
         daily.append((ts, equity, pnl, r_init / equity, r_stop / equity,
-                      low_cotimed, low_worst1, pre_equity, halted, step,
-                      bar_pnl))
+                      low_cotimed, low_worst1, day_base, realized_balance,
+                      halted, step, bar_pnl))
         day_index += 1
 
         acct_peak = max(acct_peak, equity)
@@ -608,7 +594,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
             break
 
         post = M.AccountState(equity=equity, initial_balance=float(initial_equity),
-                              step_start_balance=step_start, day_base=pre_equity,
+                              step_start_balance=step_start, day_base=day_base,
                               day_low=low_cotimed, step=step,
                               best_day_profit=best_day_profit,
                               peak_equity=acct_peak)
@@ -619,16 +605,17 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
 
     result = pd.DataFrame(daily, columns=[
         "date", "equity", "pnl", "open_risk_initial", "open_risk_to_stop",
-        "intraday_low_cotimed", "intraday_low_worst1", "day_base", "halted", "step",
-        "_sleeve_pnl",
+        "intraday_low_cotimed", "intraday_low_worst1", "day_base",
+        "realized_balance", "halted", "step", "_sleeve_pnl",
     ]).set_index("date")
 
     if record_sleeve_pnl:
-        # One column per sleeve, in UNITS OF EQUITY AT THE BAR OPEN, so the columns
-        # are directly summable into a book return under any weighting.
+        # One column per sleeve, in UNITS OF EQUITY AT THE BAR OPEN (pre_equity),
+        # so the columns sum directly to the book's close-to-close return pnl/pre_equity.
+        pre_eq = result.equity - result.pnl
         sids = sorted({k for d in result._sleeve_pnl for k in d})
         for sid in sids:
-            result["r__" + sid] = [d.get(sid, 0.0) for d in result._sleeve_pnl] / result.day_base
+            result["r__" + sid] = [d.get(sid, 0.0) for d in result._sleeve_pnl] / pre_eq
     result = result.drop(columns=["_sleeve_pnl"])
 
     summary = _summarise(result, sleeves, initial_equity, cfg)

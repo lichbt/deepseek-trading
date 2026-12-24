@@ -36,9 +36,9 @@ from typing import Optional, Tuple
 
 __all__ = [
     "RiskConfig", "AccountState", "size_fraction", "admit_open",
-    "halt_decision", "total_floor", "daily_floor", "cushion",
-    "daily_budget_used", "step_target", "step_passed", "begin_step",
-    "consistency_ratio", "MULTIPLIERS",
+    "halt_decision", "total_floor", "daily_floor", "cushion", "underwater_dd",
+    "m_underwater_throttle", "daily_budget_used", "step_target", "step_passed",
+    "begin_step", "consistency_ratio", "MULTIPLIERS",
 ]
 
 _EPS = 1e-12
@@ -98,11 +98,23 @@ class RiskConfig:
     consistency_start: float = 0.80  # fraction of the cap at which shrinking begins
     consistency_floor: float = 0.50
 
+    # -- M6: underwater drawdown de-risker (replaces inert M3 under underwater) -
+    # Smoothly tapers new-entry sizing as drawdown from peak deepens toward the
+    # 10% underwater wall, preserving speed near highs while cutting total DQ.
+    uw_throttle_enabled: bool = False
+    uw_throttle_start: float = 0.03  # underwater DD fraction where taper starts
+    uw_throttle_end: float = 0.07    # underwater DD fraction where floor is reached
+    uw_throttle_floor: float = 0.35  # minimum size multiplier under deep underwater DD
+
+    # -- M7: aggregate book open-risk-to-stop cap (0.0 = disabled) ------------
+    max_open_risk: float = 0.0
+
     def sizing_only(self) -> "RiskConfig":
         """The narrow variant: current sizing, every account component off."""
         return replace(
             self, throttle_enabled=False, budget_gate_enabled=False,
             ramp_enabled=False, endgame_enabled=False, consistency_enabled=False,
+            uw_throttle_enabled=False, max_open_risk=0.0,
         )
 
 
@@ -165,14 +177,18 @@ def daily_floor(state: AccountState, cfg: RiskConfig) -> float:
 
 
 def cushion(state: AccountState, cfg: RiskConfig) -> float:
-    """Room above the underwater floor, as a fraction of current equity.
-
-    This is the quantity that GROWS with profit — the daily limit is measured
-    against a base that rescales every day and therefore offers no such
-    accumulation. It is the whole basis of M3.
-    """
+    """Room above the underwater floor, as a fraction of current equity."""
     eq = max(float(state.equity), _EPS)
     return max(0.0, (eq - total_floor(state, cfg)) / eq)
+
+
+def underwater_dd(state: AccountState, cfg: RiskConfig) -> float:
+    """Current drawdown from the running equity peak, as a non-negative fraction.
+
+    0.00 at/above peak; 0.05 when 5% below max(peak_equity, initial_balance).
+    """
+    peak = max(float(state.peak_equity), float(state.initial_balance), _EPS)
+    return max(0.0, (peak - float(state.equity)) / peak)
 
 
 def daily_budget_used(state: AccountState, cfg: RiskConfig) -> float:
@@ -360,11 +376,27 @@ def m_consistency(state: AccountState, cfg: RiskConfig) -> float:
                       1.0, cfg.consistency_floor)
 
 
+def m_underwater_throttle(state: AccountState, cfg: RiskConfig) -> float:
+    """M6 — taper new-position size as underwater drawdown from peak deepens.
+
+    Directly targets the binding 10% underwater total-DD rule: full size when
+    near highs (DD <= uw_throttle_start), linearly tapering to uw_throttle_floor
+    at uw_throttle_end so the book de-risks smoothly instead of taking full
+    clips into a drawdown.
+    """
+    if not cfg.uw_throttle_enabled:
+        return 1.0
+    return _lerp_down(underwater_dd(state, cfg),
+                      cfg.uw_throttle_start, cfg.uw_throttle_end,
+                      1.0, cfg.uw_throttle_floor)
+
+
 MULTIPLIERS = {
     "throttle": m_throttle,
     "ramp": m_ramp,
     "endgame": m_endgame,
     "consistency": m_consistency,
+    "uw_throttle": m_underwater_throttle,
 }
 
 
@@ -380,34 +412,32 @@ def size_fraction(state: AccountState, cfg: RiskConfig,
     ORDER MATTERS, and getting it wrong makes a reducer a no-op. Increases (the
     cushion ramp) are applied BEFORE the per-trade ceiling so that MAXRISK still
     bounds them; reductions are applied AFTER, because a trade already pinned at
-    MAXRISK must still shrink when today's budget is spent. Folding everything
-    into one min() would let the ceiling swallow the throttle exactly on the
-    days it exists for.
+    MAXRISK must still shrink when today's budget is spent or underwater DD is deep.
     """
     up = m_ramp(state, cfg)
-    down = m_throttle(state, cfg) * m_endgame(state, cfg) * m_consistency(state, cfg)
+    down = (m_throttle(state, cfg) * m_endgame(state, cfg)
+            * m_consistency(state, cfg) * m_underwater_throttle(state, cfg))
     capped = min(cfg.base_risk * weight_scale * corr_scale * kelly * decay * up,
                  cfg.max_risk)
     return max(0.0, capped * down)
 
 
 def admit_open(stop_risk_fraction: float, state: AccountState,
-               cfg: RiskConfig) -> bool:
-    """M2's hard leg — does this position's loss-to-stop FIT in what is left today?
+               cfg: RiskConfig, open_risk_fraction: float = 0.0) -> bool:
+    """Hard admission gate for a new position.
 
-    Distinct from the throttle, and switchable separately, because they answer
-    different questions: the throttle shrinks everything as the budget drains,
-    this one refuses a single position that would carry the book past the halt
-    line on its own if it stopped out.
-
-    NOTE this is not the rejected aggregate open-risk gate. That one asked "is a
-    lot of risk open right now?" — a question whose answer is uncorrelated with
-    the day's outcome. This asks "can we still afford to lose this?", which is
-    conditioned on realised loss.
+    Combines two independently opt-in checks:
+    1. M2 daily budget gate (`budget_gate_enabled`): does this position's
+       loss-to-stop fit in today's remaining budget before the guard halt?
+    2. M7 aggregate open-risk cap (`max_open_risk > 0`): does
+       `open_risk_fraction + stop_risk_fraction` stay within `cfg.max_open_risk`?
     """
-    if not cfg.budget_gate_enabled:
-        return True
     if stop_risk_fraction <= 0:
+        return True
+    if cfg.max_open_risk > 0:
+        if open_risk_fraction + stop_risk_fraction > cfg.max_open_risk + 1e-9:
+            return False
+    if not cfg.budget_gate_enabled:
         return True
     need = stop_risk_fraction * max(state.equity, 0.0) * cfg.budget_gate_headroom
     return need <= daily_budget_remaining(state, cfg)
