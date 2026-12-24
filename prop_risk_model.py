@@ -254,7 +254,7 @@ def begin_step(state: AccountState, cfg: RiskConfig) -> AccountState:
 
 
 def halt_decision(equity, day_anchor, start_equity, cfg: RiskConfig,
-                  day_low=None) -> Optional[str]:
+                  day_low=None, total_low=None) -> Optional[str]:
     """-> None | 'daily' | 'total'. Mirrors fix_runner.halt_decision.
 
     Deliberately a SECOND implementation rather than an import: this module
@@ -265,17 +265,27 @@ def halt_decision(equity, day_anchor, start_equity, cfg: RiskConfig,
     Total is checked FIRST and is the more serious verdict — the daily anchor
     resets every session, the trailing total never does.
 
+    `total_low` is the chronologically tracked low SINCE `start_equity` (the
+    running peak) was set. Passing `day_low` alone into the total test can
+    compare a morning dip against a later afternoon all-time high and fabricate
+    a permanent total halt on a winning day; live callers pass `prop_guard`'s
+    chronological `peak_low` here, while prior-peak callers may omit it.
+
     EPS because the thresholds are products of decimals with no exact binary
     form: 0.03 * 0.80 is -0.024000000000000004, so an equity exactly 2.40% down
     compared as strictly-greater and did NOT halt.
     """
     if not equity or not day_anchor or not start_equity:
         return None                      # unknown != safe, but unknown != breach
-    low = equity if not day_low else min(float(day_low), float(equity))
+    daily_low = equity if not day_low else min(float(day_low), float(equity))
+    if total_low is not None:
+        t_low = float(equity) if not total_low else min(float(total_low), float(equity))
+    else:
+        t_low = daily_low
     eps = 1e-9
-    if (low - start_equity) / start_equity <= -abs(cfg.total_limit) * cfg.halt_fraction + eps:
+    if (t_low - start_equity) / start_equity <= -abs(cfg.total_limit) * cfg.halt_fraction + eps:
         return "total"
-    if (low - day_anchor) / day_anchor <= -abs(cfg.daily_limit) * cfg.halt_fraction + eps:
+    if (daily_low - day_anchor) / day_anchor <= -abs(cfg.daily_limit) * cfg.halt_fraction + eps:
         return "daily"
     return None
 

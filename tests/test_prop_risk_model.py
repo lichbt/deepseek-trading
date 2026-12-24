@@ -31,15 +31,16 @@ def test_halt_decision_parity_with_fix_runner():
         anchor = start * rng.uniform(0.85, 1.30)
         equity = anchor * rng.uniform(0.85, 1.15)
         low = equity * rng.uniform(0.95, 1.0) if rng.random() < 0.5 else None
+        t_low = equity * rng.uniform(0.90, 1.0) if rng.random() < 0.5 else None
         cfg = M.RiskConfig(daily_limit=rng.choice([0.03, 0.05]),
                            total_limit=rng.choice([0.06, 0.10]),
                            halt_fraction=rng.choice([0.70, 0.80, 0.90, 1.0]))
-        mine = M.halt_decision(equity, anchor, start, cfg, day_low=low)
+        mine = M.halt_decision(equity, anchor, start, cfg, day_low=low, total_low=t_low)
         theirs = fix_runner.halt_decision(
             equity, anchor, start,
             daily_limit=cfg.daily_limit, total_limit=cfg.total_limit,
-            fraction=cfg.halt_fraction, day_low=low)
-        assert mine == theirs, (equity, anchor, start, low, cfg)
+            fraction=cfg.halt_fraction, day_low=low, total_low=t_low)
+        assert mine == theirs, (equity, anchor, start, low, t_low, cfg)
 
 
 def test_halt_decision_fires_exactly_at_the_threshold():

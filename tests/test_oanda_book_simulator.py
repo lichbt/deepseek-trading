@@ -122,6 +122,7 @@ def test_first_evaluated_bar_aligns_to_the_signal():
     startup 'align' live DOES take — otherwise a book would start flat and stay
     flat until every sleeve happened to flip."""
     dates, sleeve = _stop_out_sleeve([1, 1, 1, 1], prev_target=None)
+    sleeve.frame.loc[1, "low"] = 96.0      # stays above the 95.0 stop on entry bar
     sleeve.direction = 0
     sleeve.units = 0
     simulate([sleeve], dates[1], dates[3])
