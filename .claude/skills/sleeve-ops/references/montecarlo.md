@@ -28,47 +28,40 @@ models ONE step — for an accept/reject on the real product, use the two-step r
 > | the sit-out policy it replaced | 100.00% | 0.00% | 492 | -12.04% | 1.42 |
 >
 > **THE RULE IS THE UNDERWATER DRAWDOWN.** Peak-to-trough and the rule are the SAME
-> number: 10% off the running equity high-water mark, end-of-day, and the floor
-> TRAILS UP with profit (corrected with the user 2026-11-24 — the "static $10,000
-> below the initial balance" reading these tables were built on was wrong). So a
-> path's `maxDD` is what kills it; there is no gentler second line to quote. Every
-> pass% above was computed against the static model and therefore OVERSTATES the
-> odds — the same book re-measured reads 64% instead of 85% (see the 2026-11-24
-> block). Treat them as method and sensitivity, not as odds.
-> **TWO DRAWDOWNS, ONE RULE.** Peak-to-trough maxDD does NOT disqualify — The5ers'
-> max loss is a static line below the INITIAL balance and never trails the peak. The
-> deployed arm's worst peak-to-trough is -16.66% while its worst low-water mark is
-> -10.53%, and only 0.07% of paths touch the line. Quote the low-water figure when
-> the question is survival; the maxDD when the question is comfort.
+> number: 10% off the running equity high-water mark (intraday floating equity, not just
+> EOD), and the floor TRAILS UP with profit (corrected with the user 2026-11-24 — the
+> earlier "static $10,000 below the initial balance" reading these tables were built on
+> was wrong). So a path's `maxDD` is what kills it; there is no gentler second line to
+> quote. Every pass% above was computed against the static model and therefore OVERSTATES
+> the odds — treat them as method and sensitivity, not as current odds.
 >
 > **SCALING IS DEARER UNDER RE-ENTRY THAN THE STANDING GUIDANCE ASSUMES.** DQ grows
 > ~15x faster with size: at 0.0078 it is 0.62% against the sit-out's 0.04%, and at
 > 0.0100 it is 3.56% against 0.75%. The 2026-08-14 "effective 0.007 sweet spot" was
 > calibrated on the retired policy — re-derive it before any scale-up.
 
-> **RE-MEASURED 2026-11-24 UNDER THE CORRECT (UNDERWATER) RULE.** Curves from
-> `risk_model_sim.py`, 2024-01-01..2026-11-24, `--venue ctrader --charge-swap
-> --charge-spread --guard on`, roll-flat 13 / weekend-flat 5 / `--monday-reentry`
-> (the pod's flags, read off `./scripts/zeabur_interlock.sh risk`). 20k paths,
-> `--total-mode underwater`, leaky guard (p_miss 10%):
+> **HISTORICAL SNAPSHOT — 2026-11-24 UNDER THE UNDERWATER RULE (REGENERATE BEFORE QUOTING).**
+> Curves from `risk_model_sim.py` (pre-P0/P1 simulator & MC upgrades), 2024-01-01..2026-11-24,
+> `--venue ctrader --charge-swap --charge-spread --guard on`, roll-flat / weekend-flat /
+> `--monday-reentry` (check live production flags on ds81 `/srv/ctrader/env`; Zeabur is
+> retired). 20k paths, `--total-mode underwater`, leaky guard (p_miss 10%):
 >
 > | RISK | pass | DQ-total | median days | maxDD p95 | real path maxDD |
 > |---|---|---|---|---|---|
 > | 0.003 | 99.82% | 0.18% | 301 | -6.37% | -4.24% |
 > | 0.004 | 91.19% | 8.80% | 258 | -10.21% | -6.60% |
-> | 0.005 (pod) | **64.14%** | 35.86% | 197 | -11.48% | -9.39% |
+> | 0.005 (then-live) | **64.14%** | 35.86% | 197 | -11.48% | -9.39% |
 >
-> The SAME 0.005 curve under the superseded static model reads 84.69% pass /
-> 15.30% DQ, so the rule correction alone costs ~20pp. **0.005 is not a safe
-> operating point under the real rule**, and 0.003 is the only level tested that
-> keeps pass near certainty. 0.004 is marginal: the real path alone draws down
-> 6.60%, two thirds of the 10% budget.
+> The SAME 0.005 curve under the superseded static model read 84.69% pass / 15.30% DQ,
+> so the rule correction alone cost ~20pp. Re-run with the current ds81
+> `/srv/ctrader/data/portfolio_state.json`, `/srv/ctrader/env` knobs, and updated
+> simulator/MC flags (same-bar entry PnL/stops, gap-through-stop fills, `realized_balance`
+> `day_base`, joint intraday MC checks) before quoting any pass/DQ figure.
 >
-> CAVEATS that still bind: daily breach reads 0.00% at every level because a
-> block bootstrap cannot resample a day worse than the historical worst
-> (-2.80%); the curve is EOD while the firm samples intraday (0.005's intraday
-> worst was -4.40%, i.e. past the 3% wall), so every pass% here is optimistic;
-> best-day consistency is modelled as a raised bar, not a failure.
+> CAVEATS that still bind: block bootstrap cannot resample a day worse than the observed
+> historical worst unless `--tail-shock-prob` stress is enabled; best-day consistency is
+> modelled as a raised bar, not a failure; check both the 2020-08 multi-regime window
+> and the 2024-01 OOS window.
 >
 **Consistency is a RAISED BAR, not a failure mode**, and getting that wrong inverts
 the answer. The5ers formula is `(best single day profit) / cap = required total
@@ -140,47 +133,54 @@ source ~/.zshrc
 
 # 1. Real-sized book sim — actual _compute_position_size, Kelly, decay, min-lot clamps
 #    --venue ctrader is MANDATORY for any prop figure. See "Pick the venue" below.
+#    Add --respect-state-decay when matching live portfolio_state.json decay scales.
 ./venv/bin/python oanda_book_simulator.py \
-    --start 2024-01-01 --end "$(date +%F)" \
-    --risk 0.005 --max-risk 0.02 --venue ctrader \
+    --start 2020-08-01 --end "$(date +%F)" \
+    --risk <LIVE_EFF_RISK> --max-risk 0.02 --venue ctrader \
+    --respect-state-decay \
     --csv /tmp/book.csv 2>&1 | tail -30
 
 # 2. Block-bootstrap those real daily returns against the prop rules
 ./venv/bin/python scripts/prop_realsim_mc.py /tmp/book.csv 2>&1 | tail -40
 
-# 3. Sizing question ("can we go faster?") — models the breaker and the consistency
-#    bar, which neither script above does. Needs one CSV per candidate RISK.
+# 3. Sizing question ("can we go faster?") — models the breaker, joint intraday daily +
+#    total underwater checks, realized_balance day_base, and the consistency bar.
+#    Needs one CSV per candidate RISK.
 #
 #    THE CURVE MUST BE COSTED AND CARRY-POLICIED or the answer describes a book
-#    nobody runs. risk_model_sim is the harness to generate it (it charges the entry
-#    half-spread AND commission, and is the only one measuring the intraday floating
-#    low); the flags below mirror the pod exactly — check them against
-#    `./scripts/zeabur_interlock.sh risk` rather than trusting this line.
-# FLAGS BELOW ARE THE POD'S, read via `./scripts/zeabur_interlock.sh risk` on
-# 2026-09-07. RE-READ THEM — the previous version of this block said --risk 0.0055
-# and three roll-flat instruments; the pod was running 0.007 and FOURTEEN. A curve
-# built on the old line models a book nobody runs, which is the exact failure this
-# section warns about.
+#    nobody runs. risk_model_sim is the harness to generate it (it charges entry/exit
+#    half-spread, commission, and swaps, models gap-through-stop fills, tracks
+#    realized_balance + day_base = max(realized_balance, pre_equity), defaults to
+#    --halt-resume wait matching live preserve_signal=True, and measures intraday lows).
+#    ALWAYS read the live knobs from ds81 /srv/ctrader/env and live weights from
+#    /srv/ctrader/data/portfolio_state.json (Zeabur is retired; repo portfolio_state.json
+#    is stale — see AGENTS.md).
 ./venv/bin/python scripts/risk_model_sim.py \
-    --start 2024-01-01 --end <today> --risk 0.007 --max-risk 0.02 --venue ctrader \
-    --charge-swap --charge-spread --guard on \
-    --roll-flat NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,BTC_USD,ETH_USD,EUR_USD,AUD_USD,GBP_USD,USD_CHF,GBP_JPY,EUR_JPY,AU200_AUD,SPX500_USD \
-    --weekend-flat SPX500_USD,XAG_USD,XCU_USD,BTC_USD,ETH_USD --monday-reentry \
+    --start 2020-08-01 --end "$(date +%F)" --risk <LIVE_EFF_RISK> --max-risk 0.02 --venue ctrader \
+    --charge-swap --charge-spread --guard on --halt-resume wait \
+    --roll-flat <LIVE_ROLL_FLAT_LIST> \
+    --weekend-flat <LIVE_WEEKEND_FLAT_LIST> --monday-reentry \
     --csv /tmp/book.csv
 
-# --risk 0.007 is the POD's BASE_RISK. .env still says 0.005 and that is DELIBERATE
-# (user-confirmed 2026-09-07): the OANDA live test is retired, so nothing trades off
-# .env any more and the two are not meant to match. Always pass --risk explicitly and
-# say which value you used — the pod's 0.007 for any prop figure.
-
-#    --monday-reentry models WEEKEND_FLAT_REENTRY=1, the DEPLOYED default since
-#    2026-08-17. Omit it and you model the retired sit-out. It fills at the Sunday
-#    21:00 open while the pod reopens 00:15 UTC Monday, so it reads ~3.25h optimistic.
+#    Always pass --risk explicitly (matching live BASE_RISK * BOOK_SCALE from ds81
+#    /srv/ctrader/env) and state both the window (2020-08-01 multi-regime AND 2024-01-01
+#    OOS) and the exact state file used.
 #
-#    --risk-stats adds per-path max drawdown, low-water mark and profit factor.
+#    --monday-reentry models WEEKEND_FLAT_REENTRY=1. Omit it only if disabled in
+#    /srv/ctrader/env. It fills at Sunday open while the live runner reopens on the
+#    Monday pass, so it reads slightly optimistic on weekend gaps.
+#
+#    prop_guarded_mc.py defaults to --total-mode underwater, --block 60,
+#    --bootstrap circular, and --intraday close. ALWAYS pass --intraday cotimed
+#    explicitly for joint intraday daily + total underwater checks (separating
+#    day_base daily checks from pre_equity total underwater checks). Add
+#    --bootstrap stationary and/or --tail-shock-prob 0.005 --tail-shock-mult 1.5
+#    for stress runs; pass-rate ±SE is always printed, and --risk-stats adds
+#    per-path maxDD, low-water mark, and profit factor.
 ./venv/bin/python scripts/prop_guarded_mc.py \
-    --curve 0.0055=/tmp/book.csv --curve 0.0078=/tmp/book_r78.csv \
-    --total-mode underwater --risk-stats 2>&1 | tail -30
+    --curve <label>=/tmp/book.csv \
+    --total-mode underwater --bootstrap stationary --intraday cotimed \
+    --risk-stats 2>&1 | tail -30
 ```
 
 **`--total-mode underwater` is the rule and IS the default** (`prop_guarded_mc.py`,
@@ -248,7 +248,10 @@ If a run of theirs is already in context, ignore its `scale` column entirely.
   not "breach is impossible". State that caveat whenever you report the figure.
 - **Pass odds are horizon-sensitive** — far higher with no time limit than inside 60
   days. Report the horizon alongside the number or it's meaningless.
-- **Total DD** has historically had far more headroom than daily. Don't lead with it.
+- **Total underwater DD is often the binding failure mode once the daily guard is armed.**
+  Under `--total-mode underwater`, multi-week drawdowns off a running peak kill paths even
+  when single-day breaches are near zero. Always report both daily breach % and total
+  underwater DQ % (with MC standard errors).
 
 ## Sizing rules
 
@@ -280,17 +283,19 @@ not equal risk — and it is not cosmetic. Measured 2026-11-29, 38-sleeve book,
 | cap_frac + candidate | 0.296 | +16.98% | -17.70% | -3.29% |
 
 Cap-frac is ~3x more pessimistic and puts BOTH books past the 3% daily wall, so a
-sizing question run on a flat 1/n vector answers a book nobody runs. Check
-`grep CLUSTER_CAP .env` first: this repo's `.env` currently says **`CLUSTER_CAP=99.0`**
-(checked 2026-11-29), which silently reproduces the flat vector while the docs and
-`portfolio.py:660` default both say 3.0. Settle which value is intended before
-quoting any magnitude.
+sizing question run on a flat 1/n vector answers a book nobody runs. Always inspect
+`CLUSTER_CAP` in live ds81 `/srv/ctrader/env` (and the live
+`/srv/ctrader/data/portfolio_state.json`) rather than relying on the local `.env` or
+docs default (`portfolio.py` defaults to `3.0`, whereas historical local `.env` files
+have carried `99.0`). Optional overlays (both default OFF) are supported in `fix_runner.py` via env vars
+(`PROP_UW_THROTTLE=1`, `PROP_MAX_OPEN_RISK>0`) and in `risk_model_sim.py` via CLI
+flags (`--components uw_throttle`, `--knob max_open_risk=...`).
 
-**Conclusion: 0.003 is the safe point under the underwater rule; 0.005 is NOT.**
-Measured 2026-11-24 (table above): 0.005 passes 64% and 0.004 passes 91%, against
-99.8% at 0.003 — and the difference is entirely total DQ, not the daily wall, so
-the breaker cannot rescue it. Anything above 0.003 needs the real path to stop
-drawing 6-9% off its peak, which the 2024-2026 book does regardless of size.
+**Conclusion (re-verify on current live book): under the underwater rule, total DD
+dominates.** In the 2026-11-24 snapshot above, 0.005 passed 64% and 0.004 passed 91%,
+against 99.8% at 0.003 — driven by underwater total DQ rather than the daily wall.
+Always re-run on the current ds81 book and updated simulator before quoting a target
+risk level.
 
 ⚠ **RE-MEASURED 2026-08-08 and the earlier table is STALE. Every figure in it
 understates the worst day by ~39%.**
@@ -313,7 +318,8 @@ Daily-breach reads 0.00%, which does NOT mean safe — see "Reading the output".
 NOT caused by the sleeve count: at 0.005 the worst day is -2.10% at BOTH 23 and 24
 sleeves, measured back to back. The likely cause is the operating point itself — the
 old table predates the equal-weight + `CLUSTER_CAP` 3.0 rebuild (commit 5827729,
-2026-08-08), and `.env` now carries `WEIGHTING=equal`, `CLUSTER_CAP=3.0`. Those
+2026-08-08), when `.env` temporarily carried `WEIGHTING=equal`, `CLUSTER_CAP=3.0`
+(historical note — always verify current live knobs in ds81 `/srv/ctrader/env`). Those
 figures were measured under a configuration that no longer exists.
 
 **Whether equal weighting at cap 3.0 genuinely made the book riskier, or the old

@@ -168,6 +168,8 @@ def run_step(target, returns, rng, a, total=None, acct=None, intraday=None,
     worst_obs = float(np.min(returns)) if n else 0.0
     if intraday is not None and len(intraday):
         worst_obs = min(worst_obs, float(np.min(intraday)))
+    if intraday_eq is not None and len(intraday_eq):
+        worst_obs = min(worst_obs, float(np.min(intraday_eq)))
     shock_ret = max(-0.99, min(0.0, worst_obs) * shock_mult)
     while days < a.max_days:
         for idx in _sample_indices(n, a.block, rng, bootstrap):
@@ -200,12 +202,12 @@ def run_step(target, returns, rng, a, total=None, acct=None, intraday=None,
                               if lo_daily != lo_eq else 1.0)
                 if a.mode == "perfect":
                     x = min(0.0, base_ratio * (1.0 + a.halt) - 1.0)
-                    lo_daily = a.halt
+                    lo_daily = min(a.halt, (1.0 + x) / base_ratio - 1.0)
                     lo_eq = x
                     flat_left = getattr(a, "post_halt_flat", 1)
                 elif a.mode == "slipped" or rng.random() >= a.p_miss:
                     x = min(-a.slip, base_ratio * (1.0 + caught_at) - 1.0)
-                    lo_daily = caught_at
+                    lo_daily = min(caught_at, (1.0 + x) / base_ratio - 1.0)
                     lo_eq = x
                     flat_left = getattr(a, "post_halt_flat", 1)
             prev = equity

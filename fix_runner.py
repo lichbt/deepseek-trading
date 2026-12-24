@@ -150,13 +150,11 @@ BOOT_MAX_FAILURES = int(os.getenv('FIX_BOOT_MAX_FAILURES', '30'))
 # The cron wait loop is already awake every TRIGGER_POLL seconds, so the guard
 # rides in it: no new process, no cross-filesystem flag, one state writer.
 #
-# WHY IT EXISTS. CLUSTER_CAP bounds each cluster (RISK x CLUSTER_CAP = 1.00%)
-# and MAXRISK bounds each trade, but NOTHING bounds their sum. Measured
-# 2026-08-05 on the 23-sleeve book: the arithmetic max if every sleeve stops on
-# one day is 3.985% against a 3% wall, and sized-for exposure has historically
-# peaked at 2.998%. The block bootstrap reports 0.00% daily breach but CANNOT
-# price that day — it can only resample days that occurred. On this plan a 3%
-# daily loss is PERMANENT TERMINATION, not a pause.
+# WHY IT EXISTS. CLUSTER_CAP bounds each cluster (RISK x CLUSTER_CAP, e.g.
+# 1.50% at 0.005 x 3.0) and MAXRISK bounds each trade, while aggregate open-risk
+# capping (PROP_MAX_OPEN_RISK) is opt-in. Measured 2026-08-05 on the 23-sleeve
+# book: the arithmetic max if every sleeve stops on one day is 3.985% against a
+# 3% wall, and sized-for exposure has historically peaked at 2.998%.
 GUARD_ENABLED    = os.getenv('PROP_GUARD_HALT', '0') == '1'
 GUARD_DAILY_LIM  = float(os.getenv('PROP_DAILY_DD_LIMIT', '0.03'))
 GUARD_TOTAL_LIM  = float(os.getenv('PROP_TOTAL_DD_LIMIT', '0.10'))
@@ -1654,7 +1652,10 @@ def guard_tick(state, adapters, live):
         dd = (judged - anchor) / anchor
     prev_halt = _read_halt()
     if halt_is_active(prev_halt, today) and prev_halt.get('day') != 'corrupt':
-        return True                                   # already latched; do not re-flatten
+        # Escalate if a daily halt is already latched today but residual unclosed
+        # positions have now pushed equity past the permanent TOTAL limit.
+        if not (kind == 'total' and prev_halt.get('kind') != 'total'):
+            return True                               # already latched; do not re-flatten
     print(f"  [guard] 🚨 {kind.upper()} LIMIT — equity {equity:,.2f}, dd {dd*100:+.2f}%")
     _write_halt(kind, today, dd, equity)
     # Preserve each sleeve's signal: a guard halt must not auto-reopen the same
@@ -2290,7 +2291,8 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
                                        f"software-stop only, POSITION IS BARE")
                 else:
                     new = {'signal': e['signal'], 'pos_id': 'DRY', 'units': units,
-                           'side': e['signal'], 'stop': None, 'stop_ref': None}
+                           'side': e['signal'], 'stop': None, 'stop_ref': None,
+                           'inst': inst, 'entry': None, 'risk_usd': implied * equity}
             state[sid] = new
             q = clear_deferred(sid, q); _write_deferred(q)
             if live:

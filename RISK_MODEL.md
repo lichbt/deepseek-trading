@@ -14,11 +14,13 @@ Reproduce everything here with:
 
 
 > ⚠ **EVERY NUMBER BELOW PREDATES THE 2026-11-24 RULE CORRECTION** (static floor
-> → underwater) and most predate the 2026-08-17 carry policy and the current sleeve
-> set. The direction still holds — the danger point is just after passing step 1,
-> because clearing +10% raises the floor by the same 10% and leaves no banked
-> cushion — but the absolute ruin/DQ figures must be re-measured before quoting.
-> Corrected 2026-11-24 reading: 0.005 passes 64%, 0.003 passes 99.8% (montecarlo.md).
+> → underwater), the 2026-08-17 carry policy, the current sleeve set, and the P0/P1
+> simulator & Monte Carlo upgrades (same-bar entry PnL/MAE/stop checks, gap-through-stop
+> fills, separate `realized_balance` + `day_base = max(realized_balance, pre_equity)`
+> tracking, `--halt-resume wait` default, joint intraday MC checks, and
+> circular/stationary bootstrap). Under the actual underwater rule, the 10% floor trails
+> continuously with every new equity high rather than jumping at step 1. Every absolute
+> ruin/DQ/day figure below must be re-measured before quoting.
 ---
 
 ## The recommendation, in one line
@@ -51,11 +53,11 @@ ruin is the 10% UNDERWATER floor, which the guard is far worse at catching becau
 accumulates over weeks rather than crossing a line in one session. See
 `scripts/prop_ruin_mc.py`.
 
-**The danger point is just AFTER passing step 1**, not before it. Clearing +10%
-re-bases the floor from 90,000 to ~99,000 and deletes every point of banked cushion.
-On the real path at ws=1.15 that produced a -7.53% excursion — 2.47pp from
-termination. Faster step-1 completion makes this worse, which cuts against sizing up
-for speed.
+**Historical note (superseded `step` model):** An earlier draft treated step-1 completion
+as a discrete floor re-base from 90,000 to ~99,000. Under the actual **underwater** rule
+(`--total-mode underwater`), the 10% floor trails continuously with the running equity peak
+throughout step 1 and step 2 — there is no banked cushion above 10% at any point, so
+*any* post-peak drawdown threatens termination.
 
 ## The full recommendation
 
@@ -227,20 +229,21 @@ either untestable on this data or dominated by simply moving the scalar.
 | M4 endgame de-risk | marginal | 389 days @ 0.06% DQ vs plain 0.006 at 402 days @ 0.04% |
 | M5 consistency governor | conditional | the one keeper, see below |
 | M6 cluster cap | **reject** | a substitute for the scalar, not a complement |
+| Underwater throttle (`m_underwater_throttle`) | **opt-in overlay** | implemented in `prop_risk_model.py` + `fix_runner.py` (`PROP_UW_THROTTLE=1`, default off) |
+| Aggregate open-risk cap (`max_open_risk`) | **opt-in overlay** | implemented in `prop_risk_model.py` + `fix_runner.py` (`PROP_MAX_OPEN_RISK>0`, default off) |
 
 **M2 is unmeasurable, not wrong.** Sizing happens once per bar, at the open, when
-`day_low == day_base` — so `daily_budget_used` is identically 0 at the only moment the
-model is consulted, `m_throttle` is identically 1.0, and `admit_open` cannot refuse
-anything because `MAXRISK = 0.02` is already below the 2.4% budget. Phase B confirms
-it: `throttle` and `budget_gate` reproduce `none` to the digit. Testing an intraday
-throttle needs intraday bars, which this repo does not have for the book. Shipped off,
-flagged untested.
+`day_low == day_base` (unless overnight floating loss pushes `realized_balance > pre_equity`,
+in which case `day_base = max(realized_balance, pre_equity)` already consumes part of the
+daily budget before the open). When `day_low == day_base`, `daily_budget_used` is 0 at the
+moment the model is consulted, `m_throttle` is 1.0, and `admit_open` cannot refuse anything
+because `MAXRISK = 0.02` is below the 2.4% budget. Phase B confirmed it on the pre-`realized_balance`
+sim. Shipped off, flagged untested.
 
-**M3 is dominated, cleanly.** Ramp at 0.0075 gives 233 days at 1.34% DQ and an
-intraday worst of −4.30%. Plain `BASE_RISK=0.011` gives **218 days at 0.82% DQ** and
-−4.03%. Faster, safer, better tail. The cushion ramp is just leverage with extra
-steps — unsurprising in hindsight, because total DD was never the binding constraint
-(maxDD −4.39% against a 10% floor), so scaling on cushion scales on a slack variable.
+**M3 is dominated and inert under underwater drawdown.** Ramp at 0.0075 gave 233 days at
+1.34% DQ vs plain `BASE_RISK=0.011` at 218 days / 0.82% DQ under the old static model; under
+the actual underwater rule there is no banked static cushion above peak, so `m_ramp` never
+engages. Use `m_underwater_throttle` (de-risking as underwater DD deepens) rather than ramping up.
 
 **M5 is the one component worth keeping.** At 0.0075 it costs 103 days but takes DQ to
 0.00% *and improves the intraday tail* (−2.686% → −2.170%), because throttling after a
@@ -319,30 +322,27 @@ This cost is *not* inside the frontier's day-counts, so real days at high risk a
 worse than the table says — another reason the cliff above 0.010 is steeper than it
 looks.
 
-**Smaller ones.** `paths=5000` (not 20000), so a 1% DQ has SE ≈0.14pp — rank on these,
-do not quote two decimals. `CLUSTER_CAP` upward (2.5, 3.0) was **not measured**: the
-cap does not renormalise, so pre-cap weights are unrecoverable and rebuilding them
-needs `portfolio.py main()`, which writes the live `portfolio_state.json`. Dropped
-axis, not an omission.
+**Smaller ones (historical 2026-08-07 sweep).** `paths=5000` (not 20000), so a 1% DQ
+had SE ≈0.14pp — rank on these, do not quote two decimals. `CLUSTER_CAP` upward
+(2.5, 3.0) was **not measured** in that original sweep because the cap does not
+renormalise, so pre-cap weights were unrecoverable from `portfolio_state.json` alone
+(see `montecarlo.md` for later explicit cap-3.0 measurements).
 
 ---
 
 ## Cutover
 
-### Allocation change (the recommendation) — needs a code change
+### Allocation change (implemented in `portfolio.py`)
 
-The weight vector is built in `portfolio.compute_weights`: inverse-vol, times
-`CONVICTION`, times the decay scale, normalised, then `_apply_cluster_caps`. Equal
-weight + cap 3.0 means replacing the inverse-vol and conviction terms with a constant
-and keeping the cap. That is a real edit to `portfolio.py`, followed by a
-`portfolio_state.json` rebuild and BOTH books restarting (a status/weight change is
-inert until each runner restarts, because each freezes its sleeve list at boot).
+`WEIGHTING=equal` plus `_apply_cluster_caps` is now implemented in `portfolio.py` (with
+explicit DB `instruments` mapping and conditional active-day correlation flagging). Any
+weight or sleeve change still requires rebuilding `portfolio_state.json`, shipping the
+compact DB + state to production, and reloading the live runner (SIGHUP via
+`./scripts/deploy_book_local.sh` on ds81; restart `com.lich.papertrading` on Mac for
+the local OANDA paper book).
 
-It has NOT been made — this branch touches no existing file.
-
-**Keep cluster caps at 3.0.** They are out-of-sample insurance. The measured 55-day
-cost is the premium; the sample contains no correlated-cluster event, which is
-exactly why the in-sample figure understates the cap's worth.
+**Keep cluster caps active.** They are out-of-sample insurance. Check the live value in
+ds81 `/srv/ctrader/env` rather than assuming `.env` matches production.
 
 ### The conviction overrides: mostly answerable, and mostly obsolete
 
@@ -388,26 +388,29 @@ and 2-leg spreads — fill quality, not edge. Keeping them costs **21 days** (26
 stands.** 21 days is a cheap premium on an operational unknown, and it is the only
 part of this that is a judgement call rather than a measurement.
 
-### Scalar-only change (the superseded option) — no code change
+### Changing production sizing knobs on ds81 (Zeabur is retired)
+
+Production runs in Docker container `ctrader-runner` on **ds81 (`/srv/ctrader`)** — see
+`AGENTS.md`. Sizing knobs (`BASE_RISK`, `BOOK_SCALE`, `FIX_MAXRISK`, `PROP_UW_THROTTLE`,
+`PROP_MAX_OPEN_RISK`, `PROP_HALT_FRACTION`, etc.) live in `/srv/ctrader/env` (600):
 
 ```bash
-# Zeabur pod env: BASE_RISK 0.005 -> 0.008
-./scripts/zeabur_interlock.sh on          # confirm 0 pods before ANY push
-# ... set BASE_RISK=0.008 in the Zeabur dashboard (a REAL BUILD is required —
-#     dashboard env vars do not apply on a restart alone)
-./scripts/zeabur_interlock.sh off
-./scripts/zeabur_interlock.sh risk        # verify BASE_RISK=0.008 on the pod
+# Edit /srv/ctrader/env on ds81, then recreate container with that env file:
+sg docker -c "docker compose --env-file /srv/ctrader/env up -d"
+# For book/weight changes (compact DB + portfolio_state.json), use live reload:
+./scripts/deploy_book_local.sh --reason "what changed" --db /path/to/deploy.db --state /path/to/portfolio_state.json
 ```
 
-Then re-run, because every figure here moves with the sleeve count:
+Then re-run against the live state and knobs, because every figure moves with the sleeve count:
 
 ```bash
 ./venv/bin/python stress_book.py
 ./venv/bin/python scripts/risk_model_sweep.py --out /tmp/frontier.csv
 ```
 
-`FIX_MAXRISK` stays 0.02 — it is a per-trade ceiling that rarely binds and lowering it
-is measured to do nothing. `CLUSTER_CAP` stays 2.
+`FIX_MAXRISK` stays 0.02 — it is a per-trade ceiling that rarely binds on its own (use
+opt-in `PROP_MAX_OPEN_RISK` if you want an aggregate open-risk cap across positions).
+Verify `CLUSTER_CAP` in `/srv/ctrader/env` before quoting any magnitude.
 
-**This is a trading action.** Raising base risk 60% raises every position's size on the
-next pass.
+**This is a trading action.** Changing `BASE_RISK` or `BOOK_SCALE` changes every new
+position's size on the next pass.

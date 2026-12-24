@@ -68,6 +68,8 @@ def run_paths(close, intra, rng, targets, daily, total, halt_frac, slip,
     halt_level = -abs(daily) * halt_frac
     caught_at = halt_level - slip
     worst_intra = float(np.min(intra)) if n else 0.0
+    if intra_eq is not None and len(intra_eq):
+        worst_intra = min(worst_intra, float(np.min(intra_eq)))
     shock_ret = max(-0.99, min(0.0, worst_intra) * tail_shock_mult)
     out = {"pass": 0, "ruin_daily": 0, "ruin_total": 0, "timeout": 0}
     ok_days, fail_days = [], []
@@ -96,7 +98,7 @@ def run_paths(close, intra, rng, targets, daily, total, halt_frac, slip,
                             base_ratio = (max(1.0, (1.0 + lo_eq) / max(1.0 + lo_daily, 1e-9))
                                           if lo_daily != lo_eq else 1.0)
                             c = min(-slip, base_ratio * (1.0 + caught_at) - 1.0)
-                            lo_daily = caught_at
+                            lo_daily = min(caught_at, (1.0 + c) / base_ratio - 1.0)
                             lo_eq = c
                     # Always test the resulting low against the daily wall — even
                     # after a caught halt, because halt_level - slip can itself

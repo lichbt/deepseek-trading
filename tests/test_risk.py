@@ -207,7 +207,8 @@ class TestPortfolioMetrics:
         assert dd >= 0
 
     def test_calmar_ratio(self):
-        rets = _pos_returns()
+        # Deterministic series with genuine positive compounded return and a drawdown
+        rets = pd.Series([0.01, -0.005, 0.015, -0.002] * 60)
         calmar = risk.compute_calmar_ratio(rets)
         assert calmar > 0
 
