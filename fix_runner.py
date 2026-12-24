@@ -320,7 +320,13 @@ DEFER_FILE        = os.path.join(_STATE_DIR, 'deferred_actions.json')
 
 
 def _atomic_write_json(path, payload, **dump_kw):
-    """Write JSON atomically via sibling temp file + fsync + os.replace."""
+    """Write JSON atomically via sibling temp file + fsync + os.replace.
+
+    Resolves symlinks first so writing to `/app/fix_runner_state.json`
+    (symlinked to `/data/fix_runner_state.json`) atomically replaces the
+    mounted target rather than clobbering the symlink in the container layer.
+    """
+    path = os.path.realpath(path)
     tmp = f'{path}.tmp.{os.getpid()}'
     try:
         with open(tmp, 'w') as fh:

@@ -340,7 +340,12 @@ def _load_state() -> dict:
 
 
 def _atomic_write_json(path: str, payload: dict, **dump_kw) -> None:
-    """Write JSON atomically via sibling temp file + fsync + os.replace."""
+    """Write JSON atomically via sibling temp file + fsync + os.replace.
+
+    Resolves symlinks first so writing through a symlink updates the target
+    on the mounted volume rather than replacing the symlink itself.
+    """
+    path = os.path.realpath(path)
     tmp = f'{path}.tmp.{os.getpid()}'
     try:
         with open(tmp, 'w') as fh:
