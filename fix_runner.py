@@ -80,6 +80,13 @@ EFF_RISK = RISK * BOOK_SCALE                        # what actually sizes a trad
 # constant and therefore gets sharper near the wall. Kept as a knob, not a
 # replacement, so the two can be measured against each other.
 FIXED_RISK_USD = float(os.getenv('FIXED_RISK_USD') or '0')
+# Account-level prop_risk_model overlays — opt-in via env, OFF by default so
+# code deploys never silently move live position sizes without an env change.
+PROP_UW_THROTTLE = os.getenv('PROP_UW_THROTTLE', '0') == '1'
+PROP_UW_START    = float(os.getenv('PROP_UW_START', '0.03'))
+PROP_UW_END      = float(os.getenv('PROP_UW_END', '0.07'))
+PROP_UW_FLOOR    = float(os.getenv('PROP_UW_FLOOR', '0.35'))
+PROP_MAX_OPEN_RISK = float(os.getenv('PROP_MAX_OPEN_RISK', '0') or '0')
 # Execution venue. 'ctrader' is the default and the only funded path — the Open API
 # attaches the stop to the position instead of a separate order that can outlive it.
 # FAIL CLOSED: a missing or misspelt VENUE must not silently come up on the legacy
@@ -619,16 +626,117 @@ def latest(sleeve):
     atr_win = int(sleeve['params'].get('atr_window', 14))
     return int(np.sign(sig[-1])), float(df['close'].iloc[-1]), float(_atr(df, n=atr_win)), _rolling_kelly(raw)
 
-def size_units(sleeve, atr, equity, kelly, corr_scale=1.0):
+def _risk_config(base_risk=None):
+    import prop_risk_model as _prm
+    return _prm.RiskConfig(
+        base_risk=EFF_RISK if base_risk is None else base_risk,
+        max_risk=MAXRISK,
+        halt_fraction=GUARD_FRACTION,
+        daily_limit=GUARD_DAILY_LIM,
+        total_limit=GUARD_TOTAL_LIM,
+        uw_throttle_enabled=PROP_UW_THROTTLE,
+        uw_throttle_start=PROP_UW_START,
+        uw_throttle_end=PROP_UW_END,
+        uw_throttle_floor=PROP_UW_FLOOR,
+        max_open_risk=PROP_MAX_OPEN_RISK,
+    )
+
+
+def _account_state_for_sizing(equity):
+    import prop_risk_model as _prm
+    peak = float(equity)
+    day_base = float(equity)
+    day_low = float(equity)
+    start_bal = float(equity)
+    if PROP_UW_THROTTLE:
+        try:
+            import prop_guard
+            if VENUE == 'ctrader' and prop_guard.VENUE != 'ctrader':
+                print(f"  [uw-throttle] WARNING: VENUE=ctrader but prop_guard.VENUE="
+                      f"{prop_guard.VENUE!r} — reading wrong venue state; set PROP_GUARD_VENUE=ctrader",
+                      file=sys.stderr)
+            st = prop_guard._load_state()
+            if st:
+                peak = max(peak, float(st.get('peak_nav') or equity))
+                day_base = float(st.get('day_anchor_nav') or equity)
+                day_low = float(st.get('day_low_nav') or equity)
+                start_bal = float(st.get('start_nav') or equity)
+            else:
+                print("  [uw-throttle] WARNING: prop_guard state unavailable — "
+                      "cannot compute underwater DD, defaulting multiplier to 1.0",
+                      file=sys.stderr)
+        except Exception as exc:
+            print(f"  [uw-throttle] WARNING: failed to load prop_guard state ({exc!r}) — "
+                  f"defaulting multiplier to 1.0", file=sys.stderr)
+    return _prm.AccountState(
+        equity=float(equity), initial_balance=start_bal,
+        step_start_balance=start_bal, day_base=day_base,
+        day_low=day_low, peak_equity=peak,
+    )
+
+
+def _current_open_risk_fraction(state, equity, adapters=None, inst_map=None,
+                                exclude_sid=None):
+    """Aggregate open risk-to-stop as a fraction of current equity across live positions.
+
+    `exclude_sid` omits the sleeve currently flipping (whose old leg was already
+    closed before checking the incoming leg). If a live position has no current
+    price and no persisted `'entry'`, fall back conservatively to persisted
+    `'risk_usd'` or `equity * MAXRISK` (never silently count a live position as 0%).
+    """
+    if not equity or equity <= 0:
+        return 0.0
+    total_usd = 0.0
+    inst_map = inst_map or {}
+    for sid, st in state.items():
+        if sid == exclude_sid:
+            continue
+        if not st.get('pos_id') or not st.get('units') or not st.get('stop') or not st.get('side'):
+            continue
+        inst = st.get('inst') or inst_map.get(sid)
+        if not inst:
+            total_usd += float(st.get('risk_usd') or (float(equity) * MAXRISK))
+            continue
+        px = None
+        if adapters and adapters.get('price') and inst in adapters['price']:
+            try:
+                px = adapters['price'][inst].get_current_price()
+            except Exception:
+                px = None
+        px = px or st.get('entry')
+        if not px:
+            total_usd += float(st.get('risk_usd') or (float(equity) * MAXRISK))
+            continue
+        dist = max(0.0, float(st['side']) * (float(px) - float(st['stop'])))
+        q = q2usd(inst)
+        if np.isfinite(dist) and np.isfinite(q) and q > 0:
+            total_usd += dist * float(st['units']) * q
+        else:
+            total_usd += float(st.get('risk_usd') or (float(equity) * MAXRISK))
+    return total_usd / float(equity)
+
+
+def size_units(sleeve, atr, equity, kelly, corr_scale=1.0, account_state=None):
+    import prop_risk_model as _prm
     stop_mult = sleeve['params'].get('stop_mult', DEFAULT_STOP_MULT)
-    mult = sleeve['ws'] * corr_scale * kelly * sleeve.get('decay_kelly_scale', 1.0)
+    cfg = _risk_config(base_risk=EFF_RISK)
+    acct = account_state if account_state is not None else _account_state_for_sizing(equity)
     if FIXED_RISK_USD > 0:
         # fixed dollars per trade, still scaled by the relative multipliers and
         # still capped by MAXRISK as a fraction of CURRENT equity (the cap has to
         # stay equity-relative or a shrinking account can risk more than it holds)
-        dollars = min(FIXED_RISK_USD * mult, equity * MAXRISK)
+        mult = sleeve['ws'] * corr_scale * kelly * sleeve.get('decay_kelly_scale', 1.0)
+        uw = _prm.m_underwater_throttle(acct, cfg)
+        dollars = min(FIXED_RISK_USD * mult, equity * MAXRISK) * uw
     else:
-        dollars = equity * min(EFF_RISK * mult, MAXRISK)
+        # Route percent-of-equity sizing through prop_risk_model.size_fraction
+        # (reproduces min(EFF_RISK * mult, MAXRISK) identically when overlays are off).
+        frac = _prm.size_fraction(
+            acct, cfg,
+            weight_scale=sleeve['ws'], corr_scale=corr_scale,
+            kelly=kelly, decay=sleeve.get('decay_kelly_scale', 1.0),
+        )
+        dollars = equity * frac
     if not np.isfinite(dollars) or dollars <= 0 or not np.isfinite(atr) or atr <= 0:
         _, spec = round_vol(0, sleeve['inst'])
         return 0.0, spec
@@ -1167,7 +1275,7 @@ def clear_deferred(sid, q=None):
 
 
 def defer_action(sid, inst, kind, sig, prev_sig, units, stop_mult, atr, st, now,
-                 broker_day):
+                 broker_day, uw_mult=1.0):
     """Record ONE pending intent for `sid`, replacing any earlier one.
 
     KEYED BY SLEEVE, deliberately. A sleeve can only want one thing at a time, so
@@ -1207,6 +1315,7 @@ def defer_action(sid, inst, kind, sig, prev_sig, units, stop_mult, atr, st, now,
         'side': st.get('side'),
         'held_units': st.get('units'),
         'broker_day': broker_day,
+        'uw_mult': float(uw_mult),
         'created': now.isoformat(),
     }
     _write_deferred(q)
@@ -2108,10 +2217,33 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
             new = FLAT(e['signal'])
             if kind in ('open', 'flip') and e['signal'] != 0:
                 units = e['units']
+                if PROP_UW_THROTTLE and units > 0:
+                    import prop_risk_model as _prm
+                    uw_now = _prm.m_underwater_throttle(
+                        _account_state_for_sizing(equity), _risk_config())
+                    uw_at_defer = float(e.get('uw_mult') or 1.0)
+                    # Only apply the incremental delta if drawdown deepened since
+                    # defer_action() — never square uw_mult on an already-throttled intent.
+                    if uw_at_defer > 0 and uw_now < uw_at_defer:
+                        units, _ = round_vol(units * (uw_now / uw_at_defer), inst)
                 implied = (units * e['stop_mult'] * e['atr'] * q2usd(inst)
                            / max(equity, 1e-9))
+                _or_blocked = False
+                if PROP_MAX_OPEN_RISK > 0 and units > 0:
+                    import prop_risk_model as _prm
+                    _inst_map = {sl['sid']: sl['inst'] for sl in sleeves}
+                    cur_or = _current_open_risk_fraction(
+                        state, equity, adapters, _inst_map, exclude_sid=sid)
+                    if not _prm.admit_open(implied, _account_state_for_sizing(equity),
+                                           _risk_config(), open_risk_fraction=cur_or):
+                        print(f"  [defer] {sid} {inst} SKIP OPEN — open risk "
+                              f"{cur_or*100:.2f}% + {implied*100:.2f}% > "
+                              f"{PROP_MAX_OPEN_RISK*100:.2f}% cap")
+                        _or_blocked = True
                 if units <= 0:
                     print(f"  [defer] {sid} {inst} SKIP OPEN — zero sized units")
+                    new = FLAT(e['prev_signal'])
+                elif _or_blocked:
                     new = FLAT(e['prev_signal'])
                 elif implied > MAXRISK:
                     print(f"  [defer] {sid} {inst} SKIP OPEN — {units:g}u = "
@@ -2134,7 +2266,9 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
                                f"{units:g}u ({implied*100:.2f}% risk) "
                                f"@~{entry_ref:g} stop@{stop_px:g}")
                     new = {'signal': e['signal'], 'pos_id': pid, 'units': units,
-                           'side': e['signal'], 'stop': stop_px, 'stop_ref': None}
+                           'side': e['signal'], 'stop': stop_px, 'stop_ref': None,
+                           'inst': inst, 'entry': entry_ref,
+                           'risk_usd': implied * equity}
                     state[sid] = new        # track BEFORE the stop, as run_once does
                     ref = ad.place_stop(pid, units, e['signal'], stop_px)
                     if not _stop_ok(ref):
@@ -2317,9 +2451,13 @@ def run_once(sleeves, state, live, adapters, trade=True):
                     continue
                 _now = datetime.now(timezone.utc)
                 import prop_guard as _pg
+                import prop_risk_model as _prm
                 _day = _pg.broker_now(_now).strftime('%Y-%m-%d')
+                _uw_at_defer = (_prm.m_underwater_throttle(
+                    _account_state_for_sizing(equity), _risk_config())
+                    if PROP_UW_THROTTLE else 1.0)
                 defer_action(sid, inst, kind, sig, st['signal'], units,
-                             stop_mult, atr, st, _now, _day)
+                             stop_mult, atr, st, _now, _day, uw_mult=_uw_at_defer)
                 # State is left EXACTLY as it was, for the same reason the
                 # min-lot skip above leaves it: advancing the signal here would
                 # mark the sleeve as acted-on and the intent would never be
@@ -2394,26 +2532,50 @@ def run_once(sleeves, state, live, adapters, trade=True):
                             print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  {'; '.join(action)}")
                             continue
                         action.append(f"roll-flat resume (carried stop {cs:g}, {cu:g}u)")
+                    cur_or = 0.0
+                    if PROP_MAX_OPEN_RISK > 0:
+                        import prop_risk_model as _prm
+                        _inst_map = {sl['sid']: sl['inst'] for sl in sleeves}
+                        cur_or = _current_open_risk_fraction(
+                            state, equity, adapters, _inst_map, exclude_sid=sid)
+                        if not _prm.admit_open(implied, _account_state_for_sizing(equity),
+                                               _risk_config(), open_risk_fraction=cur_or):
+                            action.append(
+                                f"SKIP OPEN — open risk {cur_or*100:.2f}% + {implied*100:.2f}% "
+                                f"> {PROP_MAX_OPEN_RISK*100:.2f}% cap (retried next pass)"
+                            )
+                            state[sid] = keep_carry(FLAT(st['signal']), st)
+                            print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  {'; '.join(action)}")
+                            continue
                     action.append(f"OPEN {'BUY' if sig>0 else 'SELL'} {units:g}u ({implied*100:.2f}% risk) @~{entry_ref:g} stop@{stop_px:g} k={kelly} corr={corr_scale:.1f} decay={s.get('decay_kelly_scale', 1.0):.1f}")
                     if live:
                         pid = ad.execute_order(sig*units, f'fix_{sid}',
                                               stop_loss=_entry_stop(stop_px))
                         if pid is None and verdict != 'resume':
                             # The reject may have taught us the broker's REAL min volume. Resize,
-                            # then RE-CHECK the risk cap before retrying — a bigger min must SKIP,
-                            # never silently open an oversized position.
+                            # then RE-CHECK both MAXRISK and PROP_MAX_OPEN_RISK before retrying.
                             units2, _ = size_units(s, atr, equity, kelly, corr_scale=corr_scale)
                             if units2 != units and units2 > 0:
                                 implied2 = units2 * stop_mult * atr * q2usd(inst) / max(equity, 1e-9)
+                                _or_ok = True
+                                if PROP_MAX_OPEN_RISK > 0:
+                                    import prop_risk_model as _prm
+                                    _or_ok = _prm.admit_open(
+                                        implied2, _account_state_for_sizing(equity),
+                                        _risk_config(), open_risk_fraction=cur_or)
                                 if implied2 > MAXRISK:
                                     action.append(f"SKIP OPEN — learned min {units2:g}u = "
                                                   f"{implied2*100:.1f}% risk > {MAXRISK*100:.0f}% cap")
+                                elif not _or_ok:
+                                    action.append(f"SKIP OPEN — learned min {units2:g}u exceeds "
+                                                  f"{PROP_MAX_OPEN_RISK*100:.2f}% open-risk cap")
                                 else:
                                     action.append(f"retry @ learned min {units2:g}u ({implied2*100:.2f}% risk)")
                                     pid = ad.execute_order(sig*units2, f'fix_{sid}',
                                                           stop_loss=_entry_stop(stop_px))
                                     if pid is not None:
                                         units = units2
+                                        implied = implied2
                         if pid is None:
                             action.append("⚠️ ENTRY FAILED — no fill / no position (retried next pass)")
                             # Do NOT advance the recorded signal. Writing FLAT(sig)
@@ -2466,7 +2628,9 @@ def run_once(sleeves, state, live, adapters, trade=True):
                                     stop_px = fresh_stop
                             # track the position BEFORE placing the stop: if place_stop throws
                             # or is rejected, reconcile + software-stop still cover it (no orphan).
-                            new = {'signal': sig, 'pos_id': pid, 'units': units, 'side': sig, 'stop': stop_px, 'stop_ref': None}
+                            new = {'signal': sig, 'pos_id': pid, 'units': units, 'side': sig,
+                                   'stop': stop_px, 'stop_ref': None, 'inst': inst,
+                                   'entry': entry_ref, 'risk_usd': implied * equity}
                             state[sid] = new
                             ref = ad.place_stop(pid, units, sig, stop_px)   # BROKER-side protective stop
                             if not _stop_ok(ref):
@@ -2507,7 +2671,9 @@ def run_once(sleeves, state, live, adapters, trade=True):
                                     action.append(f"⚠️ BROKER STOP FAILED ({why}) and CLOSE "
                                                   f"REFUSED — software-stop only, POSITION IS BARE")
                     else:
-                        new = {'signal': sig, 'pos_id': 'DRY', 'units': units, 'side': sig, 'stop': stop_px, 'stop_ref': None}
+                        new = {'signal': sig, 'pos_id': 'DRY', 'units': units, 'side': sig,
+                               'stop': stop_px, 'stop_ref': None, 'inst': inst,
+                               'entry': entry_ref, 'risk_usd': implied * equity}
             state[sid] = new
             print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  {'; '.join(action)}")
         except Exception as e:

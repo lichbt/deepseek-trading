@@ -57,11 +57,35 @@ import pandas as pd
 MODES = ("none", "perfect", "slipped", "leaky")
 
 
-def load(path):
-    equity = pd.read_csv(path)["equity"].astype(float).values
+def load(path, intraday="close"):
+    """Load daily close returns (and optionally paired intraday-low returns).
+
+    When `intraday` is 'close' (default), returns a 1-D array of close-to-close
+    returns `diff(equity) / equity[:-1]`.
+    When `intraday` is 'cotimed' or 'worst1', returns a 3-tuple:
+      - `close_rets`: true 1-day close-to-close return (`pnl / pre_equity`) for compounding
+      - `intra_daily_rets`: `min(intraday_low, equity) / day_base - 1` for the daily guard/wall
+      - `intra_eq_rets`: `min(intraday_low, equity) / pre_equity - 1` for underwater total DD
+    Keeping daily and equity bases separate avoids double-counting overnight
+    floating-loss overhangs into close compounding or total underwater DD.
+    """
+    df = pd.read_csv(path)
+    equity = df["equity"].astype(float).values
     if len(equity) < 50:
         raise SystemExit(f"{path}: only {len(equity)} bars — too short to bootstrap")
-    return np.diff(equity) / equity[:-1]
+    close_rets = np.diff(equity) / equity[:-1]
+    if intraday == "close":
+        return close_rets
+    col = f"intraday_low_{intraday}"
+    if col not in df.columns or "day_base" not in df.columns:
+        raise SystemExit(f"{path}: --intraday {intraday} requires columns {col!r} and 'day_base'")
+    pre_eq = equity[:-1]
+    base = df["day_base"].astype(float).values[1:]
+    low = df[col].astype(float).values[1:]
+    eq_end = equity[1:]
+    intra_daily_rets = np.minimum(low / base - 1.0, eq_end / base - 1.0)
+    intra_eq_rets = np.minimum(low / pre_eq - 1.0, close_rets)
+    return close_rets, intra_daily_rets, intra_eq_rets
 
 
 class _Acct:
@@ -107,49 +131,91 @@ class _Acct:
         return self.gain / self.loss if self.loss else float("inf")
 
 
-def run_step(target, returns, rng, a, total=None, acct=None):
+def _sample_indices(n, block, rng, bootstrap):
+    """Yield index sequence under moving, circular, or Politis-Romano stationary bootstrap."""
+    if bootstrap == "circular":
+        i = int(rng.integers(0, n))
+        return [(i + k) % n for k in range(block)]
+    if bootstrap == "stationary":
+        # True Politis-Romano stationary bootstrap: each contiguous circular
+        # block has geometric length L ~ Geom(1 / block) with exact mean `block`.
+        p = 1.0 / max(block, 1)
+        length = int(rng.geometric(p))
+        i = int(rng.integers(0, n))
+        return [(i + k) % n for k in range(length)]
+    # Moving block bootstrap (legacy default when SimpleNamespace omits `bootstrap`).
+    i = int(rng.integers(0, max(1, n - block + 1)))
+    return list(range(i, min(i + block, n)))
+
+
+def run_step(target, returns, rng, a, total=None, acct=None, intraday=None,
+             intraday_eq=None):
     """-> (outcome, days) for one challenge step, guard and consistency bar applied.
 
     `acct`, when given, accumulates the account-level path statistics; it is fed
     the SAME post-guard return the step books, so the two can never disagree.
+    `intraday`, when given, holds each bar's intraday low relative to `day_base`
+    (for the daily guard and daily wall). `intraday_eq`, when given, holds each
+    bar's intraday low relative to `pre_equity` (for total underwater DD); when
+    omitted alongside `intraday`, falls back to `intraday`.
     """
     n, equity, days, best = len(returns), 1.0, 0, 0.0
     caught_at = a.halt - a.slip
     flat_left = 0
+    bootstrap = getattr(a, "bootstrap", "moving")
+    shock_p = float(getattr(a, "tail_shock_prob", 0.0) or 0.0)
+    shock_mult = float(getattr(a, "tail_shock_mult", 1.5) or 1.5)
+    worst_obs = float(np.min(returns)) if n else 0.0
+    if intraday is not None and len(intraday):
+        worst_obs = min(worst_obs, float(np.min(intraday)))
+    shock_ret = max(-0.99, min(0.0, worst_obs) * shock_mult)
     while days < a.max_days:
-        i = rng.integers(0, n - a.block)
-        for x in returns[i:i + a.block]:
+        for idx in _sample_indices(n, a.block, rng, bootstrap):
+            x = float(returns[idx])
+            lo_daily = float(intraday[idx]) if intraday is not None else x
+            lo_eq = (float(intraday_eq[idx]) if intraday_eq is not None
+                     else (lo_daily if intraday is not None else x))
             days += 1
-            # WHAT THE HALT LEAVES BEHIND. `--post-halt-flat K` books K days at
-            # zero after the breaker fires: the book is out of the market and
-            # neither loses nor earns. The live guard does NOT reopen the next
-            # day after a halt (the flatten leaves the book flat, not re-entering
-            # on the next bar), so K defaults to 1. K=0 reproduces the old
-            # next-day-reopen model for comparison; K>1 prices a longer surrender
-            # window. Bootstrapped days are exchangeable, so a fixed K is still
-            # an approximation of signal-preserved wait — calibrate K from
-            # risk_model_sim's --halt-resume wait arm on the real path.
             eps = 1e-9
             if flat_left > 0:
                 flat_left -= 1
                 x = 0.0
+                lo_daily = 0.0
+                lo_eq = 0.0
+            elif shock_p > 0.0 and rng.random() < shock_p:
+                # Parametric tail/gap shock: bypasses the sampled guard to stress
+                # unseen tail events beyond the empirical historical worst day.
+                x = shock_ret
+                lo_daily = shock_ret
+                lo_eq = shock_ret
             # The guard fires BEFORE the day is booked whenever the loss reaches
             # the halt line (a.halt), not only past caught_at: a day in
             # [caught_at, a.halt] still triggers the breaker, pays slippage, and
             # enters the post-halt flat window.
-            elif a.mode != "none" and x <= a.halt + eps:
+            elif a.mode != "none" and lo_daily <= a.halt + eps:
+                # Convert day_base-relative halt return to pre_equity-relative
+                # return via base_ratio = day_base / pre_equity = (1+lo_eq)/(1+lo_daily)
+                # so overnight floating-loss overhangs are not double-counted.
+                base_ratio = (max(1.0, (1.0 + lo_eq) / max(1.0 + lo_daily, 1e-9))
+                              if lo_daily != lo_eq else 1.0)
                 if a.mode == "perfect":
-                    x = a.halt
+                    x = min(0.0, base_ratio * (1.0 + a.halt) - 1.0)
+                    lo_daily = a.halt
+                    lo_eq = x
                     flat_left = getattr(a, "post_halt_flat", 1)
                 elif a.mode == "slipped" or rng.random() >= a.p_miss:
-                    x = caught_at
+                    x = min(-a.slip, base_ratio * (1.0 + caught_at) - 1.0)
+                    lo_daily = caught_at
+                    lo_eq = x
                     flat_left = getattr(a, "post_halt_flat", 1)
             prev = equity
+            prev_acct_eq = acct.equity if acct is not None else None
+            prev_acct_peak = acct.peak if acct is not None else None
             equity *= 1 + x
             if acct is not None:
                 acct.book(x)
             best = max(best, equity - prev)
-            if x <= a.daily + eps:
+            if lo_daily <= a.daily + eps:
                 return "daily", days
             # EPS, matching fix_runner.halt_decision/prop_guard: the thresholds are
             # products of decimals with no exact binary form (1.1 * 0.9 =
@@ -158,12 +224,17 @@ def run_step(target, returns, rng, a, total=None, acct=None):
             if a.total_mode == "underwater":
                 if acct is None:
                     raise ValueError("total_mode='underwater' requires an _Acct instance")
-                # The account-wide peak, not the step's: step 2 inherits the
-                # high-water mark step 1 set.
+                # Check both intraday floating low (relative to pre_equity, never
+                # day_base) against prior peak, and EOD equity against running peak.
+                acct_low = min(acct.equity, prev_acct_eq * (1.0 + lo_eq))
+                if acct_low - (1.0 + a.total) * prev_acct_peak <= eps:
+                    return "total", days
                 if acct.equity - (1.0 + a.total) * acct.peak <= eps:
                     return "total", days
-            elif equity - 1 <= (a.total if total is None else total) + eps:
-                return "total", days
+            else:
+                eq_low = min(equity, prev * (1.0 + lo_eq))
+                if eq_low - 1 <= (a.total if total is None else total) + eps:
+                    return "total", days
             if equity - 1 >= max(target, best / a.consistency):
                 return "pass", days
             if days >= a.max_days:
@@ -171,32 +242,25 @@ def run_step(target, returns, rng, a, total=None, acct=None):
     return "timeout", days
 
 
-def run(label, returns, a):
+def run(label, returns, a, intraday=None, intraday_eq=None):
     rng = np.random.default_rng(a.seed)
     res = {"pass": 0, "daily": 0, "total": 0, "timeout": 0}
     days, dds, pfs, lows = [], [], [], []
     for _ in range(a.paths):
         total_days, alive = 0, True
         acct = _Acct()
-        # THE FLOOR TRAILS THE ACCOUNT'S HIGH-WATER MARK (underwater drawdown,
-        # the default): equity <= (1 + total) * peak, peak carrying ACROSS steps
-        # so step 2 inherits the high step 1 set. `static` (= one fixed line
-        # below the INITIAL balance) and `step` (re-based per step) are the
-        # superseded models, kept so old runs stay reproducible.
         bal = 1.0
         for target in a.targets:
             floor = None
             if a.total_mode == "static":
                 floor = (1.0 + a.total) / bal - 1.0
-            outcome, d = run_step(target, returns, rng, a, total=floor, acct=acct)
+            outcome, d = run_step(target, returns, rng, a, total=floor, acct=acct,
+                                  intraday=intraday, intraday_eq=intraday_eq)
             total_days += d
             if outcome != "pass":
                 res[outcome] += 1
                 alive = False
                 break
-            # A passed step ends AT LEAST `target` up (the consistency bar can
-            # push it further), so carrying exactly the target is the pessimistic
-            # reading of how much room the static floor leaves the next step.
             bal *= 1.0 + target
         if alive:
             res["pass"] += 1
@@ -205,8 +269,10 @@ def run(label, returns, a):
         lows.append(acct.low - 1.0)
         if np.isfinite(acct.profit_factor):
             pfs.append(acct.profit_factor)
+    pr = res["pass"] / a.paths
+    se = 100.0 * np.sqrt(pr * (1.0 - pr) / max(a.paths, 1))
     q = np.percentile(days, [50, 75, 95]) if days else [-1, -1, -1]
-    print(f"  {label:>8s} | pass {100*res['pass']/a.paths:6.2f}%  "
+    print(f"  {label:>8s} | pass {100*pr:6.2f}%±{se:4.2f}  "
           f"DQ-daily {100*res['daily']/a.paths:5.2f}%  "
           f"DQ-total {100*res['total']/a.paths:5.2f}%  "
           f"timeout {100*res['timeout']/a.paths:5.2f}%  "
@@ -267,33 +333,56 @@ def main():
                         "the static low-water line does")
     p.add_argument("--targets", default="0.10,0.05")
     p.add_argument("--paths", type=int, default=20000)
-    p.add_argument("--block", type=int, default=10)
+    p.add_argument("--block", type=int, default=60)
+    p.add_argument("--bootstrap", choices=("circular", "stationary", "moving"),
+                   default="circular",
+                   help="block resampling scheme (default circular eliminates edge bias)")
+    p.add_argument("--intraday", choices=("close", "cotimed", "worst1"),
+                   default="close",
+                   help="use risk_model_sim intraday_low_* columns jointly with close returns")
+    p.add_argument("--tail-shock-prob", type=float, default=0.0,
+                   help="daily probability of an uncatchable gap shock beyond observed worst")
+    p.add_argument("--tail-shock-mult", type=float, default=1.5,
+                   help="multiple of historical worst day for injected tail shocks")
     p.add_argument("--max-days", type=int, default=2000)
     p.add_argument("--seed", type=int, default=7)
     a = p.parse_args()
 
     a.targets = [float(t) for t in a.targets.split(",")]
     curves = {}
+    intraday_map = {}
+    intraday_eq_map = {}
     for spec in a.curve:
         if "=" not in spec:
             raise SystemExit(f"--curve wants LABEL=CSV, got {spec!r}")
         label, path = spec.split("=", 1)
-        curves[label] = load(path)
+        loaded = load(path, intraday=a.intraday)
+        if a.intraday == "close":
+            curves[label] = loaded
+            intraday_map[label] = None
+            intraday_eq_map[label] = None
+        else:
+            curves[label], intraday_map[label], intraday_eq_map[label] = loaded
 
     print(f"rules       daily {a.daily:.1%}  total {a.total:.1%} ({a.total_mode})  "
           f"consistency {a.consistency:.0%}  targets {a.targets}")
     print(f"guard       halt {a.halt:.2%}  slip {a.slip:.2%}  p_miss {a.p_miss:.0%}"
-          f"  post-halt flat {a.post_halt_flat}d")
-    print(f"paths       {a.paths}  block {a.block}")
+          f"  post-halt flat {a.post_halt_flat}d  intraday {a.intraday}")
+    print(f"paths       {a.paths}  block {a.block} ({a.bootstrap})"
+          + (f"  tail-shock p={a.tail_shock_prob:g} x{a.tail_shock_mult:g}"
+             if a.tail_shock_prob > 0 else ""))
     for label, r in curves.items():
-        print(f"input       {label}: {len(r)} daily returns, worst {r.min()*100:.2f}%")
+        lo = intraday_map[label]
+        extra = f", worst intra {lo.min()*100:.2f}%" if lo is not None else ""
+        print(f"input       {label}: {len(r)} daily returns, worst close {r.min()*100:.2f}%{extra}")
 
     for mode in ([a.mode] if a.mode else MODES):
         a.mode = mode
         tag = f"{mode} (p_miss {a.p_miss:.0%})" if mode == "leaky" else mode
         print(f"\n--- guard: {tag} ---")
         for label, r in curves.items():
-            run(label, r, a)
+            run(label, r, a, intraday=intraday_map[label],
+                intraday_eq=intraday_eq_map[label])
 
     if a.mode != "none":
         print("\n  NOTE truncation only ever HELPS here. The real breaker also fires on\n"

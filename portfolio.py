@@ -119,6 +119,7 @@ _PMAP = {
     "SPX500_USD": "SPX500_USD", "NAS100_USD": "NAS100_USD", "US30_USD": "US30_USD",
     "DE30_EUR": "DE30_EUR", "UK100_GBP": "UK100_GBP", "JP225_USD": "JP225_USD",
     "AU200_AUD": "AU200_AUD", "HK33_HKD": "HK33_HKD", "CN50_USD": "CN50_USD",
+    "USD_CAD": "USD_CAD", "USD_SGD": "USD_SGD", "SUGAR_USD": "SUGAR_USD",
 }
 _IMAP = {
     "EURUSD": "EUR_USD", "GBPUSD": "GBP_USD", "USDJPY": "USD_JPY",
@@ -133,6 +134,7 @@ _IMAP = {
     "SPX500USD": "SPX500_USD", "NAS100USD": "NAS100_USD", "US30USD": "US30_USD",
     "DE30EUR": "DE30_EUR", "UK100GBP": "UK100_GBP", "JP225USD": "JP225_USD",
     "AU200AUD": "AU200_AUD", "HK33HKD": "HK33_HKD", "CN50USD": "CN50_USD",
+    "USDCAD": "USD_CAD", "USDSGD": "USD_SGD", "SUGARUSD": "SUGAR_USD",
 }
 
 
@@ -371,6 +373,54 @@ def compute_correlation_matrix(returns_dict: Dict[str, pd.Series]) -> pd.DataFra
     return combined.corr()
 
 
+def compute_conditional_correlation_matrix(
+    returns_dict: Dict[str, pd.Series],
+    min_overlap: int = 60,
+    min_t_stat: float = 3.0,
+    signals_dict: Dict[str, pd.Series] = None,
+) -> pd.DataFrame:
+    """Pairwise Pearson correlation on days where BOTH sleeves are active.
+
+    Zero-filled full-history correlation dilutes true co-movement on selective
+    sleeves (80% shared zeros compress e.g. XAU/XAG from +0.53 active down to
+    +0.21 unconditional). Uses `signals_dict` (sig != 0) when supplied so
+    breakeven active days are preserved, falling back to `ret != 0.0` otherwise.
+
+    Multiple-testing guard: requires at least `min_overlap` jointly active days
+    (default 60) AND `|t| >= min_t_stat` (default 3.0, two-sided p < 0.004) so
+    small-sample noise across ~600 pairs does not trigger spurious 50% haircuts.
+    """
+    sids = list(returns_dict.keys())
+    if not sids:
+        return pd.DataFrame()
+    combined = pd.DataFrame(returns_dict).dropna(how="all")
+    sig_df = None
+    if signals_dict:
+        sig_df = pd.DataFrame(
+            {sid: signals_dict[sid] for sid in sids if sid in signals_dict}
+        ).reindex(combined.index)
+    mat = pd.DataFrame(0.0, index=sids, columns=sids, dtype=float)
+    for i, a in enumerate(sids):
+        mat.iloc[i, i] = 1.0
+        sa = combined[a].values
+        act_a = (sig_df[a].fillna(0.0).values != 0.0) if (sig_df is not None and a in sig_df.columns) else (np.isfinite(sa) & (sa != 0.0))
+        for j in range(i + 1, len(sids)):
+            b = sids[j]
+            sb = combined[b].values
+            act_b = (sig_df[b].fillna(0.0).values != 0.0) if (sig_df is not None and b in sig_df.columns) else (np.isfinite(sb) & (sb != 0.0))
+            mask = act_a & act_b & np.isfinite(sa) & np.isfinite(sb)
+            k = int(mask.sum())
+            if k >= min_overlap:
+                xa, xb = sa[mask], sb[mask]
+                if np.std(xa) > 0 and np.std(xb) > 0:
+                    c = float(np.corrcoef(xa, xb)[0, 1])
+                    if np.isfinite(c):
+                        t_stat = abs(c) * np.sqrt((k - 2) / max(1.0 - c * c, 1e-12))
+                        if t_stat >= min_t_stat:
+                            mat.iloc[i, j] = mat.iloc[j, i] = c
+    return mat
+
+
 def _distinct_entry_indices(sig: pd.Series) -> np.ndarray:
     s = pd.Series(np.asarray(sig), index=sig.index).fillna(0)
     prev = s.shift(1).fillna(0)
@@ -451,27 +501,30 @@ def recent_decay_status(ret: pd.Series, sig: pd.Series, wf_score: float) -> Dict
     }
 
 
-def kelly_scale(ret: pd.Series) -> pd.Series:
+def kelly_scale(ret: pd.Series, force: bool = False) -> pd.Series:
+    import kelly_policy
     index = ret.index
+    if not force and not kelly_policy.ENABLED:
+        return pd.Series(1.0, index=index)
     scale = pd.Series(1.0, index=index)
     active_seen = []
     mult = 1.0
     for i, dt in enumerate(index):
-        if i == 0 or i % 21 == 0:
-            active = pd.Series(active_seen[-60:])
-            if len(active) < 30:
-                mult = 0.5
+        if i == 0 or i % kelly_policy.RECOMPUTE_EVERY == 0:
+            active = pd.Series(active_seen[-kelly_policy.ACTIVE_WINDOW:])
+            if len(active) < kelly_policy.MIN_TRADES:
+                mult = kelly_policy.FLOOR
             else:
                 wins = active[active > 0]
                 losses = active[active < 0]
                 if len(wins) == 0 or len(losses) == 0:
-                    mult = 1.0 if len(wins) else 0.5
+                    mult = kelly_policy.NEUTRAL if len(wins) else kelly_policy.FLOOR
                 else:
                     wr = len(wins) / len(active)
                     avg_w = wins.mean()
                     avg_l = abs(losses.mean())
                     b = avg_w / avg_l if avg_l > 0 else 0
-                    mult = 2.0 if (wr - (1 - wr) / b if b > 0 else 0) > 0 else 0.5
+                    mult = kelly_policy.UP if (wr - (1 - wr) / b if b > 0 else 0) > 0 else kelly_policy.FLOOR
         scale.loc[dt] = mult
         r = float(ret.loc[dt])
         if r != 0.0:
@@ -516,9 +569,12 @@ def flag_correlated_pairs(
     corr: pd.DataFrame,
     wf_scores: Dict[str, float],
     threshold: float = CORR_THRESHOLD,
+    cond_corr: pd.DataFrame = None,
 ) -> List[Tuple[str, str, float, str]]:
     """
-    Find pairs with |correlation| > threshold.
+    Find pairs with |correlation| > threshold (using max(|uncond|, |cond|) when
+    `cond_corr` is supplied so low-duty-cycle correlated pairs are not masked by
+    shared zero days).
     Returns list of (sid_a, sid_b, corr_value, suggestion).
     """
     sids  = list(corr.columns)
@@ -526,7 +582,11 @@ def flag_correlated_pairs(
     for i in range(len(sids)):
         for j in range(i + 1, len(sids)):
             a, b = sids[i], sids[j]
-            c    = corr.loc[a, b]
+            c    = float(corr.loc[a, b])
+            if cond_corr is not None and a in cond_corr.index and b in cond_corr.columns:
+                cc = float(cond_corr.loc[a, b])
+                if np.isfinite(cc) and abs(cc) > abs(c):
+                    c = cc
             if abs(c) > threshold:
                 weaker = a if wf_scores.get(a, 0) < wf_scores.get(b, 0) else b
                 flags.append((a, b, c, weaker))
@@ -639,7 +699,8 @@ def inverse_vol_weights(returns_dict: Dict[str, pd.Series], signals_dict: Dict[s
                     for sid, v in vols.items()}
         # Apply manual conviction multipliers (default 1.0) before normalising.
         inv_vols = {
-            sid: iv * CONVICTION.get(sid, 1.0) * decay_conviction_scale(decay[sid]['status'])
+            sid: iv * CONVICTION.get(sid, 1.0)
+            * (decay_conviction_scale(decay[sid]['status']) if apply_decay else 1.0)
             for sid, iv in inv_vols.items()
         }
     else:
@@ -679,29 +740,38 @@ WEIGHTING = os.getenv('WEIGHTING', 'invvol').strip().lower()
 _CLUSTER = {
     'XAU_USD': 'metals', 'XAG_USD': 'metals', 'XPT_USD': 'metals', 'XPD_USD': 'metals',
     'XCU_USD': 'copper',
-    'NAS100_USD': 'equity', 'SPX500_USD': 'equity', 'DE30_EUR': 'equity', 'HK33_HKD': 'equity',
-    'AU200_AUD': 'equity', 'JP225_USD': 'equity', 'UK100_GBP': 'equity', 'CN50_USD': 'equity',
+    'NAS100_USD': 'equity', 'SPX500_USD': 'equity', 'US30_USD': 'equity',
+    'DE30_EUR': 'equity', 'HK33_HKD': 'equity', 'AU200_AUD': 'equity',
+    'JP225_USD': 'equity', 'UK100_GBP': 'equity', 'CN50_USD': 'equity',
     'EUR_USD': 'fx', 'GBP_USD': 'fx', 'EUR_GBP': 'fx', 'EUR_JPY': 'fx', 'GBP_JPY': 'fx',
     'USD_CHF': 'fx', 'USD_JPY': 'fx', 'AUD_USD': 'fx', 'NZD_USD': 'fx',
+    'USD_CAD': 'fx', 'USD_SGD': 'fx',
     'WTICO_USD': 'energy', 'NATGAS_USD': 'energy', 'BCO_USD': 'energy',
-    'WHEAT_USD': 'ags', 'SOYBN_USD': 'ags', 'CORN_USD': 'ags',
+    'WHEAT_USD': 'ags', 'SOYBN_USD': 'ags', 'CORN_USD': 'ags', 'SUGAR_USD': 'ags',
     'BTC_USD': 'crypto', 'ETH_USD': 'crypto', 'LTC_USD': 'crypto',
 }
 
 
-def _apply_cluster_caps(weights: Dict[str, float]) -> Dict[str, float]:
+def _apply_cluster_caps(
+    weights: Dict[str, float],
+    instruments: Dict[str, str] = None,
+) -> Dict[str, float]:
     """Scale down any instrument cluster whose summed weight_scale (own_weight x n)
     exceeds CLUSTER_CAP. No renormalise — the freed risk is dropped, not reshuffled
     into other clusters (that's the point: less concentrated tail exposure)."""
     n = len(weights)
     if n == 0:
         return weights
+    inst_map = instruments or {}
     cap_frac = CLUSTER_CAP / n
     csum: Dict[str, float] = {}
+    clusters: Dict[str, str] = {}
     for sid, w in weights.items():
-        c = _CLUSTER.get(_infer_instrument(sid), 'other')
+        inst = inst_map.get(sid) or _infer_instrument(sid)
+        c = _CLUSTER.get(inst, 'other')
+        clusters[sid] = c
         csum[c] = csum.get(c, 0.0) + w
-    return {sid: w * min(1.0, cap_frac / csum[_CLUSTER.get(_infer_instrument(sid), 'other')])
+    return {sid: w * min(1.0, cap_frac / csum[clusters[sid]])
             for sid, w in weights.items()}
 
 
@@ -913,19 +983,27 @@ def main() -> None:
 
     wf_scores = {r["id"]: r["walk_forward_gt_score"] for r in strategies}
 
-    # 3. Correlation matrix
+    # 3. Correlation matrix (unconditional + conditional active-day)
     active_strategies = [r for r in strategies if r["id"] in returns_dict]
     corr = compute_correlation_matrix({sid: returns_dict[sid] for sid in returns_dict})
+    cond_corr = compute_conditional_correlation_matrix(
+        {sid: returns_dict[sid] for sid in returns_dict},
+        signals_dict=signals_dict,
+    )
     print_correlation_matrix(corr)
 
-    # 4. Flag correlated pairs
-    corr_flags = flag_correlated_pairs(corr, wf_scores, threshold=args.corr_thresh)
+    # 4. Flag correlated pairs (unconditional OR statistically significant active-day > threshold)
+    corr_flags = flag_correlated_pairs(corr, wf_scores, threshold=args.corr_thresh,
+                                       cond_corr=cond_corr)
     if corr_flags:
         print(f"\n⚠  High-correlation pairs (|corr| > {args.corr_thresh}):")
         for a, b, c, weaker in corr_flags:
             direction = "positively" if c > 0 else "negatively"
+            uc = float(corr.loc[a, b])
+            cc = float(cond_corr.loc[a, b]) if (a in cond_corr.index and b in cond_corr.columns) else 0.0
+            src = "conditional active-day" if abs(cc) > abs(uc) else "unconditional"
             print(f"  {_short(a, 38)}  ↔  {_short(b, 38)}")
-            print(f"    corr={c:+.3f} ({direction} correlated)")
+            print(f"    corr={c:+.3f} ({direction}, {src}; uncond={uc:+.3f}, cond={cc:+.3f})")
             print(f"    → Consider halving allocation to '{_short(weaker, 40)}' (lower WF score)")
     else:
         print(f"\n✓ No high-correlation pairs found (threshold: {args.corr_thresh})")
@@ -953,7 +1031,8 @@ def main() -> None:
             weights = {sid: w / total for sid, w in weights.items()}
 
     # Cluster cap LAST (after any renormalise) so nothing re-inflates it.
-    weights = _apply_cluster_caps(weights)
+    inst_map = {r["id"]: r.get("instrument") for r in strategies if r.get("instrument")}
+    weights = _apply_cluster_caps(weights, instruments=inst_map)
 
     # 6. Portfolio stats
     combined_daily = sum(
@@ -966,7 +1045,7 @@ def main() -> None:
     combined_daily = combined_daily.fillna(0)
     combined_daily = combined_daily.loc[pd.Timestamp(args.start):pd.Timestamp(args.end)]
     port_ann_ret   = combined_daily.mean() * 252
-    port_ann_vol   = combined_daily[combined_daily != 0].std() * np.sqrt(252) \
+    port_ann_vol   = combined_daily.std() * np.sqrt(252) \
                      if (combined_daily != 0).sum() > 5 else np.nan
     port_sharpe    = port_ann_ret / port_ann_vol if (port_ann_vol and not np.isnan(port_ann_vol)) else np.nan
 

@@ -389,8 +389,8 @@ def test_prop_ruin_mc_catches_slipped_halt_past_daily_wall_and_renewal_math():
 
     # Renewal expectation check: 50% pass in 1 day, 50% fail in 1 day -> E[days] = 1 + (0.5/0.5)*1 = 2.0
     # (old buggy formula gave 1/0.5 + 1*1 = 3.0).
-    c2 = np.array([0.12, -0.05, 0.0])
-    i2 = np.array([0.12, -0.05, 0.0])
+    c2 = np.array([0.12, -0.05])
+    i2 = np.array([0.12, -0.05])
     out2 = prm.run_paths(c2, i2, np.random.default_rng(42), targets=(0.10,), daily=0.03,
                          total=0.10, halt_frac=0.80, slip=0.004, p_miss=0.0, guard=False,
                          block=1, paths=2000, max_days=10, consistency=1.0)
