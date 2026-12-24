@@ -1225,9 +1225,12 @@ def _category_guidance(name: str) -> str:
 
 # ── Inline fallbacks — byte-identical to the md CONSTRAINT blocks ───────────
 _FALLBACK_WILD = (
-    "WILD MODE: Ignore conventional strategy families. "
-    "Propose something structurally different — unusual timeframe, "
-    "non-standard entry logic, exotic exit rule."
+    "WILD MODE: Ignore conventional strategy families. Propose something "
+    "structurally different — non-standard entry logic, path/bar geometry, or "
+    "exotic exit rule. Choose timeframe `D` (preferred) or `W` ONLY (do NOT "
+    "choose `H1` or `H4`). On `W` bars, keep every rolling lookback `<= 16` "
+    "bars so walk-forward windows (~52 weekly bars) do not abort `[too_short]`, "
+    "and respect the instrument's measured weekly autocorrelation sign."
 )
 _FALLBACK_MACRO = (  # {instrument} {cols} {driver} tokens
     "MACRO MODE: build a strategy whose edge IS a macro relationship. "
@@ -1284,7 +1287,7 @@ _FALLBACK_CALENDAR = (
     ' If you use a weekday, the mapping is the bar\'s OPEN stamp — `6`=Mon, `0`=Tue, `1`=Wed, `2`=Thu, `3`=Fri — and `4`/`5` are EMPTY on FX/index/metals (measured 2019 H1: `4` → 0-5 bars, `5` → 0), so a `dow==4` "Friday" condition fires zero times; prefer `tdom`/`turn_of_month` for dated flows.'
 )
 _FALLBACK_EVENT = (
-    "EVENT-TIMING: build a TWO-SIDED edge timed by the US economic-release calendar using the injected columns days_to_event, days_since_event, event_window (TIMING ONLY — there is NO surprise/actual value). The thesis MUST reference at least one of days_to_event / days_since_event / event_window by name; this visit's GATE SITE pin decides whether the event timing sits in ENTRY or FILTER — follow the pin, and do not put the timing in both places. If the pin puts timing in filter_condition (filter-when), entry_condition MUST be a frequent price/vol trigger that fires inside that window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR); if the pin puts timing in entry_condition, filter_condition MUST add a SEPARATE price/volatility regime state. A second event column in the other condition is usually redundant (event_window==1 implies days_to_event<=5) and is REJECTED as a redundant gate. You MAY repeat an event column as ONE conjunct provided a real gate sits beside it (`event_window==1 AND realized_vol > median`). A thesis that does NOT reference an event column is OFF-SPEC and will be DISCARDED — do NOT fall back to a price-only strategy. Design every window for DAILY bars (these columns are day-resolution). Do NOT AND the event gate with a weekday (`dow`) condition — the stamp mapping is not the intuitive one (6=Mon … 3=Fri, and 4/5 are empty) and pairing the two is what starves entries: 19 of the 24 event zero-signal deaths on 2026-09-28 carried a `dow`. SIGNAL STARVATION: the window is ALREADY the rare part — never AND it with a 10-bar extreme, a prior-close break or an ATR band; use ONE trigger that fires on most bars inside the window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR), and keep the volatility state in the filter when the pin puts timing in the entry."
+    "EVENT-TIMING: build a TWO-SIDED edge timed by the US economic-release calendar using the injected columns days_to_event, days_since_event, event_window (TIMING ONLY — there is NO surprise/actual value). The thesis MUST reference at least one of days_to_event / days_since_event / event_window by name; this visit's GATE SITE pin decides whether the event timing sits in ENTRY or FILTER — follow the pin, and do not put the timing in both places. If the pin puts timing in filter_condition (filter-when), entry_condition MUST be a frequent price/vol trigger that fires inside that window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR); if the pin puts timing in entry_condition, filter_condition MUST add a SEPARATE price/volatility regime state. A second event column in the other condition is usually redundant (event_window==1 implies days_to_event<=5) and is REJECTED as a redundant gate. You MAY repeat an event column as ONE conjunct provided a real gate sits beside it (`event_window==1 AND realized_vol > median`). A thesis that does NOT reference an event column is OFF-SPEC and will be DISCARDED — do NOT fall back to a price-only strategy. Design every window for DAILY bars (these columns are day-resolution). Do NOT AND the event gate with a weekday (`dow`) condition — the stamp mapping is not the intuitive one (6=Mon … 3=Fri, and 4/5 are empty) and pairing the two is what starves entries: 19 of the 24 event zero-signal deaths on 2026-09-28 carried a `dow`. SIGNAL STARVATION: the window is ALREADY the rare part — never AND it with a 10-bar extreme, a prior-close break or an ATR band; use ONE trigger that fires on most bars inside the window (`close > prior close`, `close > SMA(3)`, or a move >= 0.5 ATR), and keep the volatility state in the filter when the pin puts timing in the entry. HARD LIMITS: deterministic vectorized code, at most 4 tunable parameters, at most 200 grid combinations. The validator owns the ATR stop through `compute_returns_with_stop` — do NOT add `atr_stop_mult`, `stop_atr`, or ungridded `max_bars` params."
 )
 
 _FALLBACK_CREATIVE = [
@@ -1349,7 +1352,7 @@ _FALLBACK_NNFX = (
     '\n' +
     '' +
     '\n' +
-    'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). SIGNAL STARVATION: implement the volatility layer as a comparison against its own rolling MEDIAN — never a quantile above 0.5, never a cross on the volatility series — and add no other gate.'
+    'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). SIGNAL STARVATION: implement the volatility layer as a comparison against its own rolling MEDIAN — never a quantile above 0.5, never a cross on the volatility series — and keep confirmation thresholds loose (sign/zero agreement such as `CCI > 0`, `ROC > 0`, `Fisher > 0`, not outer extremes like `CCI > 100` or `Stoch > 80`) with no other gate.'
 )
 _FALLBACK_ACADEMIC = (
     "ACADEMIC RECALL MODE: you are a quantitative researcher drawing on documented pre-2020 academic finance literature. Your assigned anomaly for this slot is: {anomaly}. Build the thesis on THAT anomaly — do not substitute another one, and do not fall back to a generic indicator strategy. A thesis that is not a time-series implementation of the assigned anomaly is OFF-SPEC and will be DISCARDED.\n\n"
@@ -1571,8 +1574,8 @@ def _macro_driver_for(instrument: str, n: int) -> Optional[str]:
     instrument's EXPRESSIBLE list (never skip-forward, which piles skipped slots
     onto the next driver and re-creates monoculture)."""
     try:
-        from macro_fetcher import list_available_columns
-        cols = sorted(list_available_columns(instrument).keys())
+        from macro_fetcher import list_fresh_columns
+        cols = sorted(list_fresh_columns(instrument).keys())
     except Exception:
         cols = []                      # fail-soft: no gating, caller falls back
     expressible = [
@@ -1590,8 +1593,8 @@ def _macro_constraint_for(instrument: str, n: int = None) -> str:
     # source of truth). When `n` is provided the slot is pinned to ONE driver by
     # the scheduler (rotation), not left to the model's prose-anchored defaults —
     # the fix that broke the real-yield/DXY/carry monoculture.
-    from macro_fetcher import list_available_columns
-    cols = sorted(list_available_columns(instrument).keys())
+    from macro_fetcher import list_fresh_columns
+    cols = sorted(list_fresh_columns(instrument).keys())
     driver = (_macro_driver_for(instrument, n) or '') if n is not None else ''
     return _category_constraint('macro', instrument=instrument, cols=cols, driver=driver)
 
@@ -1834,8 +1837,8 @@ def _academic_constraint_for(instrument: str, n: int, timeframes=None) -> str:
     next expressible entry" walk here — it retires the skipped entry's residue and
     starved both FX-only forms to zero draws (see that function's docstring).
     """
-    from macro_fetcher import list_available_columns
-    cols = sorted(list_available_columns(instrument).keys())
+    from macro_fetcher import list_fresh_columns
+    cols = sorted(list_fresh_columns(instrument).keys())
     anomaly = _academic_anomaly_for(instrument, n, timeframes)
     return _category_constraint('academic', anomaly=anomaly,
                                 instrument=instrument, cols=cols)
@@ -2058,25 +2061,29 @@ _ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
                   'Weekend re-pricing (Friday-close vs Monday-open gap)'],
     'USD_JPY':   ['BoJ-meeting-window proxy (~dt.day 5 — month-start vol)',
                   'Month-end Japanese repatriation flow (last 3 trading days)',
-                  'Quarter-end JPY-flow (month in 3,6,9,12 AND last week)'],
+                  'Weekend re-pricing (open - close.shift(1) on day_of_week==6 — Monday session)'],
     'USD_CHF':   ['Month-end repatriation flow (last 3 trading days)',
                   'Month-start CHF safe-haven/repatriation flow (dt.day<=5)'],
     'AUD_USD':   ['RBA first-Tuesday meeting (day_of_week==0 AND (date+1d).dt.day<=7)',
                   'Mid-month commodity-data window (dt.day 10-18)',
-                  'Quarter-end commodity export rebalancing (month in 3,6,9,12 AND last 3 trading days)'],
+                  'Weekend re-pricing (open - close.shift(1) on day_of_week==6 — Monday session)'],
     'NZD_USD':   ['Mid-month commodity/dairy data window (dt.day 10-18)',
-                  'Quarter-end NZ repatriation flow (month in 3,6,9,12 AND last 3 trading days)'],
+                  'Month-end NZ repatriation flow (last 3 trading days)',
+                  'Weekend re-pricing (open - close.shift(1) on day_of_week==6 — Monday session)'],
     'EUR_GBP':   ['Month-end ratio rebalance (last 3 trading days)',
-                  'Quarter-end ratio rebalance (month in 3,6,9,12 AND last 3 trading days)'],
+                  'Month-start UK/Euro fixing rebalance (dt.day<=5)',
+                  'Weekend re-pricing (open - close.shift(1) on day_of_week==6 — Monday session)'],
     'EUR_JPY':   ['Month-end carry-trade rebalance (last 3 trading days)',
                   'Month-start JPY repatriation flow (dt.day<=6)'],
-    'GBP_JPY':   ['Quarter-end carry rebalance (month in 3,6,9,12 AND last week)',
-                  'Month-end UK fixing flow (last 3 trading days)'],
+    'GBP_JPY':   ['Month-start UK/JPY carry rebalance (dt.day<=6)',
+                  'Month-end UK fixing flow (last 3 trading days)',
+                  'Weekend re-pricing (open - close.shift(1) on day_of_week==6 — Monday session)'],
     # Metals
     'XAU_USD':   ['Month-end ETF rebalance (last 3 trading days)',
                   'NFP-Friday gold reaction (first Friday — day_of_week==3 AND (date+1d).dt.day<=7)'],
     'XAG_USD':   ['Month-end industrial rebalance (last 3 trading days)',
-                  'Quarter-end industrial-demand rebalance (month in 3,6,9,12 AND last 3 trading days)'],
+                  'Month-start silver allocation flow (dt.day<=5)',
+                  'Weekend re-pricing (open - close.shift(1) on day_of_week==6 — Monday session)'],
     # Energy
     'WTICO_USD': ['Weekly EIA inventory release (day_of_week==1 — Wednesday session)',
                   'Driving season seasonal-rise (month in 5,6,7,8)',
@@ -2105,7 +2112,7 @@ _ASSET_MODE_CONCEPTS_V2: Dict[str, List[str]] = {
                   'Month-end / quarter-end rebalance (last 3 trading days)'],
     'ETH_USD':   ['Weekend gap re-pricing after the Sunday open (open - close.shift(1) on day_of_week==6)',
                   'Month-end rebalance (last 3 trading days)',
-                  'Quarter-end rebalance (month in 3,6,9,12 AND last week)'],
+                  'Month-start crypto allocation flow (dt.day<=5)'],
     'LTC_USD':   ['Weekend gap (open - close.shift(1) when day_of_week==6 — Monday session)',
                   'Month-end rebalance (last 3 trading days)'],
 }
@@ -3213,7 +3220,10 @@ def _nnfx_mode_for(visit: int) -> str:
     except Exception:
         visit = 0
     base, conf = _NNFX_COMBOS[visit % len(_NNFX_COMBOS)]
-    vol = _NNFX_VOL_FILTERS[(visit // len(_NNFX_COMBOS)) % len(_NNFX_VOL_FILTERS)]
+    # Alternate vol filter EVERY visit (never lock 20 consecutive visits onto
+    # one starving vol filter) while keeping uniform Cartesian coverage over
+    # len(_NNFX_COMBOS) * len(_NNFX_VOL_FILTERS): 20*c + k - c ≡ c + k (mod 6).
+    vol = _NNFX_VOL_FILTERS[(visit - (visit // len(_NNFX_COMBOS))) % len(_NNFX_VOL_FILTERS)]
     return (
         _NNFX_CONSTRAINT
         + f"\n\nTHIS VISIT IS PINNED — the 'Default example' line above is NOT this "
@@ -3284,11 +3294,13 @@ def _calendar_mechanisms(monthly_prose: str):
          'month-end index/pension rebalancing into this index (trackers and pension funds '
          'adjusting weights at month-end and into the new month)'),
         ('quarterly-index-rebalance', 'index',
-         'the quarterly index rebalance / triple-witching expiry window, with the flow '
-         'that does the trading named'),
+         'the month-end / quarter-end institutional index rebalance window (tdom_left <= 4 '
+         'or tdom <= 3 across all months, or a multi-day pre+post rebalance window so the '
+         '6-month signal probe still fires >= 10 trades — never a 1-day quarter-only bucket)'),
         ('options-expiry-positioning', 'index',
-         'options-expiry positioning into the monthly settlement (pin risk and the gamma '
-         'unwind into expiry)'),
+         'options-expiry week positioning around monthly settlement (multi-day window e.g. '
+         'tdom in 12..17 capturing pre-expiry pin and post-expiry gamma unwind — never a '
+         'single expiry day that starves the 6-month probe)'),
     )
 _CALENDAR_MECHANISMS_V2 = _calendar_mechanisms(_MONTHLY_SEASONALITY_PROSE_V2)
 _CALENDAR_MECHANISMS_LEGACY = _calendar_mechanisms(_MONTHLY_SEASONALITY_PROSE_LEGACY)
@@ -3591,12 +3603,15 @@ def _wild_mode_for(visit: int) -> str:
     return (
         _WILD_CONSTRAINT
         + f"\n\nTHIS VISIT IS PINNED — be different in THIS direction: MECHANISM = "
-          f"{name}: {prose}. Keep the unusual-timeframe freedom, but build this "
-          f"mechanism rather than reaching for RSI, Bollinger or a z-score. Keep it "
-          f"TRADEABLE: one broad two-sided entry that fires in ordinary bars (not "
-          f"only rare events), at most one independent regime filter, and a "
-          f"mechanism exit reading the entry's own quantity — zero-signal is wild's "
-          f"dominant failure."
+          f"{name}: {prose}. Pick timeframe D (preferred) or W ONLY — do NOT pick "
+          f"H1 or H4 (non-deployable on the daily/weekly prop runner). If you pick "
+          f"W, keep ALL rolling lookbacks <= 16 bars so walk-forward windows (~52 "
+          f"weekly bars) do not abort [too_short], and match the instrument's "
+          f"measured weekly autocorrelation sign. Build this mechanism rather than "
+          f"reaching for RSI, Bollinger or a z-score. Keep it TRADEABLE: one broad "
+          f"two-sided entry that fires in ordinary bars (not only rare events), at "
+          f"most one independent regime filter, and a mechanism exit reading the "
+          f"entry's own quantity — zero-signal is wild's dominant failure."
     )
 
 
@@ -3657,6 +3672,17 @@ _EVENT_GATE_SITES = (
      'price threshold as days_to_event falls / days_since_event rises (signals stay '
      'in {-1, 0, 1}, so scale the entry threshold, not position size)'),
 )
+
+
+# US FRED release calendar (CPI, NFP, GDP, PPI, PCE) drives USD pairs, US equity
+# indices, metals, crude, and USD-quoted crypto — NOT China A50, grains, ASX, or
+# non-USD crosses (measured 2026-12-23: 14 CN50_USD struct-rejects and 87.5% IS
+# failure when EVENT rotated onto non-US markets).
+_EVENT_US_INSTRUMENTS = frozenset({
+    'EUR_USD', 'GBP_USD', 'USD_JPY', 'USD_CHF', 'AUD_USD', 'NZD_USD', 'USD_CAD',
+    'XAU_USD', 'XAG_USD', 'SPX500_USD', 'NAS100_USD', 'WTICO_USD',
+    'BTC_USD', 'ETH_USD',
+})
 
 
 def _event_mode_for(visit: int) -> str:
@@ -4229,6 +4255,12 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
         macro = bucket == 'macro'
         calendar = bucket == 'calendar'
         event = bucket == 'event'
+        if event and not focus and inst not in _EVENT_US_INSTRUMENTS:
+            for _k in range(1, len(instruments)):
+                _alt = instruments[(i - 1 + pool_offset + _k) % len(instruments)]
+                if _alt in _EVENT_US_INSTRUMENTS:
+                    inst = _alt
+                    break
         nnfx = bucket == 'nnfx'
         asset_constraint = None
         if bucket == 'asset':

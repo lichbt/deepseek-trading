@@ -237,6 +237,50 @@ def _record_stale(col_name: str, series_id: str, last_obs, age: int) -> None:
 
 
 _SEEN_STALE: set = set()
+_STALE_CACHE: Dict[str, tuple] = {}
+
+
+def stale_series_ids(db_path: Optional[Path] = None) -> frozenset:
+    """Return FRED series_ids whose latest cached observation exceeds tolerance.
+
+    Used by prompt builders (`list_fresh_columns`) so MACRO / ACADEMIC slots do
+    not assign dead constant columns. Cached by (path, mtime_ns) and fail-soft
+    to empty when the cache DB is absent or unreadable.
+    """
+    path = Path(db_path) if db_path is not None else MACRO_DB
+    if not path.exists():
+        return frozenset()
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        return frozenset()
+    key = str(path.resolve())
+    cached = _STALE_CACHE.get(key)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+    stale = set()
+    try:
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        with contextlib.closing(conn):
+            rows = conn.execute(
+                'SELECT series_id, MAX(date) FROM fred_series GROUP BY series_id'
+            ).fetchall()
+    except Exception:
+        return frozenset()
+    today = pd.Timestamp.now().normalize()
+    for sid, max_dt in rows:
+        if not sid or not max_dt:
+            continue
+        try:
+            age = int((today - pd.Timestamp(max_dt).normalize()).days)
+        except Exception:
+            continue
+        if age > _staleness_tolerance_days(sid):
+            stale.add(sid)
+    result = frozenset(stale)
+    _STALE_CACHE[key] = (mtime_ns, result)
+    return result
 
 
 def _check_freshness(col_name: str, series_id: str) -> None:
@@ -541,3 +585,18 @@ def enrich_with_macro(
 def list_available_columns(instrument: str) -> Dict[str, str]:
     """Return the {col_name: fred_series_id} map for an instrument."""
     return {**_UNIVERSAL_COLS, **_INSTRUMENT_COLS.get(instrument, {})}
+
+
+def list_fresh_columns(instrument: str,
+                       db_path: Optional[Path] = None) -> Dict[str, str]:
+    """Like list_available_columns, excluding series stale in macro_data.db.
+
+    Falls back to all available columns when macro_data.db is absent or every
+    column would be filtered out, so tests and cold checkouts behave identically.
+    """
+    cols = list_available_columns(instrument)
+    stale = stale_series_ids(db_path)
+    if not stale:
+        return cols
+    fresh = {c: sid for c, sid in cols.items() if sid not in stale}
+    return fresh or cols

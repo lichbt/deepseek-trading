@@ -3,7 +3,7 @@
 
 ## CONSTRAINT
 
-WILD MODE: Ignore conventional strategy families. Propose something structurally different — unusual timeframe, non-standard entry logic, exotic exit rule.
+WILD MODE: Ignore conventional strategy families. Propose something structurally different — non-standard entry logic, path/bar geometry, or exotic exit rule. Choose timeframe `D` (preferred) or `W` ONLY (do NOT choose `H1` or `H4`). On `W` bars, keep every rolling lookback `<= 16` bars so walk-forward windows (~52 weekly bars) do not abort `[too_short]`, and respect the instrument's measured weekly autocorrelation sign.
 
 ## GUIDANCE
 
