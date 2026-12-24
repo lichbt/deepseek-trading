@@ -129,12 +129,15 @@ def run_step(target, returns, rng, a, total=None, acct=None):
             # window. Bootstrapped days are exchangeable, so a fixed K is still
             # an approximation of signal-preserved wait — calibrate K from
             # risk_model_sim's --halt-resume wait arm on the real path.
+            eps = 1e-9
             if flat_left > 0:
                 flat_left -= 1
                 x = 0.0
-            # The guard fires BEFORE the day is booked: it cannot un-lose what the
-            # book already gave up, it only stops the rest of the session.
-            elif a.mode != "none" and x < caught_at:
+            # The guard fires BEFORE the day is booked whenever the loss reaches
+            # the halt line (a.halt), not only past caught_at: a day in
+            # [caught_at, a.halt] still triggers the breaker, pays slippage, and
+            # enters the post-halt flat window.
+            elif a.mode != "none" and x <= a.halt + eps:
                 if a.mode == "perfect":
                     x = a.halt
                     flat_left = getattr(a, "post_halt_flat", 1)
@@ -146,17 +149,18 @@ def run_step(target, returns, rng, a, total=None, acct=None):
             if acct is not None:
                 acct.book(x)
             best = max(best, equity - prev)
-            if x <= a.daily:
+            if x <= a.daily + eps:
                 return "daily", days
             # EPS, matching fix_runner.halt_decision/prop_guard: the thresholds are
             # products of decimals with no exact binary form (1.1 * 0.9 =
             # 0.9900000000000001), so an exact -10.00% day compared strictly and
             # did NOT breach. Round toward halting.
-            eps = 1e-9
             if a.total_mode == "underwater":
+                if acct is None:
+                    raise ValueError("total_mode='underwater' requires an _Acct instance")
                 # The account-wide peak, not the step's: step 2 inherits the
                 # high-water mark step 1 set.
-                if acct is not None and acct.equity - (1.0 + a.total) * acct.peak <= eps:
+                if acct.equity - (1.0 + a.total) * acct.peak <= eps:
                     return "total", days
             elif equity - 1 <= (a.total if total is None else total) + eps:
                 return "total", days

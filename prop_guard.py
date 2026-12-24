@@ -339,10 +339,27 @@ def _load_state() -> dict:
         return {}
 
 
+def _atomic_write_json(path: str, payload: dict, **dump_kw) -> None:
+    """Write JSON atomically via sibling temp file + fsync + os.replace."""
+    tmp = f'{path}.tmp.{os.getpid()}'
+    try:
+        with open(tmp, 'w') as fh:
+            json.dump(payload, fh, **dump_kw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _save_state(state: dict) -> None:
     try:
-        with open(STATE_FILE, 'w') as fh:
-            json.dump(state, fh, indent=1, sort_keys=True)
+        _atomic_write_json(STATE_FILE, state, indent=1, sort_keys=True)
     except Exception as e:
         print(f'[prop_guard] state save failed: {e}', file=sys.stderr)
 
@@ -406,7 +423,8 @@ def update(nav: float = None, balance: float = None) -> dict:
         if not st:
             if balance is None:
                 balance = _fetch_balance()
-            st = {'peak_nav': max(nav, seed), 'start_nav': seed, 'day': day,
+            st = {'peak_nav': max(nav, seed), 'peak_low_nav': nav,
+                  'start_nav': seed, 'day': day,
                   'day_anchor_nav': daily_base(balance, nav),
                   'day_base_balance': balance, 'day_base_equity': nav,
                   'day_low_nav': nav,
@@ -451,19 +469,39 @@ def update(nav: float = None, balance: float = None) -> dict:
             st['day_base_equity']   = nav
             st['day_low_nav'] = nav
 
-        st['peak_nav']    = max(st.get('peak_nav', nav), nav)
+        # Track chronological trough since current peak: a new peak resets
+        # peak_low_nav to nav so a pre-peak morning dip followed by an afternoon
+        # rally to new highs can never fabricate a post-peak underwater breach.
+        prev_peak = st.get('peak_nav')
+        if prev_peak is None or nav > prev_peak:
+            st['peak_nav'] = nav
+            st['peak_low_nav'] = nav
+        else:
+            st['peak_nav'] = prev_peak
+            if 'peak_low_nav' in st:
+                st['peak_low_nav'] = min(st['peak_low_nav'], nav)
+            elif (st.get('day_low_nav') is not None
+                  and st.get('day_anchor_nav') is not None
+                  and st['day_anchor_nav'] < prev_peak):
+                # Migrating legacy state: today's anchor is below the prior peak,
+                # so today's day_low_nav is guaranteed chronologically post-peak.
+                st['peak_low_nav'] = min(st['day_low_nav'], nav)
+            else:
+                st['peak_low_nav'] = nav
         st['day_low_nav'] = min(st.get('day_low_nav', nav), nav)
         st['last_nav']    = nav
         st['last_updated'] = now.isoformat()
 
         peak   = st['peak_nav'] if PEAK_ANCHOR == 'peak' else st['start_nav']
         anchor = st['day_anchor_nav']
+        peak_low = st['peak_low_nav'] if PEAK_ANCHOR == 'peak' else st['day_low_nav']
 
         total_dd_now   = (nav - peak) / peak if peak else 0.0
+        total_dd_worst_since_peak = (min(nav, peak_low) - peak) / peak if peak else 0.0
         daily_dd_now   = (nav - anchor) / anchor if anchor else 0.0
         daily_dd_worst = (st['day_low_nav'] - anchor) / anchor if anchor else 0.0
 
-        st['max_total_dd']   = min(st.get('max_total_dd', 0.0), total_dd_now)
+        st['max_total_dd']   = min(st.get('max_total_dd', 0.0), total_dd_worst_since_peak)
         st['worst_daily_dd'] = min(st.get('worst_daily_dd', 0.0), daily_dd_worst)
 
         _save_state(st)
@@ -476,9 +514,11 @@ def update(nav: float = None, balance: float = None) -> dict:
             # limit is breached "at any point during the day", so the low — not
             # the sampled tick — is what a halt must be judged on.
             'day_low': st['day_low_nav'],
+            'peak_low': peak_low,
             'day_base_balance': st.get('day_base_balance'),
             'day_base_equity': st.get('day_base_equity'),
             'total_dd_now': total_dd_now,
+            'total_dd_worst_since_peak': total_dd_worst_since_peak,
             'daily_dd_now': daily_dd_now,
             'daily_dd_worst': daily_dd_worst,
             'max_total_dd': st['max_total_dd'],
@@ -491,7 +531,7 @@ def update(nav: float = None, balance: float = None) -> dict:
 
 
 def _status_icon(dd: float, limit: float) -> str:
-    used = abs(dd) / limit if limit else 0
+    used = max(0.0, -dd) / limit if limit else 0
     if used >= 1.0:
         return '🚨'
     if used >= WARN_FRACTION:
@@ -533,16 +573,22 @@ def metrics_from_state(st: dict) -> dict:
     if nav is None or anchor is None:
         return {}
     peak = st.get('peak_nav') if PEAK_ANCHOR == 'peak' else start
+    raw_peak_low = st.get('peak_low_nav') if PEAK_ANCHOR == 'peak' else low
+    peak_low = nav if raw_peak_low is None else min(nav, raw_peak_low)
     total_dd_now = (nav - peak) / peak if peak else 0.0
+    total_dd_worst_since_peak = (peak_low - peak) / peak if peak else 0.0
     daily_dd_now = (nav - anchor) / anchor if anchor else 0.0
     daily_dd_worst = (low - anchor) / anchor if low is not None and anchor else daily_dd_now
     gain = (nav - start) / start if start else 0.0
     return {
         'nav': nav, 'anchor_nav': peak, 'start_nav': start, 'day_anchor': anchor,
         'day_low': low,
+        'peak_low': peak_low,
         'day_base_balance': st.get('day_base_balance'),
         'day_base_equity': st.get('day_base_equity'),
-        'total_dd_now': total_dd_now, 'daily_dd_now': daily_dd_now,
+        'total_dd_now': total_dd_now,
+        'total_dd_worst_since_peak': total_dd_worst_since_peak,
+        'daily_dd_now': daily_dd_now,
         'daily_dd_worst': daily_dd_worst,
         'max_total_dd': st.get('max_total_dd', 0.0),
         'worst_daily_dd_all': st.get('worst_daily_dd', 0.0),
@@ -560,9 +606,10 @@ def report_section(m: dict = None, compact: bool = False) -> str:
         m = update()
     if not m:
         return '🛡 <b>Prop Limits</b>\n  (account NAV unavailable)'
+    total_dd_eff = min(m['total_dd_now'], m.get('total_dd_worst_since_peak', m['total_dd_now']))
     if compact:
         di = _status_icon(m['daily_dd_worst'], DAILY_DD_LIMIT)
-        ti = _status_icon(m['total_dd_now'], TOTAL_DD_LIMIT)
+        ti = _status_icon(total_dd_eff, TOTAL_DD_LIMIT)
         anchor_label = 'start' if PEAK_ANCHOR == 'start' else 'peak'
         return (
             f"🛡 <b>Prop</b> ({VENUE}) ${m['nav']:,.0f}\n"
@@ -573,7 +620,7 @@ def report_section(m: dict = None, compact: bool = False) -> str:
             f"P {m['gain']*100:+.2f}%/+{PROFIT_TARGET*100:.0f}%"
         )
     di = _status_icon(m['daily_dd_worst'], DAILY_DD_LIMIT)
-    ti = _status_icon(m['total_dd_now'], TOTAL_DD_LIMIT)
+    ti = _status_icon(total_dd_eff, TOTAL_DD_LIMIT)
     anchor_label = 'start' if PEAK_ANCHOR == 'start' else 'peak'
     prof_used = m['gain'] / PROFIT_TARGET if PROFIT_TARGET else 0
     pi = '🎯' if m['gain'] >= PROFIT_TARGET else '📈'
@@ -595,8 +642,9 @@ def _maybe_alert(m: dict) -> None:
     de-duplicated per day so it doesn't spam every run."""
     if not m or ALERT_MODE in ('0', 'off', 'none', 'false'):
         return
-    daily_used = abs(m['daily_dd_worst']) / DAILY_DD_LIMIT
-    total_used = abs(m['total_dd_now']) / TOTAL_DD_LIMIT
+    total_dd_eff = min(m['total_dd_now'], m.get('total_dd_worst_since_peak', m['total_dd_now']))
+    daily_used = max(0.0, -m['daily_dd_worst']) / DAILY_DD_LIMIT
+    total_used = max(0.0, -total_dd_eff) / TOTAL_DD_LIMIT
     level = None
     if daily_used >= 1.0 or total_used >= 1.0:
         level = 'breach'
@@ -617,7 +665,7 @@ def _maybe_alert(m: dict) -> None:
             f"{emoji} <b>PROP DD {level.upper()}</b>\n"
             f"Daily: {m['daily_dd_worst']*100:+.2f}% / -{DAILY_DD_LIMIT*100:.0f}% "
             f"({daily_used*100:.0f}% used)\n"
-            f"Total: {m['total_dd_now']*100:+.2f}% / -{TOTAL_DD_LIMIT*100:.0f}% "
+            f"Total: {total_dd_eff*100:+.2f}% / -{TOTAL_DD_LIMIT*100:.0f}% "
             f"({total_used*100:.0f}% used)\n"
             f"NAV: ${m['nav']:,.0f}"
         )
@@ -629,26 +677,29 @@ def _maybe_alert(m: dict) -> None:
 
 def _update_halt_flag(m: dict) -> None:
     """Write trading_halt.flag when a DD reaches HALT_FRACTION of its limit;
-    remove it once BOTH daily and total are back under. No-op unless
-    PROP_GUARD_HALT=1. live_test reads the flag before every order."""
+    remove it once BOTH daily and worst-since-peak total are back under (for
+    trailing underwater total, worst-since-peak resets on a new high-water
+    mark). No-op unless PROP_GUARD_HALT=1. live_test reads the flag before
+    every order."""
     if not HALT_ENABLED or not m:
         return
-    daily_used = abs(m['daily_dd_worst']) / DAILY_DD_LIMIT
-    total_used = abs(m['total_dd_now']) / TOTAL_DD_LIMIT
+    total_dd_eff = min(m['total_dd_now'], m.get('total_dd_worst_since_peak', m['total_dd_now']))
+    daily_used = max(0.0, -m['daily_dd_worst']) / DAILY_DD_LIMIT
+    total_used = max(0.0, -total_dd_eff) / TOTAL_DD_LIMIT
     breached = daily_used >= HALT_FRACTION or total_used >= HALT_FRACTION
     try:
         if breached:
             which = []
             if daily_used >= HALT_FRACTION: which.append(f'daily {m["daily_dd_worst"]*100:+.2f}%')
-            if total_used >= HALT_FRACTION: which.append(f'total {m["total_dd_now"]*100:+.2f}%')
+            if total_used >= HALT_FRACTION: which.append(f'total {total_dd_eff*100:+.2f}%')
             payload = {
                 'flatten': HALT_FLATTEN,
                 'reason': 'DD ' + ' & '.join(which) + f' >= {HALT_FRACTION*100:.0f}% of limit',
                 'daily_dd_worst': m['daily_dd_worst'], 'total_dd_now': m['total_dd_now'],
+                'total_dd_worst_since_peak': total_dd_eff,
                 'nav': m['nav'], 'ts': datetime.now(timezone.utc).isoformat(),
             }
-            with open(HALT_FLAG_FILE, 'w') as fh:
-                json.dump(payload, fh, indent=1)
+            _atomic_write_json(HALT_FLAG_FILE, payload, indent=1)
             print(f'[prop_guard] ⛔ HALT flag WRITTEN ({payload["reason"]}, '
                   f'flatten={HALT_FLATTEN})', file=sys.stderr)
         elif os.path.exists(HALT_FLAG_FILE):

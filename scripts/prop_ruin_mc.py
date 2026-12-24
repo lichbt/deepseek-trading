@@ -59,16 +59,13 @@ def run_paths(close, intra, rng, targets, daily, total, halt_frac, slip,
                     c, lo = close[j], intra[j]
                     if guard and lo <= halt_level:
                         # Guard sees the floating low cross the line.
-                        if p_miss and rng.random() < p_miss:
-                            # Missed: the full day lands, and the FLOATING LOW is
-                            # what the firm judges — not the close.
-                            if lo <= -abs(daily):
-                                failed, alive = "ruin_daily", False
-                                break
-                        else:
-                            c = caught_at        # flattened at the halt, day over
+                        if not (p_miss and rng.random() < p_miss):
+                            c = caught_at        # flattened at the halt + slip, day over
                             lo = caught_at
-                    elif lo <= -abs(daily):
+                    # Always test the resulting low against the daily wall — even
+                    # after a caught halt, because halt_level - slip can itself
+                    # cross -daily_limit (e.g. halt_frac=0.90 + 0.4pp slip).
+                    if lo <= -abs(daily):
                         failed, alive = "ruin_daily", False
                         break
                     prev = equity
@@ -109,6 +106,7 @@ def run_paths(close, intra, rng, targets, daily, total, halt_frac, slip,
 
     pr = out["pass"] / paths
     q = np.percentile(ok_days, [50, 75]) if ok_days else [np.nan, np.nan]
+    mok = float(np.mean(ok_days)) if ok_days else float("nan")
     mdf = float(np.mean(fail_days)) if fail_days else 0.0
     return {
         "pass_pct": 100 * pr,
@@ -117,7 +115,7 @@ def run_paths(close, intra, rng, targets, daily, total, halt_frac, slip,
         "ruin_total_pct": 100 * out["ruin_total"] / paths,
         "timeout_pct": 100 * out["timeout"] / paths,
         "median_days": q[0], "p75_days": q[1],
-        "expected_days_per_funded": (q[0] / pr + (1 - pr) / pr * mdf) if pr else float("inf"),
+        "expected_days_per_funded": (mok + (1 - pr) / pr * mdf) if pr else float("inf"),
     }
 
 

@@ -314,9 +314,27 @@ DEFER_SHUT_MARKET = os.getenv('DEFER_SHUT_MARKET', '0') == '1'
 DEFER_FILE        = os.path.join(_STATE_DIR, 'deferred_actions.json')
 
 
+def _atomic_write_json(path, payload, **dump_kw):
+    """Write JSON atomically via sibling temp file + fsync + os.replace."""
+    tmp = f'{path}.tmp.{os.getpid()}'
+    try:
+        with open(tmp, 'w') as fh:
+            json.dump(payload, fh, **dump_kw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def halt_decision(equity, day_anchor, start_equity,
                   daily_limit=None, total_limit=None, fraction=None,
-                  day_low=None):
+                  day_low=None, total_low=None):
     """-> None | 'daily' | 'total'. Pure: no clock, no I/O, no broker.
 
     Both drawdowns are measured on EQUITY INCLUDING OPEN POSITIONS, because that
@@ -334,6 +352,13 @@ def halt_decision(equity, day_anchor, start_equity,
     and the guard never saw it. Defaults to `equity` so a caller without a
     persisted low degrades to the old behaviour rather than to no check.
 
+    `total_low` is the chronologically tracked low SINCE `start_equity` (the
+    running peak) was established. Passing `day_low` into the total test can
+    compare a pre-peak morning dip against an afternoon all-time high and
+    fabricate a permanent total halt on a winning day; live callers pass
+    `prop_guard`'s chronological `peak_low` here, while prior-peak callers
+    (like `risk_model_sim`) may omit it or pass `low_cotimed` directly.
+
     Total is checked FIRST and is the more serious verdict: the daily anchor
     resets every session, the total peak never does, so a total breach must not
     be reported as the recoverable one.
@@ -348,16 +373,20 @@ def halt_decision(equity, day_anchor, start_equity,
     fraction    = GUARD_FRACTION if fraction is None else fraction
     if not equity or not day_anchor or not start_equity:
         return None                                  # unknown != safe, but unknown != breach
-    low = equity if not day_low else min(float(day_low), float(equity))
+    daily_low = equity if not day_low else min(float(day_low), float(equity))
+    if total_low is not None:
+        t_low = float(equity) if not total_low else min(float(total_low), float(equity))
+    else:
+        t_low = daily_low
     # EPS because the thresholds are products of decimals that have no exact
     # binary form: 0.03 * 0.80 is -0.024000000000000004, so an equity exactly
     # 2.40% down compared as strictly-greater and did NOT halt. On a threshold
     # whose whole job is firing before a permanent termination, round toward
     # halting.
     eps = 1e-9
-    if (low - start_equity) / start_equity <= -abs(total_limit) * fraction + eps:
+    if (t_low - start_equity) / start_equity <= -abs(total_limit) * fraction + eps:
         return 'total'
-    if (low - day_anchor) / day_anchor <= -abs(daily_limit) * fraction + eps:
+    if (daily_low - day_anchor) / day_anchor <= -abs(daily_limit) * fraction + eps:
         return 'daily'
     return None
 
@@ -365,11 +394,12 @@ def halt_decision(equity, day_anchor, start_equity,
 def halt_is_active(halt, today):
     """Is a recorded halt still binding on `today`?
 
-    A DAILY halt is a PAUSE: it latches for the rest of the trading day and
-    lifts when the broker's day rolls, so the book re-establishes on the next
-    pass. A TOTAL halt never lifts on its own — the static limit does not reset,
-    so re-entering after one walks straight back at the account limit. Clearing
-    it is a human decision: delete trading_halt.json.
+    A DAILY halt latches for the rest of the trading day and lifts when the
+    broker's day rolls; because guard_tick flattens with preserve_signal=True,
+    sleeves remain flat until their signal genuinely changes rather than
+    auto-reopening the halted losing position on the next pass. A TOTAL halt
+    never lifts on its own — clearing it is a human decision: delete
+    trading_halt.json.
     """
     if not halt:
         return False
@@ -433,21 +463,31 @@ _FALLBACK = {'JPY': 1/150., 'CHF': 1/0.91, 'CAD': 1/1.37, 'HKD': 1/7.80,
              'EUR': 1.08, 'GBP': 1.25, 'AUD': 0.66}
 def q2usd(inst):
     """Value of 1 quote-ccy unit in USD, from OANDA DATA (FIX has no quote session).
-    USD-quoted -> 1.0 exact; else the conversion pair's latest OANDA close (fallback const)."""
+    USD-quoted -> 1.0 exact; else the conversion pair's latest OANDA close (fallback const).
+    Cached per UTC date; transient fetch failures are NEVER cached so the next pass retries."""
     q = inst.split('_')[1]
     if q == 'USD': return 1.0
-    if q in _q2u_cache: return _q2u_cache[q]
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    cache_key = (q, today)
+    if cache_key in _q2u_cache:
+        return _q2u_cache[cache_key]
     pair, invert = _CONV.get(q, (None, False))
     r = _FALLBACK.get(q, 1.0)
     if pair:
         try:
-            end = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
-            start = (datetime.utcnow() - timedelta(days=7)).strftime('%Y-%m-%d')
+            end = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d')
+            start = (datetime.now(timezone.utc) - timedelta(days=7)).strftime('%Y-%m-%d')
             px = float(get_candles_date_range(pair, start, end, granularity='D')['close'].iloc[-1])
+            if not np.isfinite(px) or px <= 0:
+                raise ValueError(f'non-finite/non-positive FX close {px!r}')
             r = (1.0 / px) if invert else px
-        except Exception:
-            pass
-    _q2u_cache[q] = r
+            _q2u_cache[cache_key] = r
+            return r
+        except Exception as exc:
+            print(f"  [q2usd] live fetch for {pair} failed ({exc!r}); using uncached fallback {r:g}",
+                  file=sys.stderr)
+            return r
+    _q2u_cache[cache_key] = r
     return r
 
 def _atr(df, n=14):
@@ -487,10 +527,11 @@ def load_sleeves():
         if tf not in ('D', 'W'):
             skipped.append((sid, f'{tf} timeframe not supported')); continue
         inst = row.get('instrument') or P._infer_instrument(sid)  # DB column is authoritative;
-        if inst not in _FIX_SYMBOL_ID:                            # infer only as fallback
-            skipped.append((sid, f'{inst} not on cTrader')); continue
-        if sid not in W:
-            skipped.append((sid, 'no weight')); continue
+        _supported = _CT_VOL_SPEC if VENUE == 'ctrader' else _FIX_SYMBOL_ID
+        if inst not in _supported:                                # infer only as fallback
+            skipped.append((sid, f'{inst} not on {"cTrader" if VENUE == "ctrader" else "FIX"}')); continue
+        if sid not in W or float(W[sid]) <= 0:
+            skipped.append((sid, 'no weight' if sid not in W else 'zero weight')); continue
         out.append(dict(sid=sid, inst=inst, tf=tf, code=row['code'],
                         params=json.loads(row['best_params'] or '{}'),
                         arch=P._infer_archetype(row['code'], row.get('archetype') or 'standard',
@@ -549,12 +590,16 @@ def _apply_reload(sleeves, adapters):
           + ", ".join(f'{s}({r})' for s, r in skipped), flush=True)
     return new
 
-def _corr_scale(sleeve, state):
-    sig = state.get(sleeve['sid'], {}).get('signal', 0)
+def _corr_scale(sleeve, state, sig=None):
+    """Halve size when a correlated peer currently holds a live position in the
+    SAME direction as the incoming trade `sig`."""
+    if sig is None:
+        sig = state.get(sleeve['sid'], {}).get('signal', 0)
     if sig == 0:
         return 1.0
     for peer in sleeve.get('corr_peers', []):
-        if state.get(peer, {}).get('signal', 0) == sig:
+        pst = state.get(peer, {})
+        if pst.get('pos_id') and pst.get('side') == sig:
             return 0.5
     return 1.0
 
@@ -571,7 +616,8 @@ def latest(sleeve):
         df = inject_supplementary_data(df, sleeve['arch'], inst, sleeve['instrument2'], start, end, tf)
     sig = np.asarray(sleeve['fn'](df, sleeve['params'])).astype(float)
     raw = (pd.Series(sig).shift(1).fillna(0).values * df['close'].pct_change().fillna(0).values)
-    return int(np.sign(sig[-1])), float(df['close'].iloc[-1]), float(_atr(df)), _rolling_kelly(raw)
+    atr_win = int(sleeve['params'].get('atr_window', 14))
+    return int(np.sign(sig[-1])), float(df['close'].iloc[-1]), float(_atr(df, n=atr_win)), _rolling_kelly(raw)
 
 def size_units(sleeve, atr, equity, kelly, corr_scale=1.0):
     stop_mult = sleeve['params'].get('stop_mult', DEFAULT_STOP_MULT)
@@ -583,7 +629,14 @@ def size_units(sleeve, atr, equity, kelly, corr_scale=1.0):
         dollars = min(FIXED_RISK_USD * mult, equity * MAXRISK)
     else:
         dollars = equity * min(EFF_RISK * mult, MAXRISK)
-    raw = dollars / (stop_mult * atr * q2usd(sleeve['inst']))
+    if not np.isfinite(dollars) or dollars <= 0 or not np.isfinite(atr) or atr <= 0:
+        _, spec = round_vol(0, sleeve['inst'])
+        return 0.0, spec
+    q = q2usd(sleeve['inst'])
+    if not np.isfinite(q) or q <= 0 or not np.isfinite(stop_mult) or stop_mult <= 0:
+        _, spec = round_vol(0, sleeve['inst'])
+        return 0.0, spec
+    raw = dollars / (stop_mult * atr * q)
     return round_vol(raw, sleeve['inst'])              # -> (volume, (min, step))
 
 
@@ -610,9 +663,12 @@ def acts_on_signal(sig, st):
                           with the validated return stream, which models a fired
                           stop as flat-until-the-signal-changes.
 
-      FLAT(0)             a DELIBERATE close — the guard's halt today, and the
-                          roll-flat policy. The signal is CLEARED, so 0 -> sig
+      FLAT(0)             a DELIBERATE pause — the roll-flat policy (and
+                          weekend_flat_reopen). The signal is CLEARED, so 0 -> sig
                           reads as a change and the next pass re-establishes.
+                          (guard_tick and weekend_flat_close use preserve_signal=True
+                          and write FLAT(st['signal']) so halted/weekend-flat sleeves
+                          do not auto-reopen unchanged trades.)
 
     Because both live in ONE field, a sleeve can never be 'stopped out' and
     'deliberately flat' at the same time — the mutual exclusion is structural, not
@@ -647,16 +703,23 @@ def _refresh_marks(adapters):
 def _read_halt():
     try:
         with open(HALT_FILE) as fh:
-            return json.load(fh)
-    except Exception:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError(f'expected JSON object, got {type(data).__name__}')
+        return data
+    except FileNotFoundError:
         return None
+    except Exception as exc:
+        # Fail CLOSED if a halt file exists on disk but is corrupt/unreadable.
+        print(f"  [guard] could not read {HALT_FILE} ({exc!r}) — failing CLOSED",
+              file=sys.stderr)
+        return {'kind': 'total', 'day': 'corrupt', 'dd': 0.0, 'error': repr(exc)}
 
 
 def _write_halt(kind, day, dd, equity):
     try:
-        with open(HALT_FILE, 'w') as fh:
-            json.dump({'kind': kind, 'day': day, 'dd': dd, 'equity': equity,
-                       'at': datetime.utcnow().isoformat()}, fh, indent=2)
+        _atomic_write_json(HALT_FILE, {'kind': kind, 'day': day, 'dd': dd, 'equity': equity,
+                                       'at': datetime.utcnow().isoformat()}, indent=2)
     except Exception as exc:
         print(f"  [guard] could not persist halt: {exc}", file=sys.stderr)
 
@@ -797,7 +860,8 @@ def roll_flat_resume(st, sig, entry_ref, sleeve=None, atr=None, equity=None,
 
     `sleeve`/`atr`/`equity`/`kelly`/`corr_scale` are the sizing inputs. When
     supplied the resumed units are recomputed through size_units(); the carried
-    stop is never recomputed, so the risk measured is to the ATR stop.
+    stop is never recomputed; risk is re-checked against abs(entry_ref - cs)
+    and clamped down to MAXRISK if the carried stop would otherwise breach it.
     """
     cs, cu = st.get('carry_stop'), st.get('carry_units')
     if not (cs and cu and st.get('carry_side') == sig
@@ -806,10 +870,17 @@ def roll_flat_resume(st, sig, entry_ref, sleeve=None, atr=None, equity=None,
     if (sig > 0 and entry_ref <= cs) or (sig < 0 and entry_ref >= cs):
         return 'stopped', cs, None
     if sleeve is not None and atr is not None and equity is not None:
-        # ponytail: size measured to the ATR stop while the carried stop is kept,
-        # so if ATR shrank the real risk-to-stop can exceed EFF_RISK. Clamp to
-        # MAXRISK on abs(entry_ref - cs) here if that ever binds live.
-        cu = size_units(sleeve, atr, equity, kelly, corr_scale=corr_scale)[0]
+        cu, (mn, step) = size_units(sleeve, atr, equity, kelly, corr_scale=corr_scale)
+        # Re-check true risk to the CARRIED stop (not the fresh ATR stop) so a
+        # wide carried stop after a favourable move can never exceed MAXRISK.
+        carried_dist = abs(float(entry_ref) - float(cs))
+        if cu > 0 and carried_dist > 0 and equity > 0:
+            q = q2usd(sleeve['inst'])
+            carried_risk = cu * carried_dist * q / equity
+            if carried_risk > MAXRISK:
+                max_u = (equity * MAXRISK) / (carried_dist * q)
+                floored = int(max_u // step) * step if step > 0 else 0.0
+                cu = floored if floored >= mn else 0.0
     return 'resume', cs, cu
 
 
@@ -857,13 +928,12 @@ def flatten_all(state, adapters, live, why, only=None, tag='guard',
 
       False (default)  FLAT(0) — a PAUSE. The signal is cleared, so the next pass
                        reads 0 -> sig as a change and re-establishes. This is what
-                       the guard's halt and the roll-flat close need, and it is the
-                       default so both of those paths are untouched.
+                       the roll-flat close needs.
       True             FLAT(st['signal']) — a SURRENDER. The signal is preserved, so
                        nothing re-enters until the strategy genuinely says something
-                       new. This is what weekend-flat needs: a cleared signal would
-                       re-establish on the next pass, which over a weekend means
-                       ordering into a shut market.
+                       new. Used by both weekend-flat (avoid ordering into a shut
+                       market) and guard_tick (do not auto-reopen a halted losing
+                       position on the next pass).
 
     Getting this backwards is silent in both directions — a pause that preserves the
     signal sits out for weeks, and a surrender that clears it re-enters immediately —
@@ -944,7 +1014,7 @@ def flatten_all(state, adapters, live, why, only=None, tag='guard',
         # "still stopped" — which was false exactly when it mattered most.
         print(f"  [{tag}]   ⚠️ {sid} NOT closed — {reason} (still owned)")
     if live:
-        json.dump(state, open(STATE_FILE, 'w'), indent=2)
+        _atomic_write_json(STATE_FILE, state, indent=2)
     return closed, failed
 
 
@@ -1086,10 +1156,7 @@ def _read_deferred():
 
 
 def _write_deferred(q):
-    tmp = DEFER_FILE + '.tmp'
-    with open(tmp, 'w') as fh:
-        json.dump(q, fh, indent=2)
-    os.replace(tmp, DEFER_FILE)          # atomic: a torn queue file is a lost position
+    _atomic_write_json(DEFER_FILE, q, indent=2)
 
 
 def clear_deferred(sid, q=None):
@@ -1246,9 +1313,8 @@ def roll_flat_close(state, adapters, live, now=None):
         return closed, failed
     if live:
         try:
-            with open(ROLL_FLAT_FILE, 'w') as fh:
-                json.dump({'day': day, 'closed': closed,
-                           'at': now.isoformat()}, fh, indent=1)
+            _atomic_write_json(ROLL_FLAT_FILE, {'day': day, 'closed': closed,
+                                                'at': now.isoformat()}, indent=1)
         except Exception as exc:
             # A lost latch re-runs the close, which finds nothing open and is a
             # no-op — strictly safer than skipping the close entirely.
@@ -1322,9 +1388,8 @@ def weekend_flat_close(state, adapters, live, now=None):
         return closed, failed
     if live:
         try:
-            with open(WEEKEND_FLAT_FILE, 'w') as fh:
-                json.dump({'day': day, 'closed': closed,
-                           'at': now.isoformat()}, fh, indent=1)
+            _atomic_write_json(WEEKEND_FLAT_FILE, {'day': day, 'closed': closed,
+                                                   'at': now.isoformat()}, indent=1)
         except Exception as exc:
             # A lost latch re-runs the close, which finds nothing open and is a
             # no-op — strictly safer than skipping the close entirely.
@@ -1410,7 +1475,7 @@ def weekend_flat_reopen(state, live, now=None):
           + (f" ({','.join(sorted(reopened))})" if reopened else ""))
     if live:
         try:
-            json.dump(state, open(STATE_FILE, 'w'), indent=2)
+            _atomic_write_json(STATE_FILE, state, indent=2)
         except Exception as exc:
             # The latch stays UNCONSUMED, so the next poll retries the whole thing.
             print(f"  [weekend-flat] could not persist the reopened state: {exc} — "
@@ -1420,8 +1485,7 @@ def weekend_flat_reopen(state, live, now=None):
             latch['reopened'] = True
             latch['reopened_at'] = now.isoformat()
             latch['reopened_sids'] = reopened
-            with open(WEEKEND_FLAT_FILE, 'w') as fh:
-                json.dump(latch, fh, indent=1)
+            _atomic_write_json(WEEKEND_FLAT_FILE, latch, indent=1)
         except Exception as exc:
             print(f"  [weekend-flat] could not mark the latch consumed: {exc} — "
                   f"the next poll re-clears sleeves that are already FLAT(0)",
@@ -1449,24 +1513,38 @@ def guard_tick(state, adapters, live):
         # balance rides along so the midnight base can be max(balance, equity)
         # without a second round trip; prop_guard only consults it at the roll.
         m = prop_guard.update(nav=equity, balance=balance)  # advances peak/day-low, persists
+        if not m:
+            print("  [guard] prop_guard.update() returned empty — GUARD INACTIVE this tick",
+                  file=sys.stderr)
+            return None
         # `anchor_nav` is the total-limit anchor (peak under the underwater
         # rule), NOT start_nav. Using start_nav here silently disabled the total
         # halt for any account above water.
         anchor, start = m.get('day_anchor'), m.get('anchor_nav')
+        if not anchor or not start:
+            print("  [guard] missing anchor/start from prop_guard — GUARD INACTIVE this tick",
+                  file=sys.stderr)
+            return None
         low = m.get('day_low')
+        peak_low = m.get('peak_low', equity)
         today = prop_guard._trading_day(datetime.now(timezone.utc))
     except Exception as exc:
         print(f"  [guard] anchor unavailable — GUARD INACTIVE this tick: {exc}", file=sys.stderr)
-        return False
+        return None
 
-    kind = halt_decision(equity, anchor, start, day_low=low)
+    kind = halt_decision(equity, anchor, start, day_low=low, total_low=peak_low)
     if kind is None:
         return False
     # Report the number the halt was judged on, not the current tick — they differ
     # exactly when the dip that triggered this has already partly recovered.
-    judged = min(equity, low) if low else equity
-    dd = (judged - (start if kind == 'total' else anchor)) / (start if kind == 'total' else anchor)
-    if halt_is_active(_read_halt(), today):
+    if kind == 'total':
+        judged = min(equity, peak_low) if peak_low else equity
+        dd = (judged - start) / start
+    else:
+        judged = min(equity, low) if low else equity
+        dd = (judged - anchor) / anchor
+    prev_halt = _read_halt()
+    if halt_is_active(prev_halt, today) and prev_halt.get('day') != 'corrupt':
         return True                                   # already latched; do not re-flatten
     print(f"  [guard] 🚨 {kind.upper()} LIMIT — equity {equity:,.2f}, dd {dd*100:+.2f}%")
     _write_halt(kind, today, dd, equity)
@@ -1635,10 +1713,10 @@ def _write_receipt(started, error=None):
     its age is what an external check watches to notice the runner has died.
     """
     try:
-        json.dump({'started': started.isoformat() + 'Z',
-                   'finished': datetime.utcnow().isoformat() + 'Z',
-                   'ok': error is None,
-                   'error': error}, open(RECEIPT_FILE, 'w'), indent=2)
+        _atomic_write_json(RECEIPT_FILE, {'started': started.isoformat() + 'Z',
+                                          'finished': datetime.utcnow().isoformat() + 'Z',
+                                          'ok': error is None,
+                                          'error': error}, indent=2)
     except OSError as exc:                     # a receipt failure must never kill the runner
         print(f"  [receipt] could not write {RECEIPT_FILE}: {exc}")
 
@@ -2001,7 +2079,7 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
                           f"close intent dropped")
                     state[sid] = FLAT(e['signal'])
                     q = clear_deferred(sid, q); _write_deferred(q)
-                    if live: json.dump(state, open(STATE_FILE, 'w'), indent=2)
+                    if live: _atomic_write_json(STATE_FILE, state, indent=2)
                     continue
                 kind = 'open'               # flip whose close already happened
             if kind == 'open' and held:
@@ -2032,7 +2110,10 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
                 units = e['units']
                 implied = (units * e['stop_mult'] * e['atr'] * q2usd(inst)
                            / max(equity, 1e-9))
-                if implied > MAXRISK:
+                if units <= 0:
+                    print(f"  [defer] {sid} {inst} SKIP OPEN — zero sized units")
+                    new = FLAT(e['prev_signal'])
+                elif implied > MAXRISK:
                     print(f"  [defer] {sid} {inst} SKIP OPEN — {units:g}u = "
                           f"{implied*100:.1f}% risk > {MAXRISK*100:.0f}% cap")
                     new = FLAT(e['prev_signal'])       # do not advance the signal
@@ -2079,7 +2160,7 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
             state[sid] = new
             q = clear_deferred(sid, q); _write_deferred(q)
             if live:
-                json.dump(state, open(STATE_FILE, 'w'), indent=2)
+                _atomic_write_json(STATE_FILE, state, indent=2)
             print(f"  [defer] {sid:42} {inst:9} DRAINED — {'; '.join(act) or 'flat'}")
         except Exception as exc:
             # Per-intent isolation, same as the pass: one bad sleeve must not stop
@@ -2115,7 +2196,11 @@ def run_once(sleeves, state, live, adapters, trade=True):
                       + ("  Clear trading_halt.json to resume." if halt.get('kind') == 'total' else ""))
                 trade = False              # reconcile + software stops still run
         except Exception as exc:
-            print(f"  [guard] halt check failed, trading normally: {exc}", file=sys.stderr)
+            # Fail CLOSED: if the halt file or broker clock cannot be checked,
+            # suppress new entries (reconcile + software stops still run).
+            print(f"  [guard] halt check failed — failing CLOSED (no entries): {exc}",
+                  file=sys.stderr)
+            trade = False
 
     # Before trading: nothing else ever revisits a departed sleeve's position.
     sweep_orphans(sleeves, state, live, adapters, open_ids)
@@ -2188,7 +2273,7 @@ def run_once(sleeves, state, live, adapters, trade=True):
                 continue
             if not acts_on_signal(sig, st):
                 continue
-            corr_scale = _corr_scale(s, state)
+            corr_scale = _corr_scale(s, state, sig=sig)
             units, spec = size_units(s, atr, equity, kelly, corr_scale=corr_scale)
             stop_mult = s['params'].get('stop_mult', DEFAULT_STOP_MULT)
             action = []
@@ -2222,11 +2307,17 @@ def run_once(sleeves, state, live, adapters, trade=True):
                 print(f"  [session] {inst} market_shut={_shut} "
                       f"at {datetime.now(timezone.utc):%H:%M}Z", flush=True)
             if DEFER_SHUT_MARKET and _shut:
+                kind = ('flip' if (st['pos_id'] and sig != 0)
+                        else 'close' if st['pos_id'] else 'open')
+                if kind == 'open' and units <= 0:
+                    state[sid] = st
+                    action.append("SKIP OPEN — zero sized units (not deferred)")
+                    print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  "
+                          f"{'; '.join(action)}")
+                    continue
                 _now = datetime.now(timezone.utc)
                 import prop_guard as _pg
                 _day = _pg.broker_now(_now).strftime('%Y-%m-%d')
-                kind = ('flip' if (st['pos_id'] and sig != 0)
-                        else 'close' if st['pos_id'] else 'open')
                 defer_action(sid, inst, kind, sig, st['signal'], units,
                              stop_mult, atr, st, _now, _day)
                 # State is left EXACTLY as it was, for the same reason the
@@ -2260,7 +2351,10 @@ def run_once(sleeves, state, live, adapters, trade=True):
             new = FLAT(sig)
             if sig != 0:
                 implied = units * stop_mult * atr * q2usd(inst) / max(equity, 1e-9)
-                if implied > MAXRISK:                  # broker min-lot > risk cap -> refuse
+                if units <= 0:
+                    action.append("SKIP OPEN — zero sized units (ws=0 or non-positive risk)")
+                    new = keep_carry(FLAT(st['signal']), st)
+                elif implied > MAXRISK:                  # broker min-lot > risk cap -> refuse
                     action.append(f"SKIP OPEN — min-lot {units:g}u = {implied*100:.1f}% risk > {MAXRISK*100:.0f}% cap (retried next pass)")
                     # Any close above has already happened, so pos_id must clear —
                     # but the SIGNAL must not advance, or this open is never retried.
@@ -2291,17 +2385,25 @@ def run_once(sleeves, state, live, adapters, trade=True):
                     fresh_stop = stop_px          # ATR stop, correct side by construction
                     if verdict == 'resume':
                         stop_px, units = cs, cu
+                        implied = (units * abs(entry_ref - stop_px) * q2usd(inst)
+                                   / max(equity, 1e-9))
+                        if units <= 0 or implied > MAXRISK + 1e-9:
+                            action.append(f"SKIP RESUME — carried stop {cs:g} exceeds "
+                                          f"{MAXRISK*100:.0f}% cap at min lot (retried next pass)")
+                            state[sid] = keep_carry(FLAT(st['signal']), st)
+                            print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  {'; '.join(action)}")
+                            continue
                         action.append(f"roll-flat resume (carried stop {cs:g}, {cu:g}u)")
                     action.append(f"OPEN {'BUY' if sig>0 else 'SELL'} {units:g}u ({implied*100:.2f}% risk) @~{entry_ref:g} stop@{stop_px:g} k={kelly} corr={corr_scale:.1f} decay={s.get('decay_kelly_scale', 1.0):.1f}")
                     if live:
                         pid = ad.execute_order(sig*units, f'fix_{sid}',
                                               stop_loss=_entry_stop(stop_px))
-                        if pid is None:
+                        if pid is None and verdict != 'resume':
                             # The reject may have taught us the broker's REAL min volume. Resize,
                             # then RE-CHECK the risk cap before retrying — a bigger min must SKIP,
                             # never silently open an oversized position.
-                            units2, _ = size_units(s, atr, equity, kelly)
-                            if units2 != units:
+                            units2, _ = size_units(s, atr, equity, kelly, corr_scale=corr_scale)
+                            if units2 != units and units2 > 0:
                                 implied2 = units2 * stop_mult * atr * q2usd(inst) / max(equity, 1e-9)
                                 if implied2 > MAXRISK:
                                     action.append(f"SKIP OPEN — learned min {units2:g}u = "
@@ -2412,7 +2514,7 @@ def run_once(sleeves, state, live, adapters, trade=True):
             print(f"  {sid:42} {inst:9} ERROR — sleeve skipped this pass: {e}")
             continue
     if live:
-        json.dump(state, open(STATE_FILE,'w'), indent=2)
+        _atomic_write_json(STATE_FILE, state, indent=2)
 
 def _probe_securities(sess, symbols):
     """FIX_PROBE=1: dump every field cTrader returns in SecurityList so we can read the real
@@ -2527,6 +2629,19 @@ def dump_venue_symbols(cl):
         return []
 
 
+def _ctrader_nav(cl):
+    """Live cTrader equity (balance + net unrealized P&L), falling back to balance
+    only if the unrealized PnL query fails transiently."""
+    bal = float(cl.get_trader()['balance'])
+    try:
+        pnl = cl.get_unrealized_pnl()
+        return bal + sum(v['net'] for v in pnl.values())
+    except Exception as exc:
+        print(f"  [equity] unrealized PnL unavailable, falling back to balance: {exc}",
+              file=sys.stderr)
+        return bal
+
+
 def build_live_adapters(sleeves):
     """Authenticate to the broker and return the adapter dict. May raise."""
     insts = {s['inst'] for s in sleeves}
@@ -2551,7 +2666,7 @@ def build_live_adapters(sleeves):
               flush=True)
         dump_venue_symbols(_cl)
         return {'fix': fix, 'price': price,
-                'equity': lambda: _cl.get_trader()['balance']}
+                'equity': lambda: _ctrader_nav(_cl)}
     os.environ['BROKER'] = 'fix'
     fix = {i: FixAdapter(i) for i in insts}                       # share one _FixSession
     if os.getenv('FIX_PROBE'):                 # read-only: dump cTrader's per-symbol specs

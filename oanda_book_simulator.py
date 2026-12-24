@@ -712,6 +712,8 @@ def risk_units(equity, atr_value, stop_mult, weight_scale, corr_scale, kelly, de
                       equity * max_risk)
     else:
         dollars = equity * min(risk * weight_scale * corr_scale * kelly * decay, max_risk)
+    if not np.isfinite(dollars) or dollars <= 0:
+        return 0.0
     units = dollars / (stop_mult * atr_value * quote_to_usd)
     if instrument is None:
         return units
@@ -942,36 +944,11 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             if i == 0:
                 continue
             row, prev = sleeve.frame.iloc[i], sleeve.frame.iloc[i - 1]
+            q2u_open = float(sleeve.quote_to_usd.iloc[i - 1]) if sleeve.quote_to_usd is not None else 1.0
+            q2u_close = float(sleeve.quote_to_usd.iloc[i]) if sleeve.quote_to_usd is not None else 1.0
             sleeve.mark = float(row.close)
-            sleeve.markq = (float(sleeve.quote_to_usd.iloc[i])
-                            if sleeve.quote_to_usd is not None else 1.0)
-            if sleeve.direction:
-                exit_price = row.close
-                if sleeve.direction > 0 and row.low <= sleeve.stop:
-                    exit_price = sleeve.stop
-                elif sleeve.direction < 0 and row.high >= sleeve.stop:
-                    exit_price = sleeve.stop
-                quote_to_usd = float(sleeve.quote_to_usd.iloc[i]) if sleeve.quote_to_usd is not None else 1.0
-                move = sleeve.direction * (exit_price - prev.close) * sleeve.units * quote_to_usd
-                pnl += move
-                sleeve.pnl += move
-                if in_evaluation:
-                    sleeve.pnl_eval += move
-                active_return = sleeve.direction * (exit_price - prev.close) / prev.close
-                sleeve.active_returns.append(active_return)
-                if exit_price == sleeve.stop:
-                    sleeve.closed_returns.append(sleeve.direction * (exit_price - sleeve.entry) / sleeve.entry)
-                    if charge_spread:
-                        sp = -_half_spread(sleeve.instrument, sleeve.units,
-                                           exit_price, quote_to_usd)
-                        cm = -_commission(sleeve.instrument, sleeve.units,
-                                          exit_price, quote_to_usd, venue, 1)
-                        c = sp + cm
-                        pnl += c; sleeve.pnl += c
-                        if in_evaluation:
-                            sleeve.spread_paid += sp; sleeve.comm_paid += cm
-                            sleeve.pnl_eval += c
-                    sleeve.units = sleeve.direction = 0
+            sleeve.markq = q2u_close
+
             if i % KELLY_RECOMPUTE == 0:
                 sleeve.kelly = kelly_multiplier(sleeve.active_returns)
                 sleeve.kelly_checks += 1
@@ -992,26 +969,29 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             else:
                 sleeve.decay, sleeve.last_decay_check = decay_multiplier(
                     sleeve.closed_returns, ts, sleeve.last_decay_check, sleeve.decay)
+
+            # Execute signal flips from bar i-1 close at bar i OPEN, BEFORE
+            # simulating bar i's intrabar stop check and close mark. That way
+            # new entries earn/risk bar i (and can stop out on bar i), and exits
+            # do not linger one extra bar past the signal change.
+            bar_ref = float(prev.close)
             target = int(sleeve.signal.iloc[i - 1])
-            # Trade on a signal CHANGE, not on signal-vs-position. Live only
-            # acts on a flip (live_test.order_decision) and validation's
-            # compute_returns_with_stop models a fired stop as flat until the
-            # signal VALUE changes. Comparing target to sleeve.direction alone
-            # re-entered on an UNCHANGED signal the moment a stop zeroed the
-            # position — an entry neither live nor the validated return stream
-            # ever takes, filled at the open of the very bar that stopped out.
-            # prev_target is None only on a sleeve's first evaluated bar, which
-            # is the startup 'align' live does take.
             flipped = sleeve.prev_target is None or target != sleeve.prev_target
             sleeve.prev_target = target
             if flipped and target != sleeve.direction:
                 if sleeve.direction:
-                    sleeve.closed_returns.append(sleeve.direction * (prev.close - sleeve.entry) / sleeve.entry)
+                    gap_move = sleeve.direction * (float(row.open) - float(prev.close)) * sleeve.units * q2u_open
+                    pnl += gap_move
+                    sleeve.pnl += gap_move
+                    if in_evaluation:
+                        sleeve.pnl_eval += gap_move
+                    sleeve.closed_returns.append(
+                        sleeve.direction * (float(row.open) - sleeve.entry) / sleeve.entry)
                     if charge_spread:
                         sp = -_half_spread(sleeve.instrument, sleeve.units,
-                                           prev.close, sleeve.markq)
+                                           float(row.open), q2u_open)
                         cm = -_commission(sleeve.instrument, sleeve.units,
-                                          prev.close, sleeve.markq, venue, 1)
+                                          float(row.open), q2u_open, venue, 1)
                         c = sp + cm
                         pnl += c; sleeve.pnl += c
                         if in_evaluation:
@@ -1022,30 +1002,18 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                     corr = 0.5 if any(directions.get(peer) == target for peer in sleeve.peers) else 1.0
                     units = risk_units(pre_equity, sleeve.atr.iloc[i - 1], sleeve.stop_mult,
                                        sleeve.weight_scale, corr, sleeve.kelly, sleeve.decay, risk, max_risk,
-                                       float(sleeve.quote_to_usd.iloc[i - 1]), sleeve.instrument,
+                                       q2u_open, sleeve.instrument,
                                        venue, skip_min_lot)
                     if units:
-                        sleeve.direction, sleeve.units, sleeve.entry = target, units, row.open
+                        sleeve.direction, sleeve.units, sleeve.entry = target, units, float(row.open)
                         sleeve.stop = sleeve.entry - target * sleeve.stop_mult * sleeve.atr.iloc[i - 1]
                         sleeve.entries += 1
-                        # THE ENTRY CHARGE. Added 2026-09-07; until then every
-                        # charge site in this file was a CLOSE (the stop-out, the
-                        # flip, weekend-flat, roll-flat), so a position was opened
-                        # for free and --charge-spread ran ~1.5pp optimistic — the
-                        # right commission card applied at the wrong number of
-                        # sites. _half_spread has always DOCUMENTED the model as
-                        # half on an entry from flat and half on an exit to flat;
-                        # this is the half that was missing, so a reversal now pays
-                        # the full spread the docstring already promised.
-                        #   Charged at sleeve.entry (row.open), the price actually
-                        # transacted, NOT at prev.close like the exit sites — those
-                        # close on the bar that ended the trade, this one opens on
-                        # the bar that starts it.
+                        bar_ref = float(row.open)
                         if charge_spread:
                             sp = -_half_spread(sleeve.instrument, sleeve.units,
-                                               float(sleeve.entry), sleeve.markq)
+                                               float(sleeve.entry), q2u_open)
                             cm = -_commission(sleeve.instrument, sleeve.units,
-                                              float(sleeve.entry), sleeve.markq,
+                                              float(sleeve.entry), q2u_open,
                                               venue, 1)
                             c = sp + cm
                             pnl += c; sleeve.pnl += c
@@ -1054,6 +1022,38 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                                 sleeve.pnl_eval += c
                         if sleeve.decay == 0.5:
                             sleeve.decay_events += 1
+
+            if sleeve.direction:
+                stopped = False
+                exit_price = float(row.close)
+                if sleeve.direction > 0 and row.low <= sleeve.stop:
+                    # Gap-through-stop fills at row.open, not the unachievable stop price.
+                    exit_price = min(float(row.open), float(sleeve.stop))
+                    stopped = True
+                elif sleeve.direction < 0 and row.high >= sleeve.stop:
+                    exit_price = max(float(row.open), float(sleeve.stop))
+                    stopped = True
+                move = sleeve.direction * (exit_price - bar_ref) * sleeve.units * q2u_close
+                pnl += move
+                sleeve.pnl += move
+                if in_evaluation:
+                    sleeve.pnl_eval += move
+                active_return = sleeve.direction * (exit_price - bar_ref) / bar_ref
+                sleeve.active_returns.append(active_return)
+                if stopped:
+                    sleeve.closed_returns.append(
+                        sleeve.direction * (exit_price - sleeve.entry) / sleeve.entry)
+                    if charge_spread:
+                        sp = -_half_spread(sleeve.instrument, sleeve.units,
+                                           exit_price, q2u_close)
+                        cm = -_commission(sleeve.instrument, sleeve.units,
+                                          exit_price, q2u_close, venue, 1)
+                        c = sp + cm
+                        pnl += c; sleeve.pnl += c
+                        if in_evaluation:
+                            sleeve.spread_paid += sp; sleeve.comm_paid += cm
+                            sleeve.pnl_eval += c
+                    sleeve.units = sleeve.direction = 0
 
             if in_evaluation:
                 sleeve.bars_seen += 1
@@ -1322,6 +1322,9 @@ def main():
                         help="pin decay at 1.0. REQUIRED for any overlay comparison: "
                              "decay reads this simulator's own closed trades, so an "
                              "overlay otherwise scores its own feedback loop")
+    parser.add_argument("--respect-state-decay", action="store_true",
+                        help="apply the state file's decay_kelly_scale multipliers "
+                             "(the deployed rule) instead of this run's own 30-trade decay")
     parser.add_argument("--no-skip-min-lot", action="store_true",
                         help="under --venue ctrader, FLOOR to the minimum lot (live_test "
                              "semantics) instead of SKIPPING the open the way fix_runner does")

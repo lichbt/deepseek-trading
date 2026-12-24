@@ -88,33 +88,41 @@ def recapped_weight_scales(sleeves, cap):
 # ---------------------------------------------------------------------------
 
 def mc(returns, halt_fraction, mode, p_miss, block, daily=-0.03, total=-0.10,
-       consistency=0.50, targets=(0.10, 0.05), paths=PATHS):
+       consistency=0.50, targets=(0.10, 0.05), paths=PATHS,
+       total_mode="underwater", post_halt_flat=1):
     """-> dict. Reuses prop_guarded_mc.run_step so the prop rules live in one place."""
     a = SimpleNamespace(
         mode=mode, halt=daily * halt_fraction, slip=0.004, p_miss=p_miss,
-        daily=daily, total=total, consistency=consistency, block=block,
+        daily=daily, total=total, total_mode=total_mode,
+        post_halt_flat=post_halt_flat, consistency=consistency, block=block,
         max_days=MC_MAX_DAYS, targets=list(targets), paths=paths, seed=SEED)
     rng = np.random.default_rng(SEED)
     res = {"pass": 0, "daily": 0, "total": 0, "timeout": 0}
     ok_days, fail_days = [], []
     for _ in range(paths):
         tot, alive = 0, True
+        acct = G._Acct()
+        bal = 1.0
         for target in a.targets:
-            outcome, d = G.run_step(target, returns, rng, a)
+            floor = ((1.0 + a.total) / bal - 1.0) if a.total_mode == "static" else None
+            outcome, d = G.run_step(target, returns, rng, a, total=floor, acct=acct)
             tot += d
             if outcome != "pass":
                 res[outcome] += 1
                 alive = False
                 break
+            bal *= 1.0 + target
         (ok_days if alive else fail_days).append(tot)
         if alive:
             res["pass"] += 1
     pr = res["pass"] / paths
     q = np.percentile(ok_days, [25, 50, 75]) if ok_days else [np.nan] * 3
+    mok = float(np.mean(ok_days)) if ok_days else float("nan")
     mdf = float(np.mean(fail_days)) if fail_days else 0.0
     # Throughput objective: a blown account is a cheap re-buy, so what matters is
-    # expected days PER FUNDED ACCOUNT including the failed attempts along the way.
-    exp = (q[1] / pr + (1 - pr) / pr * mdf) if pr > 0 else float("inf")
+    # expected days PER FUNDED ACCOUNT including the failed attempts along the way:
+    # E[T_pass] + ((1 - p) / p) * E[T_fail].
+    exp = (mok + (1 - pr) / pr * mdf) if pr > 0 else float("inf")
     return {"pass_pct": 100 * pr, "daily_dq_pct": 100 * res["daily"] / paths,
             "total_dq_pct": 100 * res["total"] / paths,
             "timeout_pct": 100 * res["timeout"] / paths,
