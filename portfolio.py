@@ -396,9 +396,36 @@ def compute_conditional_correlation_matrix(
     combined = pd.DataFrame(returns_dict).dropna(how="all")
     sig_df = None
     if signals_dict:
-        sig_df = pd.DataFrame(
-            {sid: signals_dict[sid] for sid in sids if sid in signals_dict}
-        ).reindex(combined.index)
+        comb_is_dt = isinstance(combined.index, pd.DatetimeIndex)
+        target_tz = combined.index.tz if comb_is_dt else None
+        comb_is_daily = (
+            comb_is_dt and len(combined.index) > 0
+            and bool((combined.index == combined.index.normalize()).all())
+        )
+        sig_cols = {}
+        for sid in sids:
+            if sid not in signals_dict:
+                continue
+            s = signals_dict[sid]
+            act = s.fillna(0.0) != 0.0
+            if isinstance(act.index, pd.DatetimeIndex):
+                idx = act.index
+                if target_tz is None:
+                    if idx.tz is not None:
+                        idx = idx.tz_convert('UTC').tz_localize(None)
+                else:
+                    if idx.tz is None:
+                        idx = idx.tz_localize('UTC').tz_convert(target_tz)
+                    else:
+                        idx = idx.tz_convert(target_tz)
+                if comb_is_daily or idx.has_duplicates:
+                    idx = idx.normalize()
+                act = act.groupby(idx).any()
+            elif act.index.has_duplicates:
+                act = act.groupby(level=0).any()
+            sig_cols[sid] = act
+        if sig_cols:
+            sig_df = pd.DataFrame(sig_cols).reindex(combined.index)
     mat = pd.DataFrame(0.0, index=sids, columns=sids, dtype=float)
     for i, a in enumerate(sids):
         mat.iloc[i, i] = 1.0
@@ -461,12 +488,45 @@ def recent_decay_window(sig: pd.Series, asof=None) -> Dict[str, object]:
             'in_window': int((entries >= start).sum()), 'capped_by': capped_by}
 
 
+def _align_ts(ts: pd.Timestamp, target_index: pd.DatetimeIndex) -> pd.Timestamp:
+    """Align `ts` timezone to match `target_index` (treating naive timestamps as UTC)."""
+    ts = pd.Timestamp(ts)
+    if target_index.tz is None:
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert('UTC').tz_localize(None)
+    else:
+        if ts.tzinfo is None:
+            ts = ts.tz_localize('UTC').tz_convert(target_index.tz)
+        else:
+            ts = ts.tz_convert(target_index.tz)
+    return ts
+
+
+def _slice_from_signal_start(ret: pd.Series, sig: pd.Series, start_pos: int) -> pd.Series:
+    """Slice `ret` from the signal's `start_pos`.
+
+    For intraday sleeves, `sig` is bar-level while `ret` is aggregated daily, so
+    positional `.iloc[start_pos:]` would overshoot or slice the wrong dates. Use
+    timestamp `.loc[start_dt:]` whenever both series carry a DatetimeIndex,
+    normalizing to midnight only when `ret.index` is date-normalized.
+    """
+    if isinstance(sig.index, pd.DatetimeIndex) and isinstance(ret.index, pd.DatetimeIndex):
+        start_dt = _align_ts(sig.index[start_pos], ret.index)
+        if len(ret.index) > 0 and bool((ret.index == ret.index.normalize()).all()):
+            start_dt = start_dt.normalize()
+        return ret.loc[start_dt:]
+    return ret.iloc[start_pos:]
+
+
 def recent_decay_status(ret: pd.Series, sig: pd.Series, wf_score: float) -> Dict[str, object]:
     w = recent_decay_window(sig)
     if w['start'] is None or w['in_window'] < RECENT_DECAY_MIN_ENTRIES:
         return {'status': 'INSUFFICIENT', 'entries': w['entries'],
                 'in_window': w['in_window'], 'kelly_scale': 1.0}
-    recent = ret.iloc[w['start']:].fillna(0.0)
+    recent = _slice_from_signal_start(ret, sig, w['start']).fillna(0.0)
+    if recent.empty:
+        return {'status': 'INSUFFICIENT', 'entries': w['entries'],
+                'in_window': w['in_window'], 'kelly_scale': 1.0}
     recent_gt = compute_gt_score(recent)
     recent_ret = float((1 + recent).prod() - 1) if len(recent) else 0.0
     min_gt = max(0.0, float(wf_score or 0.0) * RECENT_DECAY_GT_FRACTION)
@@ -540,19 +600,32 @@ def scheduled_decay_scale(ret: pd.Series, sig: pd.Series, wf_score: float) -> pd
         return scale
     entry_dates = pd.DatetimeIndex(sig.index[entries])
     check_date = entry_dates[RECENT_DECAY_MIN_ENTRIES - 1]
+    if len(index) == 0:
+        return scale
+    ret_is_dt = isinstance(index, pd.DatetimeIndex)
+    ret_is_daily = ret_is_dt and bool((index == index.normalize()).all())
     end = index.max()
-    while check_date <= end:
+    if pd.isna(end):
+        return scale
+    while True:
+        ret_check = _align_ts(check_date, index) if ret_is_dt else check_date
+        if ret_is_daily:
+            ret_check = ret_check.normalize()
+        if not (ret_check <= end):
+            break
         # Same calendar+entry bound as the live verdict, evaluated point-in-time so
         # the historical conviction schedule reflects the rule actually in force.
         w = recent_decay_window(sig, asof=check_date)
         if w['start'] is not None and w['in_window'] >= RECENT_DECAY_MIN_ENTRIES:
-            start = w['start']
-            recent = ret.iloc[start:].loc[:check_date].fillna(0.0)
+            recent = _slice_from_signal_start(ret, sig, w['start']).loc[:ret_check].fillna(0.0)
+            if recent.empty:
+                check_date += pd.Timedelta(days=21)
+                continue
             recent_gt = compute_gt_score(recent)
             recent_ret = float((1 + recent).prod() - 1) if len(recent) else 0.0
             min_gt = max(0.0, float(wf_score or 0.0) * RECENT_DECAY_GT_FRACTION)
             if recent_ret <= 0 or recent_gt < min_gt:
-                scale.loc[(index >= check_date) & (index < check_date + pd.Timedelta(days=21))] = DECAY_CONVICTION_SCALE
+                scale.loc[(index >= ret_check) & (index < ret_check + pd.Timedelta(days=21))] = DECAY_CONVICTION_SCALE
         check_date += pd.Timedelta(days=21)
     return scale
 

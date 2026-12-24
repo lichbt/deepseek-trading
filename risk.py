@@ -1,6 +1,11 @@
 """
-Risk Management: Kelly position sizing, max drawdown circuit breaker,
-and multi-strategy correlation analysis.
+Legacy / Paper-Book Risk Management Utilities: Kelly position sizing,
+rolling max-drawdown circuit breaker, and multi-strategy correlation analysis.
+
+NOTE: Production prop-account risk policy and live circuit breakers live in
+`prop_risk_model.py`, `prop_guard.py`, and `fix_runner.py` — NOT here. This
+module is retained for legacy OANDA paper-book (`live_test.py`) and research
+diagnostics.
 
 All functions operate on either pd.Series of returns or lists of return series.
 """
@@ -178,9 +183,16 @@ def compute_max_drawdown_duration(returns: pd.Series) -> int:
 
 class DrawdownCircuitBreaker:
     """
-    Monitors drawdown and halts trading when limits are breached.
+    Monitors rolling drawdown (over `limits.lookback_days`) and halts trading
+    when limits are breached.
 
-    States: ACTIVE -> HALTED -> RECOVERY -> ACTIVE
+    States: ACTIVE -> HALTED -> ACTIVE
+
+    Note: when HALTED, feeding shadow/paper strategy returns lets drawdown
+    recover naturally (transitioning back to ACTIVE at `recovery_threshold_pct`).
+    Flat 0.0 returns do not clear drawdown until the loss ages out of
+    `limits.lookback_days` (or never if `lookback_days` is disabled); call
+    `reset()` for immediate manual resumption.
     """
 
     def __init__(self, limits: DrawdownLimits = None):
@@ -205,7 +217,10 @@ class DrawdownCircuitBreaker:
             {'state': str, 'current_drawdown': float, 'action': str, 'reason': str|None}
         """
         self._returns.append(ret)
-        rets = pd.Series(self._returns)
+        window = (self._returns[-self.limits.lookback_days:]
+                  if self.limits.lookback_days and self.limits.lookback_days > 0
+                  else self._returns)
+        rets = pd.Series(window)
 
         if len(rets) < self.limits.min_observations:
             return {'state': self._state, 'current_drawdown': 0.0, 'action': 'hold', 'reason': None}
@@ -265,12 +280,13 @@ def compute_effective_n(
     Compute effective number of independent strategies
     (diversification-adjusted strategy count).
 
-    eff_n = 1 / (average squared correlation)
-    If strategies are perfectly uncorrelated, eff_n = actual_n.
+    eff_n = 1 / (1/n + (1 - 1/n) * mean(rho_ij^2))
+    If strategies are perfectly uncorrelated (rho_ij = 0), eff_n = actual_n.
+    If strategies are perfectly correlated (|rho_ij| = 1), eff_n = 1.0.
 
     Args:
         return_series: {strategy_id: returns_series}
-        min_correlation: floor for correlation (prevents division by zero)
+        min_correlation: floor for average squared correlation
 
     Returns:
         Effective strategy count
@@ -364,7 +380,7 @@ def compute_portfolio_returns(
     if not return_series:
         return pd.Series(dtype=float)
 
-    aligned = pd.DataFrame(return_series).dropna()
+    aligned = pd.DataFrame(return_series).dropna(how='all').fillna(0.0)
     if aligned.empty:
         return pd.Series(dtype=float)
 
@@ -394,7 +410,7 @@ def compute_portfolio_drawdown(
 
 def compute_calmar_ratio(returns: pd.Series) -> float:
     """
-    Calmar Ratio = annualized return / max drawdown.
+    Calmar Ratio = annualized geometric return (CAGR) / max drawdown.
 
     Higher is better. Typical threshold: > 0.5 is acceptable.
     """
@@ -402,7 +418,10 @@ def compute_calmar_ratio(returns: pd.Series) -> float:
     if len(returns) < 2:
         return 0.0
 
-    ann_return = returns.mean() * 252
+    total_growth = float((1.0 + returns).prod())
+    if bool((returns <= -1.0).any()) or total_growth <= 0.0:
+        return -1.0
+    ann_return = total_growth ** (252.0 / len(returns)) - 1.0
     max_dd = compute_max_drawdown(returns)
     if max_dd < 1e-6:
         return 0.0
