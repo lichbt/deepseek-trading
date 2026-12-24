@@ -403,3 +403,32 @@ def test_risk_model_sweep_mc_runs_and_detects_underwater_total_dq():
     res = sweep.mc(rets, halt_fraction=0.80, mode="none", p_miss=0.0, block=2,
                    daily=-0.50, total=-0.10, targets=(0.20,), paths=200)
     assert res["total_dq_pct"] > 0.0
+
+
+def test_atomic_write_json_preserves_symlink_target(tmp_path):
+    """Regression: docker-entrypoint symlinks /app/fix_runner_state.json -> /data/...
+    os.replace() on the symlink path directly severs the symlink into the container
+    layer, leaving the mounted volume stale across restarts.
+    """
+    import json
+    import os
+    import fix_runner
+    import prop_guard
+
+    for fn, name in ((fix_runner._atomic_write_json, "fix_runner_state.json"),
+                     (prop_guard._atomic_write_json, "prop_guard_state.json")):
+        vol_dir = tmp_path / "data"
+        app_dir = tmp_path / "app"
+        vol_dir.mkdir(exist_ok=True)
+        app_dir.mkdir(exist_ok=True)
+        target = vol_dir / name
+        target.write_text('{"old": 1}')
+        link = app_dir / name
+        os.symlink(target, link)
+
+        fn(str(link), {"updated": 2})
+
+        assert link.is_symlink(), f"{name}: symlink was severed by _atomic_write_json"
+        assert os.path.realpath(link) == str(target)
+        assert json.loads(target.read_text()) == {"updated": 2}
+        assert json.loads(link.read_text()) == {"updated": 2}
