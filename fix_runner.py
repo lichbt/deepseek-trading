@@ -212,13 +212,28 @@ ROLL_FLAT_INSTS  = {i.strip() for i in os.getenv(
 # so the window is the last sliver of the session, not a UTC constant — a fixed
 # UTC time pays the whole carry for the ~4.5 months the offset is +2 instead of
 # +3, and nothing would report it.
-ROLL_FLAT_LEAD   = int(os.getenv('ROLL_FLAT_LEAD_MIN', '20'))
+ROLL_FLAT_LEAD   = int(os.getenv('ROLL_FLAT_LEAD_MIN', '25'))
 # Stop trying this many minutes BEFORE the deadline. A close that fills at
 # 23:49:59 is a fill; one that arrives at 23:50:01 is a reject, and a rejected
 # close after the stop has been cancelled is how the position ended up bare on
 # 2026-08-10.
 ROLL_FLAT_GRACE  = int(os.getenv('ROLL_FLAT_GRACE_MIN', '3'))
 ROLL_FLAT_FILE   = os.path.join(_STATE_DIR, 'roll_flat_state.json')
+# POST-ROLL REOPEN: resume roll-flat sleeves right after their own market
+# reopens past broker midnight instead of waiting until the 01:15 UTC cron pass.
+# Per-instrument session-gated (`session_start` + delay), so US/EU indices and
+# gold resume ~5m after their reopen while Asian markets (HK/China/AU200) wait
+# for their own exchange open. Default OFF so rollback is unsetting the env var.
+ROLL_FLAT_REOPEN         = os.getenv('ROLL_FLAT_REOPEN', '0') == '1'
+ROLL_FLAT_REOPEN_DELAY   = int(os.getenv('ROLL_FLAT_REOPEN_DELAY_MIN', '5'))
+ROLL_FLAT_REOPEN_BACKOFF = int(os.getenv('ROLL_FLAT_REOPEN_BACKOFF_SEC', '300'))
+# Live spread-calm gate: after the session has been open ROLL_FLAT_REOPEN_DELAY
+# minutes, check the broker's live spread against CTRADER_SPREAD_PCT[inst] *
+# ROLL_FLAT_REOPEN_MAX_SPREAD_MULT. Wait while spread is wide, up to
+# ROLL_FLAT_REOPEN_SPREAD_WAIT_MIN minutes after session open (then proceed so
+# a volatile night does not sit flat until the 01:15Z pass).
+ROLL_FLAT_REOPEN_MAX_SPREAD_MULT = float(os.getenv('ROLL_FLAT_REOPEN_MAX_SPREAD_MULT', '2.0'))
+ROLL_FLAT_REOPEN_SPREAD_WAIT     = int(os.getenv('ROLL_FLAT_REOPEN_SPREAD_WAIT_MIN', '25'))
 
 # ---- WEEKEND-FLAT: surrender the position over the weekend ----
 #
@@ -614,13 +629,26 @@ def _corr_scale(sleeve, state, sig=None):
             return 0.5
     return 1.0
 
-def latest(sleeve):
-    """Return (signal, close, atr, kelly) from recent candles, or None on error."""
+def latest(sleeve, now=None):
+    """Return (signal, close, atr, kelly) from recent candles, or None on error.
+
+    `end` is keyed off the BROKER day (minus 1 day) rather than UTC midnight:
+    OANDA daily candles close at broker midnight (21:00Z summer / 22:00Z winter),
+    so at 23:05Z (winter) the new broker day has already started and today's bar
+    is complete. Using UTC date there would collide with that morning's 01:15Z
+    24h cache key and miss the just-closed candle; at 01:15Z both dates match.
+    """
     inst = sleeve['inst']
     tf = sleeve.get('tf') or 'D'
-    end = (datetime.utcnow()-timedelta(days=1)).strftime('%Y-%m-%d')
+    now_utc = now or datetime.now(timezone.utc)
+    try:
+        import prop_guard as _pg
+        ref_date = _pg.broker_now(now_utc).date()
+    except Exception:
+        ref_date = now_utc.date()
+    end = (ref_date - timedelta(days=1)).strftime('%Y-%m-%d')
     start = ('2015-01-01' if tf == 'W'
-             else (datetime.utcnow()-timedelta(days=1825)).strftime('%Y-%m-%d'))
+             else (ref_date - timedelta(days=1825)).strftime('%Y-%m-%d'))
     df = get_candles_date_range(inst, start, end, granularity=tf).reset_index(drop=True)
     df['date'] = pd.to_datetime(df['date'])
     if sleeve['arch'] != 'standard':
@@ -1138,6 +1166,24 @@ def next_broker_midnight(now):
                            seconds=-local.second, microseconds=-local.microsecond)
 
 
+def session_start(now, intervals, tzname='Europe/Bucharest'):
+    """UTC instant the instrument's CURRENT trading session opened, or None.
+
+    Mirror of `session_end`: returns None when `now` is outside every scheduled
+    interval (market shut). Used by `roll_flat_reopen` so each instrument waits
+    `ROLL_FLAT_REOPEN_DELAY` minutes after its OWN exchange opens.
+    """
+    from zoneinfo import ZoneInfo
+    local = now.astimezone(ZoneInfo(tzname))
+    week_start = (local - timedelta(days=(local.weekday() + 1) % 7)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    here = (local - week_start).total_seconds()
+    for start, end in sorted(intervals):
+        if start <= here <= end:
+            return (week_start + timedelta(seconds=start)).astimezone(timezone.utc)
+    return None
+
+
 def session_end(now, intervals, tzname='Europe/Bucharest'):
     """UTC instant the instrument's CURRENT trading session shuts, or None.
 
@@ -1433,6 +1479,288 @@ def roll_flat_close(state, adapters, live, now=None):
             # no-op — strictly safer than skipping the close entirely.
             print(f"  [roll-flat] could not persist latch: {exc}", file=sys.stderr)
     return closed, failed
+
+
+_REOPEN_BACKOFF = {}
+
+
+def _persist_roll_flat_reopen_latch(latch, done, now, live):
+    if not live:
+        return
+    try:
+        latch['reopened_sids'] = sorted(done)
+        latch['reopened_at'] = now.isoformat()
+        latch['reopened'] = set(latch.get('closed') or []).issubset(done)
+        _atomic_write_json(ROLL_FLAT_FILE, latch, indent=1)
+    except Exception as exc:
+        print(f"  [roll-flat-reopen] could not persist latch: {exc} — "
+              f"already-open sleeves will be skipped on next poll",
+              file=sys.stderr)
+
+
+def roll_flat_reopen(sleeves, state, adapters, live, now=None):
+    """Resume roll-flat sleeves right after broker midnight once their own market opens.
+
+    Per-instrument session-gated: US/EU indices and gold resume ~5m after their
+    post-roll reopen (~23:05Z winter / ~22:05Z summer), while any market with
+    different open hours (HK33, CN50, AU200) stays pending in `roll_flat_state.json`
+    until its OWN session is open + `ROLL_FLAT_REOPEN_DELAY` minutes.
+
+    Re-checks the newly closed daily bar via `latest(s, now=now)` before sending
+    an order: if the strategy exited (0) or flipped (-carry_side), it clears the
+    stale carry without wasting a round trip reopening the old direction.
+
+    State is persisted BEFORE the latch is updated, matching `weekend_flat_reopen`.
+    Returns list of handled sleeve IDs, or None when not due / blocked.
+    """
+    if not (ROLL_FLAT and ROLL_FLAT_REOPEN):
+        return None
+    try:
+        with open(ROLL_FLAT_FILE) as fh:
+            latch = json.load(fh)
+    except Exception:
+        return None
+    closed_sids = latch.get('closed') or []
+    if not closed_sids:
+        return None
+    done = set(latch.get('reopened_sids') or [])
+    pending = [sid for sid in closed_sids if sid not in done]
+    if not pending:
+        return None
+
+    now = now or datetime.now(timezone.utc)
+    import prop_guard as _pg
+    bnow = _pg.broker_now(now)
+    today = bnow.strftime('%Y-%m-%d')
+    latch_day = latch.get('day')
+    if latch_day == today:
+        return None
+    if bnow.weekday() >= 5:
+        return None
+    if not _carry_is_fresh(latch_day, now):
+        return None
+    if (bnow.hour * 60 + bnow.minute) * 60 + bnow.second < ROLL_FLAT_REOPEN_DELAY * 60:
+        return None
+    if (next_broker_midnight(now) - now).total_seconds() <= ROLL_FLAT_LEAD * 60:
+        return None
+
+    # Fail-closed guard halt gate — identical contract to deferred_drain/run_once.
+    if GUARD_ENABLED:
+        try:
+            halt = _read_halt()
+            if halt_is_active(halt, today):
+                return None
+        except Exception as exc:
+            print(f"  [roll-flat-reopen] halt check failed ({exc}) — holding reopen",
+                  file=sys.stderr)
+            return None
+
+    by_sid = {s['sid']: s for s in sleeves}
+    ready = []
+    done_changed = False
+    for sid in pending:
+        s = by_sid.get(sid)
+        if s is None:
+            done.add(sid); done_changed = True
+            continue
+        st = state.get(sid, FLAT())
+        if (st.get('pos_id') or not st.get('carry_side')
+                or not _carry_is_fresh(st.get('carry_day'), now)):
+            done.add(sid); done_changed = True
+            continue
+        if now.timestamp() < _REOPEN_BACKOFF.get(sid, 0.0):
+            continue
+        inst = s['inst']
+        ad = adapters['fix'].get(inst) if adapters else None
+        if live and ad is None:
+            continue
+        ivs, tz = _session_schedule(inst, ad)
+        s_start = None
+        if ivs:
+            s_start = session_start(now, ivs, tz)
+            if s_start is None:
+                continue
+            if (now - s_start).total_seconds() < ROLL_FLAT_REOPEN_DELAY * 60:
+                continue
+            s_end = session_end(now, ivs, tz)
+            if s_end is not None and (s_end - now).total_seconds() <= ROLL_FLAT_LEAD * 60:
+                continue
+        # Live spread-calm gate: if spread is wider than baseline * max_mult and
+        # we have not yet exceeded the max wait cap, defer to the next 60s poll.
+        if ROLL_FLAT_REOPEN_MAX_SPREAD_MULT > 0 and ad is not None:
+            wait_anchor = s_start or (now - timedelta(
+                hours=bnow.hour, minutes=bnow.minute, seconds=bnow.second))
+            elapsed_min = (now - wait_anchor).total_seconds() / 60.0
+            if elapsed_min < ROLL_FLAT_REOPEN_SPREAD_WAIT:
+                baseline = None
+                try:
+                    from pipeline_utils import CTRADER_SPREAD_PCT
+                    baseline = CTRADER_SPREAD_PCT.get(inst)
+                except Exception:
+                    baseline = None
+                live_sp = None
+                reader = getattr(ad, 'live_spread_pct', None)
+                if baseline and reader is not None:
+                    try:
+                        live_sp = reader()
+                    except Exception:
+                        live_sp = None
+                if baseline and live_sp is not None and live_sp > baseline * ROLL_FLAT_REOPEN_MAX_SPREAD_MULT:
+                    print(f"  [roll-flat-reopen] {sid:42} {inst:9} waiting for spread to calm "
+                          f"({live_sp*1e4:.2f} bps > {ROLL_FLAT_REOPEN_MAX_SPREAD_MULT:g}x "
+                          f"baseline {baseline*1e4:.2f} bps; {elapsed_min:.0f}/{ROLL_FLAT_REOPEN_SPREAD_WAIT}m)")
+                    continue
+        ready.append(sid)
+
+    if not ready:
+        if done_changed:
+            _persist_roll_flat_reopen_latch(latch, done, now, live)
+            return []
+        return None
+
+    open_ids = {}
+    if live and adapters:
+        try:
+            open_ids = next(iter(adapters['fix'].values())).open_pos_ids()
+        except Exception as exc:
+            print(f"  [roll-flat-reopen] broker snapshot failed ({exc}) — holding reopen",
+                  file=sys.stderr)
+            return None
+    equity = adapters['equity']() if adapters else FIX_START_EQUITY
+
+    handled = []
+    for sid in sorted(ready):
+        s = by_sid[sid]
+        inst = s['inst']
+        st = state.get(sid, FLAT())
+        if st.get('pos_id') and (not live or st['pos_id'] in open_ids):
+            done.add(sid); done_changed = True
+            continue
+        ad = adapters['fix'].get(inst) if adapters else None
+        try:
+            sig, close, atr, kelly = latest(s, now=now)
+            carry_side = st.get('carry_side')
+            if sig != carry_side:
+                print(f"  [roll-flat-reopen] {sid:42} {inst:9} signal changed "
+                      f"({carry_side:+d}->{sig:+d}) on new bar — clearing carry, not reopening old side")
+                state[sid] = FLAT(0)
+                if live:
+                    _atomic_write_json(STATE_FILE, state, indent=2)
+                done.add(sid); done_changed = True; handled.append(sid)
+                continue
+
+            corr_scale = _corr_scale(s, state, sig=sig)
+            pad = adapters['price'].get(inst) if adapters else None
+            entry_ref = (pad.get_current_price() if pad else None) or close
+            stop_mult = s['params'].get('stop_mult', DEFAULT_STOP_MULT)
+            fresh_stop = entry_ref - sig * stop_mult * atr
+            verdict, cs, cu = roll_flat_resume(
+                st, sig, entry_ref, s, atr, equity, kelly, corr_scale, now=now)
+
+            if verdict == 'stopped':
+                print(f"  [roll-flat-reopen] {sid:42} {inst:9} ROLL-FLAT STOP-OUT — "
+                      f"price {entry_ref:g} passed carried stop {cs:g} while flat; staying flat")
+                state[sid] = FLAT(sig)
+                if live:
+                    _atomic_write_json(STATE_FILE, state, indent=2)
+                done.add(sid); done_changed = True; handled.append(sid)
+                continue
+
+            if verdict != 'resume':
+                done.add(sid); done_changed = True
+                continue
+
+            implied = (cu * abs(entry_ref - cs) * q2usd(inst) / max(equity, 1e-9))
+            if cu <= 0 or implied > MAXRISK + 1e-9:
+                print(f"  [roll-flat-reopen] {sid:42} {inst:9} SKIP RESUME — "
+                      f"carried stop {cs:g} exceeds {MAXRISK*100:.0f}% cap ({implied*100:.2f}%)")
+                _REOPEN_BACKOFF[sid] = now.timestamp() + ROLL_FLAT_REOPEN_BACKOFF
+                continue
+
+            if PROP_MAX_OPEN_RISK > 0:
+                import prop_risk_model as _prm
+                _inst_map = {sl['sid']: sl['inst'] for sl in sleeves}
+                cur_or = _current_open_risk_fraction(
+                    state, equity, adapters, _inst_map, exclude_sid=sid)
+                if not _prm.admit_open(implied, _account_state_for_sizing(equity),
+                                       _risk_config(), open_risk_fraction=cur_or):
+                    print(f"  [roll-flat-reopen] {sid:42} {inst:9} SKIP RESUME — "
+                          f"open risk {cur_or*100:.2f}% + {implied*100:.2f}% > "
+                          f"{PROP_MAX_OPEN_RISK*100:.2f}% cap")
+                    _REOPEN_BACKOFF[sid] = now.timestamp() + ROLL_FLAT_REOPEN_BACKOFF
+                    continue
+
+            stop_px = cs
+            if live:
+                pid = ad.execute_order(sig * cu, f'fix_{sid}',
+                                       stop_loss=_entry_stop(stop_px))
+                if pid is None:
+                    print(f"  [roll-flat-reopen] {sid:42} {inst:9} ENTRY FAILED — "
+                          f"backing off {ROLL_FLAT_REOPEN_BACKOFF}s (keep carry)")
+                    _REOPEN_BACKOFF[sid] = now.timestamp() + ROLL_FLAT_REOPEN_BACKOFF
+                    continue
+                fill, reader = None, getattr(ad, 'position_entry', None)
+                if reader is not None:
+                    try:
+                        fill = reader(pid)
+                    except Exception:
+                        fill = None
+                if fill and roll_flat_resume(st, sig, fill, now=now)[0] == 'stopped':
+                    ack = ad.close_position(pid, cu, sig)
+                    if ack is not None and ack.get('ord_status') not in ('8', '4', 'C'):
+                        print(f"  [roll-flat-reopen] {sid:42} {inst:9} POST-FILL STOP-OUT @ "
+                              f"{fill:g} through {cs:g} — closed, staying flat")
+                        state[sid] = FLAT(sig)
+                        _atomic_write_json(STATE_FILE, state, indent=2)
+                        done.add(sid); done_changed = True; handled.append(sid)
+                        continue
+                    stop_px = fresh_stop
+                new = {'signal': sig, 'pos_id': pid, 'units': cu, 'side': sig,
+                       'stop': stop_px, 'stop_ref': None, 'inst': inst,
+                       'entry': entry_ref, 'risk_usd': implied * equity}
+                state[sid] = new
+                ref = ad.place_stop(pid, cu, sig, stop_px)
+                if not _stop_ok(ref):
+                    ref = ad.place_stop(pid, cu, sig, stop_px)
+                if _stop_ok(ref):
+                    new['stop_ref'] = ref
+                    print(f"  [roll-flat-reopen] {sid:42} {inst:9} RESUMED "
+                          f"{'BUY' if sig>0 else 'SELL'} {cu:g}u @~{entry_ref:g} "
+                          f"stop@{stop_px:g} (pos {pid}, stop@broker OK)")
+                else:
+                    why = ref.get('reject') if isinstance(ref, dict) else ref
+                    ack = ad.close_position(pid, cu, sig)
+                    if ack is not None and ack.get('ord_status') not in ('8', '4', 'C'):
+                        new = FLAT(sig)
+                        print(f"  [roll-flat-reopen] {sid:42} {inst:9} ⚠️ BROKER STOP FAILED "
+                              f"({why}) — position CLOSED rather than held unprotected")
+                    else:
+                        new['stop_ref'] = None
+                        print(f"  [roll-flat-reopen] {sid:42} {inst:9} ⚠️ BROKER STOP FAILED "
+                              f"({why}) and CLOSE REFUSED — POSITION IS BARE")
+                state[sid] = new
+                _atomic_write_json(STATE_FILE, state, indent=2)
+            else:
+                state[sid] = {'signal': sig, 'pos_id': 'DRY', 'units': cu, 'side': sig,
+                              'stop': stop_px, 'stop_ref': None, 'inst': inst,
+                              'entry': entry_ref, 'risk_usd': implied * equity}
+                print(f"  [roll-flat-reopen] {sid:42} {inst:9} DRY-RUN RESUME "
+                      f"{'BUY' if sig>0 else 'SELL'} {cu:g}u @~{entry_ref:g} stop@{stop_px:g}")
+            _REOPEN_BACKOFF.pop(sid, None)
+            if DEFER_SHUT_MARKET:
+                _dq = _read_deferred()
+                if sid in _dq:
+                    _write_deferred(clear_deferred(sid, _dq))
+            done.add(sid); done_changed = True; handled.append(sid)
+        except Exception as exc:
+            print(f"  [roll-flat-reopen] {sid} {inst} ERROR — {exc!r}; keeping carry",
+                  file=sys.stderr)
+            _REOPEN_BACKOFF[sid] = now.timestamp() + ROLL_FLAT_REOPEN_BACKOFF
+            continue
+
+    if done_changed:
+        _persist_roll_flat_reopen_latch(latch, done, now, live)
+    return handled
 
 
 def _read_weekend_flat_latch():
@@ -1932,7 +2260,11 @@ def _run_triggered(sleeves, state, live, adapters):
               f"({'from env' if _RF_FROM_ENV else 'CODE DEFAULT — not set on this host'}) in the "
               f"{ROLL_FLAT_LEAD} min before the broker's midnight "
               f"(broker clock now {_pg.broker_now(_now):%Y-%m-%d %H:%M}, "
-              f"day {_pg._trading_day(_now)}); reopen is the next ordinary pass")
+              f"day {_pg._trading_day(_now)}); "
+              + (f"POST-ROLL REOPEN armed (per-instrument session open + {ROLL_FLAT_REOPEN_DELAY}m, "
+                 f"spread calm <= {ROLL_FLAT_REOPEN_MAX_SPREAD_MULT:g}x up to {ROLL_FLAT_REOPEN_SPREAD_WAIT}m)"
+                 if ROLL_FLAT_REOPEN else
+                 "reopen is the next ordinary pass"))
         _flat_scope_report('roll-flat', ROLL_FLAT_INSTS, sleeves)
     else:
         print("  [roll-flat] not armed (ROLL_FLAT unset) — carry is paid in full")
@@ -2043,6 +2375,10 @@ def _run_triggered(sleeves, state, live, adapters):
                 roll_flat_close(state, adapters, live)
             except Exception as exc:
                 print(f"  [roll-flat] close failed: {exc}", file=sys.stderr)
+            try:
+                roll_flat_reopen(sleeves, state, adapters, live)
+            except Exception as exc:
+                print(f"  [roll-flat-reopen] reopen failed: {exc}", file=sys.stderr)
         # THE DRAIN RUNS LAST OF THE POLL-DRIVEN LEGS, AND BEFORE THE TRIGGER.
         # Last, because both flat legs CLOSE positions and may write state the
         # drain must see — draining first could open a position roll-flat then

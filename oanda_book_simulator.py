@@ -454,9 +454,10 @@ def _roll_flat_applies(spec, instrument):
     return scope is None or instrument in scope
 
 
-# Production carry policy (ds81 /srv/ctrader/env, 2026-12-16). Env wins so a
-# later scope change reaches backtests without a code edit.
-LIVE_ROLL_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
+# Production carry policy (ds81 /srv/ctrader/env, 2026-12-25). Env wins so a
+# later scope change reaches backtests without a code edit. AU200_AUD is short-
+# biased (0.61x daily headroom vs 1.82x weekend), so it sits on weekend-flat only.
+LIVE_ROLL_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,"
                           "SPX500_USD,WTICO_USD")
 LIVE_WEEKEND_FLAT_DEFAULT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
                              "SPX500_USD,WTICO_USD")
