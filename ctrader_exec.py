@@ -315,6 +315,17 @@ class CTraderExecAdapter:
             return None
         return (bid + ask) / 2.0
 
+    def live_spread_pct(self) -> Optional[float]:
+        """Current (ask - bid) / mid from the broker's spot feed, or None."""
+        try:
+            bid, ask = self.client.get_price(self.symbol_id)
+        except Exception:
+            return None
+        mid = (bid + ask) / 2.0
+        if mid <= 0 or ask < bid:
+            return None
+        return (ask - bid) / mid
+
 
 def adapter_for(instrument: str, symbols_json: Dict) -> CTraderExecAdapter:
     """Build an adapter from ctrader_symbols.json's spec for `instrument`."""
