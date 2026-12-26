@@ -2242,6 +2242,20 @@ def _get_thesis_rules() -> str:
         g for g in (_category_guidance(n)
                     for n in ('macro', 'pair', 'event', 'calendar', 'nnfx', 'academic')) if g
     )
+    # Strip the mutable <!-- RESEARCH_PHASE_START -->...<!-- RESEARCH_PHASE_END -->
+    # block (and its heading) from the system prompt. Directives are already
+    # injected in the user message (`phase_block`); keeping them inside
+    # _get_thesis_rules() duplicated them AND sat before ~6.9k tokens of static
+    # rules + _constraint_library_block(), busting the KV prefix cache every
+    # time meta_review rewrote thesis.md.
+    text = re.sub(
+        r'\n*##\s*Current Research Directives\s*\n<!--\s*RESEARCH_PHASE_START\s*-->.*?<!--\s*RESEARCH_PHASE_END\s*-->',
+        '', text, flags=re.DOTALL,
+    )
+    text = re.sub(
+        r'<!--\s*RESEARCH_PHASE_START\s*-->.*?<!--\s*RESEARCH_PHASE_END\s*-->',
+        '', text, flags=re.DOTALL,
+    )
     out_lines = []
     for line in text.split('\n'):
         if line.startswith(_CATEGORY_GUIDANCE_SENTINEL):
@@ -4600,15 +4614,27 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
 # Thesis sub-batch size. Module-level and behind an accessor because it was a
 # function-local constant that nothing outside the batch loop could read, so a
 # test pinned the resulting call count as a literal instead.
-#   WAS 6 until 2026-09-17. The deal repeats its ten buckets every ten slots, so a
-# 5-slot chunk holds exactly two chunks per cycle and every chunk is a fixed pair
-# of bucket-groups — balanced by construction. A 6-slot chunk drifts through the
-# cycle instead, and the drift is what put gap (4,289 chars), calendar and nnfx in
-# one window once each of those families started carrying a pinned per-visit
-# mechanism: the worst window grew to 11,716 tokens + 237 of variable context,
-# 47 tokens under the 12,000 guard then in force (now PROMPT_TOKEN_LIMIT) that the gateway enforced. At 5 the worst window falls to
-# ~10,990 and the margin is a thousand tokens again — for one extra call per batch.
-_THESIS_CHUNK = 5
+#   WAS 5 until 2026-12-26 (set for a legacy 12k gateway limit; PROMPT_TOKEN_LIMIT
+# is now 16,000). At 5, a 31-slot batch ran 7 chunks (5+5+5+5+5+5+1), burning
+# ~15.6k input tokens on the trailing 1-thesis chunk every batch. At 8, 31 slots
+# split into 4 balanced chunks (8+8+8+7), cutting thesis_batch calls by 43% while
+# staying ~1,000 tokens below PROMPT_TOKEN_LIMIT. Override via THESIS_CHUNK_SIZE.
+_THESIS_CHUNK = max(1, int(os.getenv('THESIS_CHUNK_SIZE', '8')))
+
+# Single-strategy LLM retry on sparse 6-month signal probes. Measured 2026-12-26:
+# 1,317 single-codegen retries/day (8.41M tok/d = 21.7% of total tokens, 3.95M
+# uncached in), with 68% still failing the probe (92% when initial probe had 0
+# passing combos). Generating fresh candidates in batch mode is ~5x cheaper, so
+# this retry is OFF by default. Set SIGNAL_RETRY_ENABLED=1 to re-enable.
+SIGNAL_RETRY_ENABLED = os.getenv('SIGNAL_RETRY_ENABLED', '0').strip().lower() in (
+    '1', 'true', 'yes', 'on')
+
+# Skip individual invalid batch-thesis slots (e.g. bare-bar-count exit) instead
+# of falling back to thesis_single (~11.6k tok) + single codegen (~5.3k tok).
+# Full fallback still runs if the entire thesis batch failed (0 valid items).
+# Set SKIP_INVALID_BATCH_SLOTS=0 to restore per-item single regeneration.
+SKIP_INVALID_BATCH_SLOTS = os.getenv('SKIP_INVALID_BATCH_SLOTS', '1').strip().lower() in (
+    '1', 'true', 'yes', 'on')
 
 
 def _thesis_chunk_size() -> int:
@@ -4970,11 +4996,23 @@ def _generate_thesis_batch(
     chunks = [(c0, schedule[c0:c0 + THESIS_CHUNK])
               for c0 in range(0, len(schedule), THESIS_CHUNK)]
     concurrency = max(1, int(os.getenv('THESIS_CONCURRENCY', '4')))
+    warmup = os.getenv('THESIS_CACHE_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off')
     if len(chunks) > 1 and concurrency > 1:
         try:
             from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(concurrency, len(chunks))) as ex:
-                parts = list(ex.map(lambda cc: _run_chunk(*cc), chunks))
+            if warmup:
+                # Warm the ~13k-token static system prefix with chunk 1 before
+                # fanning out chunks 2..N, preventing an N-way cold-cache stampede.
+                first_part = _run_chunk(*chunks[0])
+                rest = chunks[1:]
+                if len(rest) == 1:
+                    parts = [first_part, _run_chunk(*rest[0])]
+                else:
+                    with ThreadPoolExecutor(max_workers=min(concurrency, len(rest))) as ex:
+                        parts = [first_part] + list(ex.map(lambda cc: _run_chunk(*cc), rest))
+            else:
+                with ThreadPoolExecutor(max_workers=min(concurrency, len(chunks))) as ex:
+                    parts = list(ex.map(lambda cc: _run_chunk(*cc), chunks))
         except Exception as e:
             print(f"  [Batch thesis] parallel chunks failed-soft: {e}", flush=True)
             parts = [_run_chunk(*cc) for cc in chunks]
@@ -6478,12 +6516,26 @@ def _prefetch_codegen_batch(thesis_batch, schedule, max_iterations):
         return out
 
     cache = {}
+    warmup = os.getenv('CODEGEN_CACHE_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off')
     try:
         from concurrent.futures import ThreadPoolExecutor
-        workers = min(CODEGEN_BATCH_CONCURRENCY, len(groups))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            for part in ex.map(_run_group, groups):
-                cache.update(part)
+        if len(groups) > 1 and CODEGEN_BATCH_CONCURRENCY > 1 and warmup:
+            # Warm the static codegen.md system prefix with group 1 before
+            # running remaining groups concurrently.
+            cache.update(_run_group(groups[0]))
+            rest = groups[1:]
+            if len(rest) == 1:
+                cache.update(_run_group(rest[0]))
+            else:
+                workers = min(CODEGEN_BATCH_CONCURRENCY, len(rest))
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    for part in ex.map(_run_group, rest):
+                        cache.update(part)
+        else:
+            workers = min(CODEGEN_BATCH_CONCURRENCY, len(groups))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for part in ex.map(_run_group, groups):
+                    cache.update(part)
     except Exception as e:
         print(f"  [Codegen batch] prefetch failed-soft: {e}", flush=True)
     print(f"  [Codegen batch] cached {len(cache)}/{len(specs)} candidates", flush=True)
@@ -6873,6 +6925,7 @@ class AutoResearcher:
             pool_offset=self._pool_offset,
             schedule=schedule,
         )
+        _batch_had_any_valid = any(x is not None for x in (thesis_batch or ()))
         _codegen_prefetch = _prefetch_codegen_batch(thesis_batch, schedule, max_iterations)
         # ──────────────────────────────────────────────────────────────────────
 
@@ -6962,6 +7015,12 @@ class AutoResearcher:
                     # per-iteration fallback below, so prefer the stamp.
                     print(f"  [{_batch_item.get('_slot_label', mode_label)}] "
                           f"thesis from batch ✓", flush=True)
+                elif SKIP_INVALID_BATCH_SLOTS and _batch_had_any_valid:
+                    print(f"  [{mode_label}] batch item invalid/missing — skipping single-thesis "
+                          f"regen (SKIP_INVALID_BATCH_SLOTS=1)", flush=True)
+                    results['guarded'] += 1
+                    time.sleep(self.min_delay)
+                    continue
                 else:
                     print(f"  [{mode_label}] {constraint[:80]}...", flush=True)
 
@@ -7681,6 +7740,15 @@ THESIS (DO NOT CHANGE):
                     instrument2=candidate.get('instrument2'),
                 )
                 if sig_err:
+                    if not SIGNAL_RETRY_ENABLED:
+                        print(f"  ✗ Signal check failed: {sig_err} — skipping (SIGNAL_RETRY_ENABLED=0)",
+                              flush=True)
+                        if sig_err.startswith('only '):
+                            results['failed'].append(
+                                candidate.get('strategy_id', 'unknown'))
+                        else:
+                            results['errors'] += 1
+                        continue
                     print(f"  ! Signal check failed: {sig_err} — retrying with looser params")
                     loose_prompt = f"""The previous strategy fired {sig_err} in 6 months of daily bars — the entry conditions are too restrictive.
 
