@@ -1832,6 +1832,14 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
     # Today's data is the reason for the majority gate: the 7 macro-slot passes
     # split volatility 3 / carry-macro 3 / cross-market 1, so macro keeps its own
     # rate divisor (2x) and inherits nothing from the mechanisms.
+    #
+    # 2026-12-26 guard: require a STRICT majority (`share > 0.5`) AND at least
+    # `SATURATION_MIN_PASSES` passes in that mechanism (`cnt >= 2`), and only
+    # inherit a mechanism divisor onto buckets performing at or above the book's
+    # base pass rate (`n * total_rows >= total_passes * bucket_gen[b]`).
+    # Without this, a 1-vs-1 tie on a cold bucket (`academic`: 2/3,483 = 0.057%
+    # vs 0.152% base, 1 carry/macro + 1 trend) arbitrarily picked carry/macro at
+    # 50% and damped academic /2 because `macro` had saturated carry/macro.
     slot_only = {b: _saturation_divisor(bucket_pass[b], bucket_gen[b], base_rate)
                  for b in bucket_gen}
     effective, dominant = {}, {}
@@ -1841,10 +1849,14 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
         if n >= SATURATION_MIN_PASSES:
             mech, cnt = bucket_mech_pass[b].most_common(1)[0]
             share = cnt / n
-            if share >= 0.5:
-                eff = max(eff, _mech_div(mech))
+            if cnt >= SATURATION_MIN_PASSES and share > 0.5:
+                m_div = _mech_div(mech)
+                at_or_above_base = (total_rows > 0
+                                    and n * total_rows >= total_passes * bucket_gen[b])
+                if at_or_above_base:
+                    eff = max(eff, m_div)
                 dominant[b] = {'mechanism': mech, 'share': round(share, 3),
-                               'divisor': _mech_div(mech)}
+                               'divisor': m_div if at_or_above_base else 1}
         effective[b] = eff
 
     return {

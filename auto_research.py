@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import json
+import math
 import time
 import random
 import hashlib
@@ -4026,49 +4027,81 @@ def _weighted_deal(n: int, weights: dict) -> list:
     return deal
 
 
-def _pick_instrument(instruments: list, idx: int, divisors: dict,
-                     used: dict = None) -> str:
-    """Rotation pick with saturation damping, as a weighted quota.
+def _weighted_instrument_cycle(instruments: list, divisors: dict) -> list:
+    """Build one exact-period smooth weighted rotation over `instruments`.
 
-    `divisors` maps a recently-passing INSTRUMENT to d: its fair share becomes
-    1/d of an undamped instrument's. The pick is the candidate furthest BELOW its
-    own quota so far (`(idx+1)/d - used`), which distributes the damped share
-    across the batch instead of dumping every skipped slot on the instrument that
-    happens to come next.
+    Each instrument gets relative weight `1 / d` (with `d >= 1`). Over one
+    period of length `L = sum(round(scale / d))`, every undamped instrument
+    appears `scale` times and every `d`-damped instrument appears `scale / d`
+    times, evenly interleaved so no single follower absorbs skipped slots.
 
-    v1 walked forward to the next candidate with div==1 and handed it the slot.
-    That is not a rotation: with `{NAS100: 4}` every one of NAS100's three skipped
-    slots went to its follower, so the follower's generation share rose with no
-    evidence behind it (NATGAS was the book's top generator at 115 on 2026-12-08).
-    Coverage is preserved either way — nothing is dropped outright, because zero
-    generation would destroy the pass-rate evidence that justified the damping.
-
-    `used` is a per-batch counter owned by the caller; omit it and the function
-    behaves as before for a single call. Empty divisors keeps the plain
-    round-robin byte-identical, which the scheduler tests pin.
+    When `divisors` is empty or every instrument has `d == 1`, returns
+    `list(instruments)` (length `len(instruments)`), matching plain round-robin
+    byte-for-byte.
     """
     n = len(instruments)
-    if not divisors:
-        return instruments[idx % n]
-    used = used if used is not None else {}
-    weights = {}
+    if not n or not divisors:
+        return list(instruments)
+    divs = {}
     for cand in instruments:
         try:
-            weights[cand] = 1.0 / max(1, int(divisors.get(cand, 1)))
+            d = max(1, int(divisors.get(cand, 1)))
         except (TypeError, ValueError):
-            weights[cand] = 1.0
-    total = sum(weights.values())
-    # Deficit against the candidate's PROPORTIONAL quota: with five candidates and
-    # one at 1/4 weight the undamped four owe (idx+1)*4/4.25 between them, not
-    # (idx+1) each — using the unnormalised (idx+1)/d starved the damped one to
-    # ZERO slots, which is the failure this test caught.
-    best, best_score = None, None
-    for cand in instruments:
-        score = (idx + 1) * weights[cand] / total - used.get(cand, 0)
-        if best_score is None or score > best_score:
-            best, best_score = cand, score
-    used[best] = used.get(best, 0) + 1
-    return best
+            d = 1
+        divs[cand] = d
+    if all(d == 1 for d in divs.values()):
+        return list(instruments)
+    scale = 1
+    for d in set(divs.values()):
+        scale = math.lcm(scale, d)
+        if scale > 24:
+            scale = 24
+            break
+    counts = {cand: max(1, round(scale / divs[cand])) for cand in instruments}
+    total = sum(counts.values())
+    used = {cand: 0 for cand in instruments}
+    cycle = []
+    for step in range(total):
+        best, best_score = None, None
+        for cand in instruments:
+            score = (step + 1) * counts[cand] / total - used[cand]
+            if best_score is None or score > best_score:
+                best, best_score = cand, score
+        used[best] += 1
+        cycle.append(best)
+    return cycle
+
+
+def _pick_instrument(instruments: list, idx: int, divisors: dict,
+                     used: dict = None, offset: int = 0,
+                     _cycle: list = None) -> str:
+    """Rotation pick with saturation damping, as a smooth weighted cycle.
+
+    `divisors` maps a recently-passing INSTRUMENT to d: its fair share becomes
+    1/d of an undamped instrument's across the full weighted period, evenly
+    interleaved so no single follower absorbs skipped slots (issue #2 item 3).
+
+    `offset` is the per-batch `pool_offset` (`0 .. len(instruments)-1`), mapped
+    proportionally across the full weighted period `((offset % n) * period) // n`
+    so every batch rotates cleanly across both the instrument pool AND the
+    damping cycle. Previously, passing `idx = i - 1 + pool_offset` into a
+    per-batch `used = {}` deficit loop broke tie-breaking (pinning every bucket
+    to the same 2-3 instruments every batch) and inflated `(idx + 1) * w / total`
+    for front-of-pool instruments while starving tail/damped instruments
+    (observed 2026-12-26: XCU_USD 0/9139, CORN_USD 8/9139, academic locked to
+    USD_JPY+WTICO_USD).
+
+    Empty or all-1 divisors keep plain round-robin byte-identical, which the
+    scheduler tests pin. `used` is still updated when supplied.
+    """
+    n = len(instruments)
+    cycle = _cycle if _cycle is not None else _weighted_instrument_cycle(instruments, divisors)
+    period = len(cycle)
+    start = ((offset % n) * period) // n if offset else 0
+    pick = cycle[(start + idx) % period]
+    if used is not None:
+        used[pick] = used.get(pick, 0) + 1
+    return pick
 
 
 def _build_batch_schedule(instruments: list, max_iterations: int,
@@ -4204,14 +4237,19 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
     # add exploration, never another family's share of a non-renewable resource.
     deal = _weighted_deal(max_iterations, steer.bucket_weights)
     deal += ['wild'] * (max_iterations - len(deal))
-    # Per-batch quota counter for the damping pick. Local, so the schedule stays
-    # a pure function of its arguments; passed in so a damped instrument cannot
-    # be skipped into its follower's lap every time (issue #2 item 3).
+    # Precompute the smooth weighted instrument cycle once for this batch and
+    # rotate into it by `pool_offset` so every batch visits different
+    # (bucket, instrument) pairs and honours 1/d shares across batches without
+    # starving tail or damped instruments.
+    _inst_divs = getattr(steer, 'instrument_divisors', None) or {}
+    _inst_cycle = _weighted_instrument_cycle(instruments, _inst_divs)
+    _inst_start = ((pool_offset % len(instruments)) * len(_inst_cycle)) // len(instruments) if pool_offset else 0
+    _event_cycle = [x for x in _inst_cycle if x in _EVENT_US_INSTRUMENTS]
+    _asset_cycle = None  # built lazily if an asset slot hits a non-menu instrument
     _inst_used = {}
     for i in range(1, max_iterations + 1):
-        inst = _pick_instrument(instruments, i - 1 + pool_offset,
-                                getattr(steer, 'instrument_divisors', None) or {},
-                                _inst_used)
+        inst = _pick_instrument(instruments, i - 1, _inst_divs, _inst_used,
+                                offset=pool_offset, _cycle=_inst_cycle)
         bucket = deal[i - 1]
         # The deal OWNS the family; these flags only say which constraint text that
         # family renders. `wild` is still never exploit and never focus, so the
@@ -4255,12 +4293,11 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
         macro = bucket == 'macro'
         calendar = bucket == 'calendar'
         event = bucket == 'event'
-        if event and not focus and inst not in _EVENT_US_INSTRUMENTS:
-            for _k in range(1, len(instruments)):
-                _alt = instruments[(i - 1 + pool_offset + _k) % len(instruments)]
-                if _alt in _EVENT_US_INSTRUMENTS:
-                    inst = _alt
-                    break
+        if event and not focus and inst not in _EVENT_US_INSTRUMENTS and _event_cycle:
+            # Draw from the weighted US-eligible cycle instead of scanning forward
+            # from the non-US block (scanning piled every index/commodity fallback
+            # onto the first FX major at the block boundary, defeating damping).
+            inst = _event_cycle[(_inst_start + i - 1) % len(_event_cycle)]
         nnfx = bucket == 'nnfx'
         asset_constraint = None
         if bucket == 'asset':
@@ -4270,17 +4307,14 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
                 # without one used to fall through to the creative backbone — which
                 # silently moved the asset family's equal slot to CREATIVE
                 # (measured 2026-09-16: ASSET 2 of 31 slots, CREATIVE 4, because
-                # the third asset slot's instrument had no menu). The deal assigned
-                # this slot to ASSET, so walk the instrument rotation for one that
-                # can serve it rather than lose the family's share. The walk is
-                # deterministic: _asset_mode_for is hour-seeded and returns the
-                # same answer for the same instrument within an hour.
-                for _k in range(1, len(instruments)):
-                    _alt = instruments[(i - 1 + pool_offset + _k) % len(instruments)]
-                    asset_constraint = _asset_mode_for(_alt)
-                    if asset_constraint is not None:
-                        inst = _alt
-                        break
+                # the third asset slot's instrument had no menu). Draw from the
+                # weighted menu-eligible cycle so fallbacks spread evenly and
+                # still respect instrument saturation divisors.
+                if _asset_cycle is None:
+                    _asset_cycle = [x for x in _inst_cycle if _asset_mode_for(x) is not None]
+                if _asset_cycle:
+                    inst = _asset_cycle[(_inst_start + i - 1) % len(_asset_cycle)]
+                    asset_constraint = _asset_mode_for(inst)
         asset = asset_constraint is not None
         academic = bucket == 'academic'
         gap = bucket == 'gap'

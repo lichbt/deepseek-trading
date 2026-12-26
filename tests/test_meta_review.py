@@ -811,6 +811,45 @@ class TestSaturation:
         assert sat['bucket_divisor']['macro'] == sat['bucket_divisor_slot_only']['macro']
         assert 'macro' not in sat['bucket_dominant_mechanism']
 
+    def test_fifty_fifty_tie_is_not_a_dominant_mechanism(self, temp_db):
+        """Regression (2026-12-26): academic had 2/3,483 passes (1 carry/macro,
+        1 trend) — a 50/50 tie with cnt=1 — and inherited carry/macro's /2
+        divisor because share>=0.5 treated a 1-1 tie as a majority."""
+        carry = 'real yield and rate differential carry'
+        trend = 'breakout trend continuation momentum'
+        self._book(background=3000, background_passes=2)
+        # Saturate carry/macro via MACRO bucket
+        self._seed(400, 'NZD_USD', 'MACRO', status='research_failed', rationale=carry)
+        self._seed(12, 'NZD_USD', 'MACRO', status='passed', rationale=carry)
+        # Academic has 2 passes total: 1 carry/macro + 1 trend
+        self._seed(1000, 'USD_JPY', 'ACADEMIC', status='research_failed', rationale=trend)
+        self._seed(1, 'EUR_USD', 'ACADEMIC', status='passed', rationale=carry)
+        self._seed(1, 'GBP_USD', 'ACADEMIC', status='passed', rationale=trend)
+        sat = mr.compute_saturation(30)
+        assert sat['mechanism_divisor']['carry/macro'] >= 2
+        assert sat['bucket_divisor_slot_only']['academic'] == 1
+        assert sat['bucket_divisor']['academic'] == 1
+        assert 'academic' not in sat['bucket_dominant_mechanism']
+
+    def test_cold_bucket_does_not_inherit_mechanism_saturation(self, temp_db):
+        """Regression (2026-12-26): a bucket passing well BELOW the book base
+        rate must not be damped because another bucket saturated a mechanism,
+        even if all 2 of the cold bucket's passes happen to use that mechanism."""
+        carry = 'real yield and rate differential carry'
+        other = 'plain structure'
+        self._book(background=3000, background_passes=3)
+        # Macro saturates carry/macro
+        self._seed(400, 'NZD_USD', 'MACRO', status='research_failed', rationale=carry)
+        self._seed(12, 'NZD_USD', 'MACRO', status='passed', rationale=carry)
+        # Academic is cold: 2/2,002 = 0.10% vs ~0.31% book base rate
+        self._seed(2000, 'USD_JPY', 'ACADEMIC', status='research_failed', rationale=other)
+        self._seed(2, 'EUR_USD', 'ACADEMIC', status='passed', rationale=carry)
+        sat = mr.compute_saturation(30)
+        assert sat['mechanism_divisor']['carry/macro'] >= 2
+        assert sat['bucket_divisor_slot_only']['academic'] == 1
+        assert sat['bucket_divisor']['academic'] == 1
+        assert sat['bucket_dominant_mechanism']['academic']['divisor'] == 1
+
     def test_creative_slot_label_maps_to_standard_bucket(self, temp_db):
         self._seed(2, 'NAS100_USD', 'CREATIVE[2]')
         assert mr.compute_saturation(30)['bucket_passes']['standard'] == 2
