@@ -336,3 +336,201 @@ class TestDeepSeekV41Pricing:
         assert calls == 1
         assert cost > 0
         assert unpriced == 0
+
+
+class TestDirectBatchGeneration:
+    """Single-pass direct batch generation (DIRECT_CODEGEN=1)."""
+
+    def test_direct_prompt_is_slim_and_complete(self):
+        tmpl = ar._get_direct_codegen_template()
+        assert ar._estimate_tokens(tmpl) < 2000
+        for required in ('### ITEM k', 'generate_signals', 'param_grid',
+                         'instrument2', 'close_leg2', 'us_real_yield',
+                         'event_window', 'turn_of_month', 'ZERO comments'):
+            assert required in tmpl, f'missing {required!r} in direct_codegen.md'
+
+    def test_code_candidate_from_pair_extracts_optional_rationale_and_timeframe(self):
+        code = "def generate_signals(df, params):\n    return df['close'] * 0\n"
+        cand = ar._code_candidate_from_pair(
+            code,
+            '{"param_grid": {"n": [10, 20]}, "archetype": "pair", '
+            '"instrument2": "XAG_USD", "rationale": "Gold/silver ratio reverts.", '
+            '"timeframe": "h4"}',
+        )
+        assert cand['rationale'] == 'Gold/silver ratio reverts.'
+        assert cand['timeframe'] == 'H4'
+        assert cand['instrument2'] == 'XAG_USD'
+
+        # Back-compatible when rationale/timeframe omitted
+        plain = ar._code_candidate_from_pair(code, '{"param_grid": {"n": [10]}}')
+        assert 'rationale' not in plain and 'timeframe' not in plain
+
+    def test_direct_batch_balances_31_slots_warms_cache_and_preserves_iterations(self, monkeypatch):
+        import steering
+
+        pool = list(ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL)
+        sched = ar._build_batch_schedule(
+            pool, 31, 0, exploit_pool=[], steer=steering.load(),
+            academic_offset=0, creative_offset=0, macro_offset=0)
+        events = []
+        chunk_sizes = []
+        prompt_sizes = []
+        lock = threading.Lock()
+
+        def fake_direct(user_prompt, n, system_prompt=None):
+            with lock:
+                idx = len([e for e in events if e[0] == 'start'])
+                events.append(('start', idx))
+                chunk_sizes.append(n)
+                prompt_sizes.append(
+                    ar._estimate_tokens(system_prompt or '') + ar._estimate_tokens(user_prompt))
+            if idx == 0:
+                time.sleep(0.05)
+            with lock:
+                events.append(('end', idx))
+            return {
+                'success': True,
+                'candidates': [{
+                    'code': "import pandas as pd\ndef generate_signals(df, p): return pd.Series(0, index=df.index)\n",
+                    'param_grid': {'n': [10, 20]},
+                    'archetype': 'standard',
+                    'rationale': f'chunk {idx} item {k}',
+                    'timeframe': 'H1',
+                } for k in range(n)],
+                'error': None,
+            }
+
+        monkeypatch.setenv('DIRECT_CACHE_WARMUP', '1')
+        monkeypatch.setattr(ar, 'DIRECT_BATCH_SIZE', 11)
+        monkeypatch.setattr(ar, 'CODEGEN_BATCH_CONCURRENCY', 3)
+        monkeypatch.setattr(ar, 'generate_direct_batch_via_openrouter', fake_direct)
+        monkeypatch.setattr(ar, '_fp_compact', lambda *a, **k: '')
+
+        out = ar._generate_direct_batch(sched, phase_block='\n- MACRO strong.\n')
+        assert sorted(chunk_sizes, reverse=True) == [11, 10, 10]
+        assert max(prompt_sizes) < ar.PROMPT_TOKEN_LIMIT
+        assert events.index(('end', 0)) < events.index(('start', 1)), events
+        assert set(out.keys()) == set(range(1, 32))
+        for i, slot in enumerate(sched, 1):
+            inst, _constraint, _wild, _, _det, tf_forced = slot
+            assert out[i]['instrument'] == inst
+            if tf_forced:
+                assert out[i]['timeframe'] == tf_forced
+
+    def test_generate_direct_batch_posts_with_direct_batch_stage(self, monkeypatch):
+        posted = []
+
+        class FakeResp:
+            status_code = 200
+            text = '{}'
+
+            def json(self):
+                return {'choices': [{'message': {'content': (
+                    "### ITEM 1\n"
+                    "```python\ndef generate_signals(df, params):\n    return df['close'] * 0\n```\n"
+                    '```json\n{"rationale": "Mean reversion edge.", "timeframe": "D", '
+                    '"archetype": "standard", "param_grid": {"n": [10, 20]}}\n```'
+                )}, 'finish_reason': 'stop'}]}
+
+        def fake_post(base, headers, payload, timeout, stage=None, note=None):
+            posted.append((stage, payload))
+            return FakeResp()
+
+        monkeypatch.setattr(ar, '_post_chat', fake_post)
+        monkeypatch.setattr(ar, '_route_model', lambda m, k=None: ('https://x/v1', 'k', m, True))
+        monkeypatch.setattr(ar, 'CODE_FALLBACK_MODELS', ['ninerouter:codegen'])
+        monkeypatch.setattr(ar, '_chain_order', lambda models: list(models))
+
+        res = ar.generate_direct_batch_via_openrouter('### SLOT 1', 1, system_prompt='SYS')
+        assert res['success'] is True
+        assert posted[0][0] == 'direct_batch'
+        assert res['candidates'][0]['rationale'] == 'Mean reversion edge.'
+        assert res['candidates'][0]['_model_meta']['route'] == 'direct_batch'
+
+    def test_run_direct_codegen_bypasses_two_stage_and_validates(self, monkeypatch):
+        validated = []
+        valid_cand = {
+            'code': (
+                "import pandas as pd\n"
+                "def generate_signals(df, params):\n"
+                "    return (df['close'] > df['close'].rolling(params['n']).mean()).astype(int)\n"
+            ),
+            'param_grid': {'n': [10, 20]},
+            'archetype': 'standard',
+            'rationale': 'Direct breakout edge.',
+            'timeframe': 'D',
+            'instrument': 'EUR_USD',
+            '_slot_label': 'STANDARD',
+            'academic_anomaly': None,
+            '_model_meta': {'route': 'direct_batch'},
+        }
+
+        monkeypatch.setattr(ar, 'DIRECT_CODEGEN', True)
+        monkeypatch.setattr(ar, 'SELF_CRITIQUE_ENABLED', False)
+        monkeypatch.setattr(ar.jev_client, 'JEV_ENABLED', False)
+        monkeypatch.setattr(ar, 'SIGNAL_RETRY_ENABLED', False)
+        monkeypatch.setattr(ar, 'REMOTE_VALIDATE_RATIO', 0.0)
+        monkeypatch.setattr(ar.pu, 'get_failed_strategies', lambda *a, **k: [])
+        monkeypatch.setattr(ar, '_exploit_instruments', lambda *a, **k: [])
+        monkeypatch.setattr(ar, '_build_batch_schedule', lambda *a, **k: [
+            ('EUR_USD', 'standard', False, 0, None, 'D'),
+            ('GBP_USD', 'standard', False, 1, None, 'D'),
+        ])
+        monkeypatch.setattr(ar, '_generate_direct_batch', lambda **k: {1: dict(valid_cand)})
+        monkeypatch.setattr(ar, '_generate_thesis_batch',
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError('2-stage thesis called')))
+        monkeypatch.setattr(ar, '_prefetch_codegen_batch',
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError('2-stage codegen called')))
+        monkeypatch.setattr(ar, 'call_openrouter',
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError('call_openrouter called')))
+        monkeypatch.setattr(ar, 'generate_code_via_openrouter',
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError('single codegen called')))
+        monkeypatch.setattr(ar, '_validate_basic_signals', lambda *a, **k: None)
+        monkeypatch.setattr(ar.time, 'sleep', lambda *a, **k: None)
+        monkeypatch.setattr(ar, '_log_steering_allocation', lambda *a, **k: None)
+        monkeypatch.setattr(ar.pu, 'validator_hash', lambda: 'testhash')
+        monkeypatch.setattr(ar, 'notify_research_complete', lambda *a, **k: None)
+        monkeypatch.setattr(mr, 'write_saturation', lambda: False)
+
+        researcher = ar.AutoResearcher(instruments=['EUR_USD', 'GBP_USD'], api_key='k')
+        researcher.min_delay = 0.0
+        monkeypatch.setattr(researcher, '_check_duplicate', lambda c: None)
+        monkeypatch.setattr(researcher, '_save_candidate', lambda c, i: Path('/tmp/c.json'))
+        monkeypatch.setattr(researcher, '_validate_candidate',
+                            lambda c: (validated.append(c), (False, 'IS 0.1 < 0.3'))[1])
+
+        res = researcher.run(target_passed=2, max_iterations=2)
+        assert len(validated) == 1
+        assert validated[0]['instrument'] == 'EUR_USD'
+        assert validated[0]['rationale'] == 'Direct breakout edge.'
+        assert len(res['failed']) == 1
+        assert res['guarded'] == 1  # slot 2 missing -> skipped cleanly
+
+
+class TestDeterministicMetaReview:
+    def test_meta_review_llm_disabled_uses_rule_based_with_zero_llm_calls(self, tmp_path, monkeypatch):
+        stamp = tmp_path / 'meta_review_last.txt'
+        written = []
+
+        monkeypatch.setattr(mr, 'META_REVIEW_STAMP_PATH', stamp)
+        monkeypatch.setattr(mr, 'META_REVIEW_COOLDOWN_MINUTES', 60.0)
+        monkeypatch.setattr(mr, 'META_REVIEW_LLM', False)
+        monkeypatch.setattr(mr, 'active_ab_flags', lambda *a, **k: [])
+        monkeypatch.setattr(mr, 'write_saturation', lambda: True)
+        monkeypatch.setattr(mr, 'get_recent_results', lambda limit=100: [
+            {'status': 'research_failed', 'is_gt_score': 0.1, 'walk_forward_gt_score': 0.0,
+             'failure_cause': 'VERDICT', 'instrument': 'EUR_USD', 'rationale': 'x'}
+        ] * 10)
+        monkeypatch.setattr(mr, 'dd_blocked_families', lambda: [])
+        monkeypatch.setattr(mr, 'record_jev_failure_modes', lambda r: 0)
+        monkeypatch.setattr(mr, 'extract_current_directive', lambda: '')
+        monkeypatch.setattr(mr, '_llm_available', lambda: True)
+        monkeypatch.setattr(mr, 'call_llm',
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError('call_llm should not run')))
+        monkeypatch.setattr(mr, 'diversity_directive', lambda: '')
+        monkeypatch.setattr(mr, 'update_research_phase', lambda d: (written.append(d), True)[1])
+        monkeypatch.setattr(mr, 'ROLE_PROPOSAL_ENABLED', False)
+
+        out = mr.run_meta_review()
+        assert out and written
+        assert stamp.exists()
