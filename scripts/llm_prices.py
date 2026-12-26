@@ -42,6 +42,13 @@ PRICES = {
     #   v4-pro: in $0.66 miss / $0.022 hit, out $1.98 (off-peak)
     #   peak doubles those. Both carry offpeak=True.
     'deepseek-flash':         dict(inp=0.30, out=1.20, cached=0.006, offpeak=True),
+    # DeepSeek V4.1 Flash variants served via ninerouter (added 2026-12-26).
+    # Priced at deepseek-v4-flash-0731 conservative ceiling ($0.44/$1.32/$0.044
+    # peak, half off-peak) so token_budget.py never reads 94% of traffic as
+    # unpriced/free. Update if the upstream rate card diverges.
+    'deepseek-v4.1-flash-1214':           dict(inp=0.44, out=1.32, cached=0.044, offpeak=True),
+    'deepseek-v4-1-flash-1214':           dict(inp=0.44, out=1.32, cached=0.044, offpeak=True),
+    'deepseek-v4-1-flash-economy-261017': dict(inp=0.44, out=1.32, cached=0.044, offpeak=True),
     'deepseek-v4-pro':        dict(inp=1.32, out=3.96, cached=0.044, offpeak=True),
     'deepseek-v4-pro-0813':   dict(inp=1.32, out=3.96, cached=0.132, offpeak=True),
     'deepseek-v4-flash-0731': dict(inp=0.44, out=1.32, cached=0.044, offpeak=True),
@@ -108,7 +115,7 @@ def price_for(model: str, when: datetime = None):
     """
     if not model:
         return None
-    key = str(model).split(':')[-1]
+    key = str(model).split(':')[-1].lower()
     row = PRICES.get(key)
     if row is None:
         return None

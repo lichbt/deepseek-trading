@@ -2242,6 +2242,20 @@ def _get_thesis_rules() -> str:
         g for g in (_category_guidance(n)
                     for n in ('macro', 'pair', 'event', 'calendar', 'nnfx', 'academic')) if g
     )
+    # Strip the mutable <!-- RESEARCH_PHASE_START -->...<!-- RESEARCH_PHASE_END -->
+    # block (and its heading) from the system prompt. Directives are already
+    # injected in the user message (`phase_block`); keeping them inside
+    # _get_thesis_rules() duplicated them AND sat before ~6.9k tokens of static
+    # rules + _constraint_library_block(), busting the KV prefix cache every
+    # time meta_review rewrote thesis.md.
+    text = re.sub(
+        r'\n*##\s*Current Research Directives\s*\n<!--\s*RESEARCH_PHASE_START\s*-->.*?<!--\s*RESEARCH_PHASE_END\s*-->',
+        '', text, flags=re.DOTALL,
+    )
+    text = re.sub(
+        r'<!--\s*RESEARCH_PHASE_START\s*-->.*?<!--\s*RESEARCH_PHASE_END\s*-->',
+        '', text, flags=re.DOTALL,
+    )
     out_lines = []
     for line in text.split('\n'):
         if line.startswith(_CATEGORY_GUIDANCE_SENTINEL):
@@ -2731,6 +2745,10 @@ def _code_candidate_from_pair(python_code: str, param_json: str) -> Dict[str, An
     inst2 = _parse_instrument2(meta.get('instrument2'))
     if inst2:
         out['instrument2'] = inst2
+    if isinstance(meta.get('rationale'), str) and meta['rationale'].strip():
+        out['rationale'] = meta['rationale'].strip()
+    if isinstance(meta.get('timeframe'), str) and meta['timeframe'].strip():
+        out['timeframe'] = meta['timeframe'].strip().upper()
     return out
 
 
@@ -2775,6 +2793,13 @@ def _extract_code_blocks(text: str) -> Dict[str, Any]:
 # uses, just preceded by a `### ITEM k` marker.
 CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '11')))
 CODEGEN_BATCH_CONCURRENCY = max(1, int(os.getenv('CODEGEN_BATCH_CONCURRENCY', '3')))
+# Single-pass direct batch generation (2026-12-26): collapses thesis_batch +
+# codegen_batch into one slim-prompt LLM stage (`stage='direct_batch'`) when no
+# intermediate LLM gate (SELF_CRITIQUE / JEV) is active. Opt-in via
+# DIRECT_CODEGEN=1 so pass-rate parity can be verified before retiring 2-stage.
+DIRECT_CODEGEN = os.getenv('DIRECT_CODEGEN', '0').strip().lower() in (
+    '1', 'true', 'yes', 'on')
+DIRECT_BATCH_SIZE = max(1, int(os.getenv('DIRECT_BATCH_SIZE', '11')))
 _CODE_BATCH_HEADER = (
     "You are a quantitative trading strategy coder. You will receive N independent "
     "STRATEGY SPECs delimited by '### SPEC k'. For EVERY spec, in order, output:\n"
@@ -2928,6 +2953,217 @@ def generate_code_batch_via_openrouter(prompts, system_prompt=None):
             break
     return {'success': False, 'candidates': [None] * n,
             'error': f'All fallback models failed. Last: {last_error}'}
+
+
+def _get_direct_codegen_template() -> str:
+    """Load the slim unified single-pass prompt from direct_codegen.md."""
+    path = Path(__file__).parent / 'direct_codegen.md'
+    if not path.exists():
+        raise FileNotFoundError(
+            f'direct_codegen.md not found at {path} — cannot run direct batch generation')
+    return path.read_text().strip()
+
+
+def _direct_slot_bucket(constraint: str, wild: bool) -> str:
+    """Coarse category key used to group slots so each chunk carries only 2-3 constraints."""
+    label = _slot_label(constraint, wild)
+    head = label.split('[')[0].lower()
+    if head in ('creative', 'exploit', 'directed'):
+        return 'standard'
+    return head
+
+
+def generate_direct_batch_via_openrouter(user_prompt: str, n: int,
+                                         system_prompt: Optional[str] = None) -> Dict[str, Any]:
+    """Single-pass direct batch generation: N slot specs -> N coded candidates in 1 call."""
+    if not n:
+        return {'success': True, 'candidates': [], 'error': None}
+    _sys = system_prompt if system_prompt is not None else _get_direct_codegen_template()
+    last_error = 'No fallback models configured'
+    for backoff in (0, 5):
+        if backoff:
+            time.sleep(backoff)
+        had_transient = False
+        for model in _chain_order(CODE_FALLBACK_MODELS):
+            _base, _key, _m, _direct = _route_model(model)
+            if _direct and (not _base or not _key):
+                last_error = 'direct provider endpoint/API key not set in env'
+                continue
+            _max_tokens = (max(4000, n * 1800)
+                           if model.startswith((_DEEPSEEK_PREFIX, _NINEROUTER_PREFIX))
+                           else max(10000, n * 2400))
+            payload = {
+                'model': _m,
+                'messages': [{'role': 'system', 'content': _sys},
+                             {'role': 'user', 'content': user_prompt}],
+                'temperature': 0.5, 'max_tokens': _max_tokens, 'stream': False,
+            }
+            _r = _reasoning_param(model)
+            if _r is not None:
+                payload['reasoning'] = _r
+            payload.update(_alibaba_thinking_off(model))
+            payload.update(_deepseek_thinking_off(model))
+            payload['enable_thinking'] = False
+            try:
+                resp = _post_chat(
+                    _base,
+                    {'Authorization': f'Bearer {_key}',
+                     'Content-Type': 'application/json'},
+                    payload, 240, stage='direct_batch')
+                if resp.status_code == 400 and (
+                        'reasoning' in payload or 'thinking' in payload):
+                    if payload.pop('reasoning', None) is not None:
+                        _mark_reasoning_unsupported(model)
+                    payload.pop('thinking', None)
+                    payload.pop('enable_thinking', None)
+                    resp = _post_chat(
+                        _base, {'Authorization': f'Bearer {_key}',
+                                'Content-Type': 'application/json'},
+                        payload, 240, stage='direct_batch',
+                        note='retry-no-reasoning-thinking')
+            except requests.exceptions.RequestException as e:
+                last_error = f'Request error: {e}'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            if resp.status_code == 429:
+                last_error = f'HTTP 429: {resp.text[:200]}'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            if resp.status_code != 200:
+                last_error = f'HTTP {resp.status_code}: {resp.text[:200]}'
+                _record_provider_result(model, False, last_error)
+                continue
+            try:
+                content = _chat_content(resp)
+            except ValueError as e:
+                last_error = str(e)[:200]
+                _record_provider_result(model, False, f'model error: {last_error}')
+                continue
+            if not content.strip():
+                last_error = 'Empty content from model'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            cands = _extract_code_batch(content, n)
+            if not any(c is not None for c in cands):
+                last_error = 'Parse error: no ITEM sections parsed'
+                had_transient = True
+                _record_provider_result(model, False, last_error)
+                continue
+            meta = {'route': 'direct_batch', 'codegen_route': model,
+                    'codegen_base_url': _base, 'repair': 'direct_batch'}
+            for c in cands:
+                if c is not None:
+                    c['_model_meta'] = dict(meta)
+            _record_provider_result(model, True)
+            return {'success': True, 'candidates': cands, 'error': None}
+        if not had_transient:
+            break
+    return {'success': False, 'candidates': [None] * n,
+            'error': f'All fallback models failed. Last: {last_error}'}
+
+
+def _generate_direct_batch(schedule: list, failed_ctx: str = "",
+                           phase_block: str = "") -> Dict[int, Dict[str, Any]]:
+    """Generate coded candidates directly from the batch schedule in 1 LLM stage.
+
+    Groups slots by category bucket before balanced chunking (e.g. 31 -> 11+10+10)
+    so each call carries only the 2-3 category constraint blocks it actually uses
+    while sharing one ~1.1k-token static system prompt (`direct_codegen.md`).
+    Returns {1-based iteration: candidate_dict}.
+    """
+    if not schedule:
+        return {}
+    entries = _constraint_library()
+    indexed = [(idx, slot) for idx, slot in enumerate(schedule, 1)]
+    # Group by bucket so sibling category slots share one chunk and only that
+    # chunk's constraint definitions are included in its user message.
+    indexed.sort(key=lambda pair: (_direct_slot_bucket(pair[1][1], pair[1][2]), pair[0]))
+
+    n_total = len(indexed)
+    n_groups = max(1, (n_total + DIRECT_BATCH_SIZE - 1) // DIRECT_BATCH_SIZE)
+    base_sz, rem = divmod(n_total, n_groups)
+    groups = []
+    pos = 0
+    for g in range(n_groups):
+        sz = base_sz + (1 if g < rem else 0)
+        groups.append(indexed[pos:pos + sz])
+        pos += sz
+
+    # Put the static constraint library in the SYSTEM prompt so all 15 static
+    # category/standard bases stay 100% prefix-cached across every call all night
+    # (~4.3k cached system tokens vs re-sending ~5.7k uncached tokens/batch in user).
+    system_prompt = _get_direct_codegen_template() + _constraint_library_block()
+    print(f"  [Direct batch] generating {n_total} strategies in {len(groups)} "
+          f"single-pass calls (sizes={[len(g) for g in groups]}, "
+          f"concurrency={CODEGEN_BATCH_CONCURRENCY})", flush=True)
+
+    def _build_chunk_prompt(group):
+        slot_lines = []
+        for k, (_orig_iter, (inst, constraint, wild, _, detector, tf)) in enumerate(group, 1):
+            ref = _constraint_ref(constraint, entries)
+            parts = [f"### SLOT {k}",
+                     f"Instrument={inst}",
+                     f"{'[WILD] ' if wild else ''}CONSTRAINT: {ref}"]
+            if tf:
+                parts.append(f"TIMEFRAME: {tf} (use {tf} bars)")
+            if detector:
+                parts.append(f"REGIME DETECTOR (independent filter): {detector}")
+            fp_line = _fp_compact(inst, tf)
+            if fp_line:
+                parts.append(fp_line)
+            slot_lines.append(" | ".join(parts[:3]) + (
+                "\n" + "\n".join(parts[3:]) if len(parts) > 3 else ""))
+        return (
+            f"Design and implement ALL {len(group)} strategies below, one `### ITEM k` "
+            f"section per slot in order.\n"
+            f"{phase_block}"
+            f"{failed_ctx}"
+            + "\n\n".join(slot_lines)
+        )
+
+    def _run_group(group):
+        res = generate_direct_batch_via_openrouter(
+            _build_chunk_prompt(group), len(group), system_prompt=system_prompt)
+        out = {}
+        if res.get('success'):
+            for (orig_iter, slot), cand in zip(group, res.get('candidates') or []):
+                if cand is None:
+                    continue
+                inst, constraint, wild, _, _detector, tf_forced = slot
+                cand['instrument'] = inst
+                cand['_slot_label'] = _slot_label(constraint, wild)
+                cand['academic_anomaly'] = _assigned_academic_anomaly(constraint)
+                if tf_forced:
+                    cand['timeframe'] = tf_forced
+                out[orig_iter] = cand
+        return out
+
+    results_map: Dict[int, Dict[str, Any]] = {}
+    warmup = os.getenv('DIRECT_CACHE_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        if len(groups) > 1 and CODEGEN_BATCH_CONCURRENCY > 1 and warmup:
+            results_map.update(_run_group(groups[0]))
+            rest = groups[1:]
+            if len(rest) == 1:
+                results_map.update(_run_group(rest[0]))
+            else:
+                workers = min(CODEGEN_BATCH_CONCURRENCY, len(rest))
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    for part in ex.map(_run_group, rest):
+                        results_map.update(part)
+        else:
+            workers = min(CODEGEN_BATCH_CONCURRENCY, len(groups))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for part in ex.map(_run_group, groups):
+                    results_map.update(part)
+    except Exception as e:
+        print(f"  [Direct batch] failed-soft: {e}", flush=True)
+    print(f"  [Direct batch] ✓ {len(results_map)}/{n_total} candidates generated", flush=True)
+    return results_map
 
 # NOTE (2026-09-13): DeepSeek native JSON mode (response_format:{"type":"json_object"})
 # was tried for codegen while thinking was disabled, to stop deepseek-flash dropping
@@ -4600,15 +4836,27 @@ def _build_batch_schedule(instruments: list, max_iterations: int,
 # Thesis sub-batch size. Module-level and behind an accessor because it was a
 # function-local constant that nothing outside the batch loop could read, so a
 # test pinned the resulting call count as a literal instead.
-#   WAS 6 until 2026-09-17. The deal repeats its ten buckets every ten slots, so a
-# 5-slot chunk holds exactly two chunks per cycle and every chunk is a fixed pair
-# of bucket-groups — balanced by construction. A 6-slot chunk drifts through the
-# cycle instead, and the drift is what put gap (4,289 chars), calendar and nnfx in
-# one window once each of those families started carrying a pinned per-visit
-# mechanism: the worst window grew to 11,716 tokens + 237 of variable context,
-# 47 tokens under the 12,000 guard then in force (now PROMPT_TOKEN_LIMIT) that the gateway enforced. At 5 the worst window falls to
-# ~10,990 and the margin is a thousand tokens again — for one extra call per batch.
-_THESIS_CHUNK = 5
+#   WAS 5 until 2026-12-26 (set for a legacy 12k gateway limit; PROMPT_TOKEN_LIMIT
+# is now 16,000). At 5, a 31-slot batch ran 7 chunks (5+5+5+5+5+5+1), burning
+# ~15.6k input tokens on the trailing 1-thesis chunk every batch. At 8, 31 slots
+# split into 4 balanced chunks (8+8+8+7), cutting thesis_batch calls by 43% while
+# staying ~1,000 tokens below PROMPT_TOKEN_LIMIT. Override via THESIS_CHUNK_SIZE.
+_THESIS_CHUNK = max(1, int(os.getenv('THESIS_CHUNK_SIZE', '8')))
+
+# Single-strategy LLM retry on sparse 6-month signal probes. Measured 2026-12-26:
+# 1,317 single-codegen retries/day (8.41M tok/d = 21.7% of total tokens, 3.95M
+# uncached in), with 68% still failing the probe (92% when initial probe had 0
+# passing combos). Generating fresh candidates in batch mode is ~5x cheaper, so
+# this retry is OFF by default. Set SIGNAL_RETRY_ENABLED=1 to re-enable.
+SIGNAL_RETRY_ENABLED = os.getenv('SIGNAL_RETRY_ENABLED', '0').strip().lower() in (
+    '1', 'true', 'yes', 'on')
+
+# Skip individual invalid batch-thesis slots (e.g. bare-bar-count exit) instead
+# of falling back to thesis_single (~11.6k tok) + single codegen (~5.3k tok).
+# Full fallback still runs if the entire thesis batch failed (0 valid items).
+# Set SKIP_INVALID_BATCH_SLOTS=0 to restore per-item single regeneration.
+SKIP_INVALID_BATCH_SLOTS = os.getenv('SKIP_INVALID_BATCH_SLOTS', '1').strip().lower() in (
+    '1', 'true', 'yes', 'on')
 
 
 def _thesis_chunk_size() -> int:
@@ -4970,11 +5218,23 @@ def _generate_thesis_batch(
     chunks = [(c0, schedule[c0:c0 + THESIS_CHUNK])
               for c0 in range(0, len(schedule), THESIS_CHUNK)]
     concurrency = max(1, int(os.getenv('THESIS_CONCURRENCY', '4')))
+    warmup = os.getenv('THESIS_CACHE_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off')
     if len(chunks) > 1 and concurrency > 1:
         try:
             from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(concurrency, len(chunks))) as ex:
-                parts = list(ex.map(lambda cc: _run_chunk(*cc), chunks))
+            if warmup:
+                # Warm the ~13k-token static system prefix with chunk 1 before
+                # fanning out chunks 2..N, preventing an N-way cold-cache stampede.
+                first_part = _run_chunk(*chunks[0])
+                rest = chunks[1:]
+                if len(rest) == 1:
+                    parts = [first_part, _run_chunk(*rest[0])]
+                else:
+                    with ThreadPoolExecutor(max_workers=min(concurrency, len(rest))) as ex:
+                        parts = [first_part] + list(ex.map(lambda cc: _run_chunk(*cc), rest))
+            else:
+                with ThreadPoolExecutor(max_workers=min(concurrency, len(chunks))) as ex:
+                    parts = list(ex.map(lambda cc: _run_chunk(*cc), chunks))
         except Exception as e:
             print(f"  [Batch thesis] parallel chunks failed-soft: {e}", flush=True)
             parts = [_run_chunk(*cc) for cc in chunks]
@@ -6478,12 +6738,26 @@ def _prefetch_codegen_batch(thesis_batch, schedule, max_iterations):
         return out
 
     cache = {}
+    warmup = os.getenv('CODEGEN_CACHE_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off')
     try:
         from concurrent.futures import ThreadPoolExecutor
-        workers = min(CODEGEN_BATCH_CONCURRENCY, len(groups))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            for part in ex.map(_run_group, groups):
-                cache.update(part)
+        if len(groups) > 1 and CODEGEN_BATCH_CONCURRENCY > 1 and warmup:
+            # Warm the static codegen.md system prefix with group 1 before
+            # running remaining groups concurrently.
+            cache.update(_run_group(groups[0]))
+            rest = groups[1:]
+            if len(rest) == 1:
+                cache.update(_run_group(rest[0]))
+            else:
+                workers = min(CODEGEN_BATCH_CONCURRENCY, len(rest))
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    for part in ex.map(_run_group, rest):
+                        cache.update(part)
+        else:
+            workers = min(CODEGEN_BATCH_CONCURRENCY, len(groups))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                for part in ex.map(_run_group, groups):
+                    cache.update(part)
     except Exception as e:
         print(f"  [Codegen batch] prefetch failed-soft: {e}", flush=True)
     print(f"  [Codegen batch] cached {len(cache)}/{len(specs)} candidates", flush=True)
@@ -6865,15 +7139,28 @@ class AutoResearcher:
             exploit_pool=_exploit_instruments(), steer=loading_steer)
         _log_steering_allocation(loading_steer, schedule)
 
-        thesis_batch = _generate_thesis_batch(
-            instruments=self.instruments,
-            max_iterations=max_iterations,
-            failed_ctx=_failed_ctx_batch,
-            phase_block=_phase_batch,
-            pool_offset=self._pool_offset,
-            schedule=schedule,
-        )
-        _codegen_prefetch = _prefetch_codegen_batch(thesis_batch, schedule, max_iterations)
+        _use_direct = DIRECT_CODEGEN and not SELF_CRITIQUE_ENABLED and not jev_client.JEV_ENABLED
+        _direct_batch: Dict[int, Dict[str, Any]] = {}
+        thesis_batch = []
+        _batch_had_any_valid = False
+        _codegen_prefetch = {}
+        if _use_direct:
+            _direct_batch = _generate_direct_batch(
+                schedule=schedule,
+                failed_ctx=_failed_ctx_batch,
+                phase_block=_phase_batch,
+            )
+        else:
+            thesis_batch = _generate_thesis_batch(
+                instruments=self.instruments,
+                max_iterations=max_iterations,
+                failed_ctx=_failed_ctx_batch,
+                phase_block=_phase_batch,
+                pool_offset=self._pool_offset,
+                schedule=schedule,
+            )
+            _batch_had_any_valid = any(x is not None for x in (thesis_batch or ()))
+            _codegen_prefetch = _prefetch_codegen_batch(thesis_batch, schedule, max_iterations)
         # ──────────────────────────────────────────────────────────────────────
 
         _pending_remote = []
@@ -6950,531 +7237,589 @@ class AutoResearcher:
                 # unattributable without it — 20% of iterations die there and never reach a DB row.
                 print(f"\n[Iteration {iteration}/{max_iterations}] {instrument}"
                       f" tf={tf_forced or 'free'}", flush=True)
-                print(f"  Step A: Generating thesis...", flush=True)
-
-                # ── Try pre-generated batch thesis first ───────────────────────
-                thesis_result = None
-                _batch_item = thesis_batch[iteration - 1] if thesis_batch and (iteration - 1) < len(thesis_batch) else None
-                if _batch_item is not None:
-                    thesis_result = {'success': True, 'candidate': _batch_item, 'error': None}
-                    # The batch stamped the slot that really ran. mode_label above
-                    # is recomputed from the iteration and is only correct for the
-                    # per-iteration fallback below, so prefer the stamp.
-                    print(f"  [{_batch_item.get('_slot_label', mode_label)}] "
-                          f"thesis from batch ✓", flush=True)
+                _direct_cand = _direct_batch.get(iteration) if _use_direct else None
+                if _use_direct:
+                    if _direct_cand is None:
+                        print(f"  [{mode_label}] direct-batch slot missing/unparsed — skipping",
+                              flush=True)
+                        results['guarded'] += 1
+                        time.sleep(self.min_delay)
+                        continue
+                    candidate = dict(_direct_cand)
+                    slot_label = candidate.pop('_slot_label', mode_label)
+                    academic_anomaly = candidate.pop(
+                        'academic_anomaly', _assigned_academic_anomaly(constraint))
+                    rationale = (str(candidate.get('rationale') or '').strip()
+                                 or f"{instrument} {slot_label} strategy")
+                    if academic_anomaly:
+                        rationale = _canonical_academic_rationale(rationale)
+                    strategy_family = str(candidate.get('strategy_family') or 'direct')
+                    entry_cond = ''
+                    filter_cond = ''
+                    exit_cond = ''
+                    _TF_MAP = {
+                        '1H': 'H1', '4H': 'H4', '1D': 'D', '1W': 'W',
+                        '30M': 'M30', '30m': 'M30', '1h': 'H1', '4h': 'H4',
+                        'd': 'D', 'w': 'W', 'daily': 'D', 'weekly': 'W',
+                        'hourly': 'H1', '1hour': 'H1', '4hour': 'H4',
+                    }
+                    raw_tf = str(candidate.get('timeframe') or '').strip()
+                    norm_tf = _TF_MAP.get(raw_tf, raw_tf.upper())
+                    tf = tf_forced or (norm_tf if norm_tf in ('M30', 'H1', 'H4', 'D', 'W') else 'D')
+                    _locked_tf = tf
+                    candidate['timeframe'] = tf
+                    candidate['strategy_id'] = self._generate_strategy_id(
+                        instrument.lower().replace('_', ''), iteration)
+                    candidate['instrument'] = instrument
+                    candidate['rationale'] = rationale
+                    _thesis_instrument2 = _parse_instrument2(candidate.get('instrument2'))
+                    thesis_data = {'instrument': instrument, 'rationale': rationale,
+                                   'timeframe': tf}
+                    _static_rules = _get_direct_codegen_template()
+                    code_prompt = (
+                        f"Instrument: {instrument}\nTimeframe: {tf}\n"
+                        f"Rationale: {rationale}\nConstraint: {constraint}"
+                    )
+                    _jev_route, _jev_p, _jev_match = 'disabled', 0.0, None
+                    _jev_regenerated = False
+                    _jev_defect_repaired = False
+                    _jev_repair_holdout = False
+                    _jev_novelty_holdout = False
+                    _def = None
+                    print(f"  [{slot_label}] direct-batch candidate ✓ (tf={tf})", flush=True)
+                    print(f"  Rationale: {rationale[:80]}...", flush=True)
                 else:
-                    print(f"  [{mode_label}] {constraint[:80]}...", flush=True)
+                    print(f"  Step A: Generating thesis...", flush=True)
 
-                # ── Fall back to single-iteration OpenRouter generation ─────────
-                # ── Fall back to single-iteration OpenRouter thesis generation ──
-                if thesis_result is None:
-                    failed_ctx = ""
-                    if failed:
-                        lines = ["Previously failed strategies (do not repeat):"]
-                        for fs in failed[:5]:
-                            lines.append(f"- {fs.get('rationale', '')[:120]}")
-                        failed_ctx = "\n".join(lines) + "\n\n"
-                    research_phase = _get_research_phase()
-                    phase_block = f"\nCURRENT RESEARCH DIRECTIVES (follow these):\n{research_phase}\n" if research_phase else ""
+                    # ── Try pre-generated batch thesis first ───────────────────────
+                    thesis_result = None
+                    _batch_item = thesis_batch[iteration - 1] if thesis_batch and (iteration - 1) < len(thesis_batch) else None
+                    if _batch_item is not None:
+                        thesis_result = {'success': True, 'candidate': _batch_item, 'error': None}
+                        # The batch stamped the slot that really ran. mode_label above
+                        # is recomputed from the iteration and is only correct for the
+                        # per-iteration fallback below, so prefer the stamp.
+                        print(f"  [{_batch_item.get('_slot_label', mode_label)}] "
+                              f"thesis from batch ✓", flush=True)
+                    elif SKIP_INVALID_BATCH_SLOTS and _batch_had_any_valid:
+                        print(f"  [{mode_label}] batch item invalid/missing — skipping single-thesis "
+                              f"regen (SKIP_INVALID_BATCH_SLOTS=1)", flush=True)
+                        results['guarded'] += 1
+                        time.sleep(self.min_delay)
+                        continue
+                    else:
+                        print(f"  [{mode_label}] {constraint[:80]}...", flush=True)
 
-                    _detector_line = (
-                        f"\n\nREGIME DETECTOR FOR THIS ITERATION: {detector}\n"
-                        "The filter_condition MUST be built from this exact detector — "
-                        "do NOT substitute ADX or another detector. It is an INDEPENDENT "
-                        f"regime gate: the entry_condition must fire on a DIFFERENT signal, "
-                        f"NOT restate {detector}. A filter that repeats the entry is REJECTED."
-                    ) if detector else ""
-                    _tf_line = (
-                        f"\n\nTIMEFRAME FOR THIS ITERATION: {tf_forced}\n"
-                        f"Set 'timeframe' to {tf_forced} and design every lookback/window "
-                        f"for {tf_forced} bars — do NOT default to daily."
-                    ) if tf_forced else ""
-                    thesis_system = (
-                        "You are a quantitative trading researcher. "
-                        "Output ONLY valid JSON. No explanation, no preamble, no markdown.\n\n"
-                        + _get_thesis_rules()
-                        + "\n\nCONSTRAINT FOR THIS ITERATION: " + constraint
-                        + _detector_line
-                        + _tf_line
-                    )
-                    thesis_prompt = (
-                        f"Instrument: {instrument}\n"
-                        f"{phase_block}"
-                        f"{failed_ctx}"
-                        "Pick a STRATEGY FAMILY and design a precise trading strategy spec. The family "
-                        "must name the mechanism the ENTRY uses, not the filter bolted on to it —\n"
-                        "  speed-based: rate of change, time-of-day/session microstructure\n"
-                        "  cross-market: a SECOND instrument (spread, ratio, lead-lag); needs instrument2\n"
-                        "  regime:       trend/range state — breakouts, channels, MA structure\n"
-                        "  flow-proxy:   a flow footprint — gaps, range extension, intrabar pressure\n"
-                        "  event-driven: a scheduled EVENT or calendar date\n"
-                        "  statistical:  a distributional property — z-score, RSI extreme, dispersion\n"
-                        "  risk-factor:  a MACRO driver — rates, real yields, the dollar, carry\n\n"
-                        "CRITICAL: ALL conditions must use the SAME single timeframe. "
-                        "Do NOT mix W/D/H4/H1/M30 — pick one timeframe and use it for everything.\n\n"
-                        "CRITICAL: the exit_condition MUST reference the SAME quantity the entry is "
-                        "built on, so the exit expresses the thesis ENDING rather than merely elapsing. "
-                        "A bare bar count ('exit after N bars') as the ONLY exit is REJECTED; it is "
-                        "allowed only as a secondary timeout beside a mechanism exit. An ATR or "
-                        "volatility stop DOES satisfy this — only a BARE HORIZON fails.\n\n"
-                        "Reply with ONLY this JSON and nothing else:\n"
-                        "{\n"
-                        '  "strategy_family": "regime",\n'
-                        '  "timeframe": "D",\n'
-                        '  "rationale": "One sentence — WHY this edge exists economically.",\n'
-                        '  "entry_condition": "Exact measurable entry: indicator, threshold, lookback.",\n'
-                        '  "filter_condition": "Regime or vol filter with exact thresholds.",\n'
-                        '  "exit_condition": "Exit that READS THE ENTRY\'S OWN quantity — indicator '
-                        'cross, level reclaimed, spread reverted. A bare bar count alone is REJECTED.",\n'
-                        '  "param_hints": {"lookback": [10, 20, 30], "threshold": [0.5, 1.0, 1.5]}\n'
-                        "}"
-                    )
-                    # Iterate the env-configured THESIS_MODELS chain (the same
-                    # list the batch cascade iterates). On a rate-limit, sleep +
-                    # retry the SAME model once before advancing, so a transient
-                    # 429 on the primary doesn't immediately burn a paid slot.
-                    thesis_result = {'success': False, 'error': 'no thesis model attempted'}
-                    for _mdl in _chain_order(THESIS_MODELS):
-                        thesis_result = call_openrouter(
-                            system_prompt=thesis_system,
-                            user_prompt=thesis_prompt,
-                            model=_mdl,
-                            api_key=self.api_key,
-                            temperature=0.7,
-                            # Reasoning headroom — every model in the chain
-                            # returned empty content at 600 (measured
-                            # 2026-07-23), which made this regeneration path a
-                            # guaranteed no-op. All three pass at 2500.
-                            max_tokens=THESIS_SINGLE_MAX_TOKENS,
-                            stage='thesis_single',
+                    # ── Fall back to single-iteration OpenRouter generation ─────────
+                    # ── Fall back to single-iteration OpenRouter thesis generation ──
+                    if thesis_result is None:
+                        failed_ctx = ""
+                        if failed:
+                            lines = ["Previously failed strategies (do not repeat):"]
+                            for fs in failed[:5]:
+                                lines.append(f"- {fs.get('rationale', '')[:120]}")
+                            failed_ctx = "\n".join(lines) + "\n\n"
+                        research_phase = _get_research_phase()
+                        phase_block = f"\nCURRENT RESEARCH DIRECTIVES (follow these):\n{research_phase}\n" if research_phase else ""
+
+                        _detector_line = (
+                            f"\n\nREGIME DETECTOR FOR THIS ITERATION: {detector}\n"
+                            "The filter_condition MUST be built from this exact detector — "
+                            "do NOT substitute ADX or another detector. It is an INDEPENDENT "
+                            f"regime gate: the entry_condition must fire on a DIFFERENT signal, "
+                            f"NOT restate {detector}. A filter that repeats the entry is REJECTED."
+                        ) if detector else ""
+                        _tf_line = (
+                            f"\n\nTIMEFRAME FOR THIS ITERATION: {tf_forced}\n"
+                            f"Set 'timeframe' to {tf_forced} and design every lookback/window "
+                            f"for {tf_forced} bars — do NOT default to daily."
+                        ) if tf_forced else ""
+                        thesis_system = (
+                            "You are a quantitative trading researcher. "
+                            "Output ONLY valid JSON. No explanation, no preamble, no markdown.\n\n"
+                            + _get_thesis_rules()
+                            + "\n\nCONSTRAINT FOR THIS ITERATION: " + constraint
+                            + _detector_line
+                            + _tf_line
                         )
-                        if thesis_result['success']:
-                            thesis_result['served_by'] = _mdl
-                            break
-                        err = thesis_result['error']
-                        if '429' in err or 'rate' in err.lower():
-                            wait = 30
-                            m = re.search(r'retry_after_seconds["\s:]+(\d+)', err)
-                            if m:
-                                wait = int(m.group(1)) + 2
-                            print(f"  ! Rate limited on {_mdl}, waiting {wait}s and retrying...")
-                            time.sleep(wait)
+                        thesis_prompt = (
+                            f"Instrument: {instrument}\n"
+                            f"{phase_block}"
+                            f"{failed_ctx}"
+                            "Pick a STRATEGY FAMILY and design a precise trading strategy spec. The family "
+                            "must name the mechanism the ENTRY uses, not the filter bolted on to it —\n"
+                            "  speed-based: rate of change, time-of-day/session microstructure\n"
+                            "  cross-market: a SECOND instrument (spread, ratio, lead-lag); needs instrument2\n"
+                            "  regime:       trend/range state — breakouts, channels, MA structure\n"
+                            "  flow-proxy:   a flow footprint — gaps, range extension, intrabar pressure\n"
+                            "  event-driven: a scheduled EVENT or calendar date\n"
+                            "  statistical:  a distributional property — z-score, RSI extreme, dispersion\n"
+                            "  risk-factor:  a MACRO driver — rates, real yields, the dollar, carry\n\n"
+                            "CRITICAL: ALL conditions must use the SAME single timeframe. "
+                            "Do NOT mix W/D/H4/H1/M30 — pick one timeframe and use it for everything.\n\n"
+                            "CRITICAL: the exit_condition MUST reference the SAME quantity the entry is "
+                            "built on, so the exit expresses the thesis ENDING rather than merely elapsing. "
+                            "A bare bar count ('exit after N bars') as the ONLY exit is REJECTED; it is "
+                            "allowed only as a secondary timeout beside a mechanism exit. An ATR or "
+                            "volatility stop DOES satisfy this — only a BARE HORIZON fails.\n\n"
+                            "Reply with ONLY this JSON and nothing else:\n"
+                            "{\n"
+                            '  "strategy_family": "regime",\n'
+                            '  "timeframe": "D",\n'
+                            '  "rationale": "One sentence — WHY this edge exists economically.",\n'
+                            '  "entry_condition": "Exact measurable entry: indicator, threshold, lookback.",\n'
+                            '  "filter_condition": "Regime or vol filter with exact thresholds.",\n'
+                            '  "exit_condition": "Exit that READS THE ENTRY\'S OWN quantity — indicator '
+                            'cross, level reclaimed, spread reverted. A bare bar count alone is REJECTED.",\n'
+                            '  "param_hints": {"lookback": [10, 20, 30], "threshold": [0.5, 1.0, 1.5]}\n'
+                            "}"
+                        )
+                        # Iterate the env-configured THESIS_MODELS chain (the same
+                        # list the batch cascade iterates). On a rate-limit, sleep +
+                        # retry the SAME model once before advancing, so a transient
+                        # 429 on the primary doesn't immediately burn a paid slot.
+                        thesis_result = {'success': False, 'error': 'no thesis model attempted'}
+                        for _mdl in _chain_order(THESIS_MODELS):
                             thesis_result = call_openrouter(
                                 system_prompt=thesis_system,
                                 user_prompt=thesis_prompt,
                                 model=_mdl,
                                 api_key=self.api_key,
                                 temperature=0.7,
+                                # Reasoning headroom — every model in the chain
+                                # returned empty content at 600 (measured
+                                # 2026-07-23), which made this regeneration path a
+                                # guaranteed no-op. All three pass at 2500.
                                 max_tokens=THESIS_SINGLE_MAX_TOKENS,
                                 stage='thesis_single',
                             )
                             if thesis_result['success']:
+                                thesis_result['served_by'] = _mdl
                                 break
-                        print(f"  ! Thesis model {_mdl} failed — trying next in chain...", flush=True)
+                            err = thesis_result['error']
+                            if '429' in err or 'rate' in err.lower():
+                                wait = 30
+                                m = re.search(r'retry_after_seconds["\s:]+(\d+)', err)
+                                if m:
+                                    wait = int(m.group(1)) + 2
+                                print(f"  ! Rate limited on {_mdl}, waiting {wait}s and retrying...")
+                                time.sleep(wait)
+                                thesis_result = call_openrouter(
+                                    system_prompt=thesis_system,
+                                    user_prompt=thesis_prompt,
+                                    model=_mdl,
+                                    api_key=self.api_key,
+                                    temperature=0.7,
+                                    max_tokens=THESIS_SINGLE_MAX_TOKENS,
+                                    stage='thesis_single',
+                                )
+                                if thesis_result['success']:
+                                    break
+                            print(f"  ! Thesis model {_mdl} failed — trying next in chain...", flush=True)
 
-                # A batch thesis succeeded above; only a failed single-iteration
-                # thesis reaches here (rate-limit retry + fallback are handled
-                # inside the THESIS_MODELS chain loop above).
-                if not thesis_result['success']:
-                    print(f"  ✗ Thesis error: {thesis_result['error']}")
-                    results['errors'] += 1
-                    time.sleep(self.min_delay)
-                    continue
+                    # A batch thesis succeeded above; only a failed single-iteration
+                    # thesis reaches here (rate-limit retry + fallback are handled
+                    # inside the THESIS_MODELS chain loop above).
+                    if not thesis_result['success']:
+                        print(f"  ✗ Thesis error: {thesis_result['error']}")
+                        results['errors'] += 1
+                        time.sleep(self.min_delay)
+                        continue
 
-                # Validate thesis structure before proceeding to code gen
-                thesis_data = thesis_result['candidate']
-                _pinned = (_slot_pin(_batch_item)
-                           if _batch_item is not None
-                           else _pin_tag(constraint))
-                if thesis_data:
-                    thesis_data.setdefault('_served_by', thesis_result.get('served_by'))
-                    if _pinned:
-                        thesis_data['_pinned'] = _pinned
-                    # A forced timeframe is authoritative — stamp it so the model
-                    # can't silently fall back to daily. Batch theses are already
-                    # stamped in _generate_thesis_batch; this covers the single
-                    # path and is a harmless no-op if it was a batch thesis.
-                    if tf_forced:
-                        thesis_data['timeframe'] = tf_forced
-                    else:
-                        thesis_data['timeframe'] = thesis_data.get('timeframe', '').strip().upper()
-                    # Same reason, same place: the academic prefix is the only
-                    # attribution the category has, and this is the one point
-                    # BOTH the batch and single thesis paths pass through.
-                    if thesis_data.get('rationale'):
-                        thesis_data['rationale'] = _canonical_academic_rationale(
-                            thesis_data['rationale'])
-                _thesis_err = _validate_thesis(thesis_data) if thesis_data else 'thesis is None'
-                # REPAIR-ONCE (2026-08-03) instead of abandoning the iteration.
-                # Adding the exit-mechanism rule to _validate_thesis turned a
-                # fixable thesis into a destroyed iteration: it accounted for 2 of
-                # the 5 'errors' in a 20-iteration batch, and the thesis is usually
-                # sound apart from the one rejected field. The repair is targeted —
-                # it hands back the SPECIFIC violation and asks for that field only,
-                # so the mechanism is preserved rather than re-rolled. A shape
-                # problem is repairable; 'thesis is None' is not, so that skips
-                # straight to the skip path.
-                if _thesis_err and thesis_data:
-                    print(f"  ! Thesis invalid ({_thesis_err[:70]}) — repairing once", flush=True)
-                    thesis_data = _repair_thesis_field(
-                        thesis_data, _thesis_err, instrument,
-                        api_key=self.api_key) or thesis_data
-                    if _pinned:
-                        thesis_data['_pinned'] = _pinned
-                    _thesis_err = _validate_thesis(thesis_data)
-                if _thesis_err:
-                    print(f"  ✗ Thesis validation failed: {_thesis_err}")
-                    # DETERMINISTIC pre-validation skips are 'guarded', not 'errors'.
-                    # 'errors' should mean a crash or an API failure — something that
-                    # might be transient. A thesis the validator deliberately refused
-                    # is the gate working, and counting it as an error makes the
-                    # health signal unreadable (2026-08-03: 5 'errors' of which 2
-                    # were deliberate exit-rule rejections).
-                    _deterministic = any(k in _thesis_err for k in
-                                         ('instrument2', 'bare bar count', 'too short',
-                                          'unknown strategy_family', 'invalid timeframe',
-                                          'param_hints', 'cal_month'))
-                    results['guarded' if _deterministic else 'errors'] += 1
-                    time.sleep(self.min_delay)
-                    continue
-                # PIN ENFORCEMENT, PRE-CODEGEN (2026-09-18). The post-codegen
-                # fidelity check can only reject, and its retry rebuilds code from
-                # this SAME thesis — so a thesis contradicting its own pin was an
-                # unrecoverable loss (6 of the 40 fidelity losses on 2026-09-18,
-                # every one an EVENT visit pinned gate-site=filter-when whose entry
-                # carried the event column). The tell is already in the thesis
-                # fields, so check here and repair the FIELD once, before buying
-                # code. Costs nothing when the thesis complies (no pinned tag or a
-                # satisfied pin returns '').
-                _pin_err = _pin_thesis_check(_pinned, thesis_data)
-                if _pin_err:
-                    print(f"  ! Thesis contradicts its pin ({_pin_err}) — repairing once",
-                          flush=True)
-                    thesis_data = _repair_thesis_field(
-                        thesis_data, _pin_err, instrument,
-                        api_key=self.api_key) or thesis_data
-                    if _pinned:
-                        thesis_data['_pinned'] = _pinned
+                    # Validate thesis structure before proceeding to code gen
+                    thesis_data = thesis_result['candidate']
+                    _pinned = (_slot_pin(_batch_item)
+                               if _batch_item is not None
+                               else _pin_tag(constraint))
+                    if thesis_data:
+                        thesis_data.setdefault('_served_by', thesis_result.get('served_by'))
+                        if _pinned:
+                            thesis_data['_pinned'] = _pinned
+                        # A forced timeframe is authoritative — stamp it so the model
+                        # can't silently fall back to daily. Batch theses are already
+                        # stamped in _generate_thesis_batch; this covers the single
+                        # path and is a harmless no-op if it was a batch thesis.
+                        if tf_forced:
+                            thesis_data['timeframe'] = tf_forced
+                        else:
+                            thesis_data['timeframe'] = thesis_data.get('timeframe', '').strip().upper()
+                        # Same reason, same place: the academic prefix is the only
+                        # attribution the category has, and this is the one point
+                        # BOTH the batch and single thesis paths pass through.
+                        if thesis_data.get('rationale'):
+                            thesis_data['rationale'] = _canonical_academic_rationale(
+                                thesis_data['rationale'])
+                    _thesis_err = _validate_thesis(thesis_data) if thesis_data else 'thesis is None'
+                    # REPAIR-ONCE (2026-08-03) instead of abandoning the iteration.
+                    # Adding the exit-mechanism rule to _validate_thesis turned a
+                    # fixable thesis into a destroyed iteration: it accounted for 2 of
+                    # the 5 'errors' in a 20-iteration batch, and the thesis is usually
+                    # sound apart from the one rejected field. The repair is targeted —
+                    # it hands back the SPECIFIC violation and asks for that field only,
+                    # so the mechanism is preserved rather than re-rolled. A shape
+                    # problem is repairable; 'thesis is None' is not, so that skips
+                    # straight to the skip path.
+                    if _thesis_err and thesis_data:
+                        print(f"  ! Thesis invalid ({_thesis_err[:70]}) — repairing once", flush=True)
+                        thesis_data = _repair_thesis_field(
+                            thesis_data, _thesis_err, instrument,
+                            api_key=self.api_key) or thesis_data
+                        if _pinned:
+                            thesis_data['_pinned'] = _pinned
+                        _thesis_err = _validate_thesis(thesis_data)
+                    if _thesis_err:
+                        print(f"  ✗ Thesis validation failed: {_thesis_err}")
+                        # DETERMINISTIC pre-validation skips are 'guarded', not 'errors'.
+                        # 'errors' should mean a crash or an API failure — something that
+                        # might be transient. A thesis the validator deliberately refused
+                        # is the gate working, and counting it as an error makes the
+                        # health signal unreadable (2026-08-03: 5 'errors' of which 2
+                        # were deliberate exit-rule rejections).
+                        _deterministic = any(k in _thesis_err for k in
+                                             ('instrument2', 'bare bar count', 'too short',
+                                              'unknown strategy_family', 'invalid timeframe',
+                                              'param_hints', 'cal_month'))
+                        results['guarded' if _deterministic else 'errors'] += 1
+                        time.sleep(self.min_delay)
+                        continue
+                    # PIN ENFORCEMENT, PRE-CODEGEN (2026-09-18). The post-codegen
+                    # fidelity check can only reject, and its retry rebuilds code from
+                    # this SAME thesis — so a thesis contradicting its own pin was an
+                    # unrecoverable loss (6 of the 40 fidelity losses on 2026-09-18,
+                    # every one an EVENT visit pinned gate-site=filter-when whose entry
+                    # carried the event column). The tell is already in the thesis
+                    # fields, so check here and repair the FIELD once, before buying
+                    # code. Costs nothing when the thesis complies (no pinned tag or a
+                    # satisfied pin returns '').
                     _pin_err = _pin_thesis_check(_pinned, thesis_data)
-                if _pin_err:
-                    print(f"  ✗ Thesis ignored its pin: {_pin_err} — skipping before codegen")
-                    results['guarded'] += 1
-                    time.sleep(self.min_delay)
-                    continue
-
-                # Rationale content-bleed guard, applied to EVERY thesis (this is
-                # the chokepoint the per-iteration fallback also flows through —
-                # the sub-batch parser guard misses regenerated/fallback theses).
-                # Catches "rationale about Bitcoin/WTI, trades GBP_USD" before a
-                # wasted self-critique call. Cross-market/pair exempt (they name a
-                # second instrument legitimately).
-                _fam = str(thesis_data.get('strategy_family', '')).lower()
-                if not ('cross' in _fam or 'pair' in _fam or thesis_data.get('instrument2')):
-                    _bleed = _rationale_instrument_mismatch(thesis_data.get('rationale', ''), instrument)
-                    if _bleed:
-                        print(f"  ✗ Rationale bleed: mentions {_bleed!r} but instrument is {instrument} — skipping", flush=True)
+                    if _pin_err:
+                        print(f"  ! Thesis contradicts its pin ({_pin_err}) — repairing once",
+                              flush=True)
+                        thesis_data = _repair_thesis_field(
+                            thesis_data, _pin_err, instrument,
+                            api_key=self.api_key) or thesis_data
+                        if _pinned:
+                            thesis_data['_pinned'] = _pinned
+                        _pin_err = _pin_thesis_check(_pinned, thesis_data)
+                    if _pin_err:
+                        print(f"  ✗ Thesis ignored its pin: {_pin_err} — skipping before codegen")
                         results['guarded'] += 1
                         time.sleep(self.min_delay)
                         continue
-                strategy_family = thesis_data.get('strategy_family', 'unknown')
-                rationale   = thesis_data.get('rationale', '')
-                # Batch slots carry the stamp from _generate_thesis_batch. The
-                # per-iteration FALLBACK path has no stamp, so read its own
-                # in-scope constraint — but ONLY there: `constraint` is recomputed
-                # from the iteration index and is documented as correct for the
-                # fallback only (see the _slot_label note above), so trusting it
-                # for a batch slot would mislabel non-academic rows as academic.
-                academic_anomaly = (thesis_data.get('academic_anomaly')
-                                    if _batch_item is not None
-                                    else _assigned_academic_anomaly(constraint))
-                # Same read-from-the-schedule rule, same batch-vs-fallback split:
-                # a batch slot carries the stamp _generate_thesis_batch attached,
-                # and only the fallback path may trust its own `constraint`.
-                slot_label = (_batch_item.get('_slot_label')
-                              if _batch_item is not None
-                              else _slot_label(constraint, wild))
-                entry_cond  = thesis_data.get('entry_condition', '')
-                filter_cond = thesis_data.get('filter_condition', '')
-                exit_cond   = thesis_data.get('exit_condition', '')
-                param_hints = thesis_data.get('param_hints', {})
-                # Forced timeframe is authoritative — batch theses are stamped in
-                # _generate_thesis_batch; this covers the single-iteration path.
-                thesis_tf = thesis_data.get('timeframe', '')
 
-                if not rationale:
-                    print(f"  ✗ No rationale in thesis response")
-                    results['errors'] += 1
-                    continue
+                    # Rationale content-bleed guard, applied to EVERY thesis (this is
+                    # the chokepoint the per-iteration fallback also flows through —
+                    # the sub-batch parser guard misses regenerated/fallback theses).
+                    # Catches "rationale about Bitcoin/WTI, trades GBP_USD" before a
+                    # wasted self-critique call. Cross-market/pair exempt (they name a
+                    # second instrument legitimately).
+                    _fam = str(thesis_data.get('strategy_family', '')).lower()
+                    if not ('cross' in _fam or 'pair' in _fam or thesis_data.get('instrument2')):
+                        _bleed = _rationale_instrument_mismatch(thesis_data.get('rationale', ''), instrument)
+                        if _bleed:
+                            print(f"  ✗ Rationale bleed: mentions {_bleed!r} but instrument is {instrument} — skipping", flush=True)
+                            results['guarded'] += 1
+                            time.sleep(self.min_delay)
+                            continue
+                    strategy_family = thesis_data.get('strategy_family', 'unknown')
+                    rationale   = thesis_data.get('rationale', '')
+                    # Batch slots carry the stamp from _generate_thesis_batch. The
+                    # per-iteration FALLBACK path has no stamp, so read its own
+                    # in-scope constraint — but ONLY there: `constraint` is recomputed
+                    # from the iteration index and is documented as correct for the
+                    # fallback only (see the _slot_label note above), so trusting it
+                    # for a batch slot would mislabel non-academic rows as academic.
+                    academic_anomaly = (thesis_data.get('academic_anomaly')
+                                        if _batch_item is not None
+                                        else _assigned_academic_anomaly(constraint))
+                    # Same read-from-the-schedule rule, same batch-vs-fallback split:
+                    # a batch slot carries the stamp _generate_thesis_batch attached,
+                    # and only the fallback path may trust its own `constraint`.
+                    slot_label = (_batch_item.get('_slot_label')
+                                  if _batch_item is not None
+                                  else _slot_label(constraint, wild))
+                    entry_cond  = thesis_data.get('entry_condition', '')
+                    filter_cond = thesis_data.get('filter_condition', '')
+                    exit_cond   = thesis_data.get('exit_condition', '')
+                    param_hints = thesis_data.get('param_hints', {})
+                    # Forced timeframe is authoritative — batch theses are stamped in
+                    # _generate_thesis_batch; this covers the single-iteration path.
+                    thesis_tf = thesis_data.get('timeframe', '')
 
-                print(f"  Strategy Family: {strategy_family}", flush=True)
-                print(f"  Rationale: {rationale[:80]}...", flush=True)
-                if entry_cond:
-                    print(f"  Entry:     {entry_cond[:80]}...", flush=True)
-                if filter_cond:
-                    print(f"  Filter:    {filter_cond[:80]}...", flush=True)
-                if exit_cond:
-                    print(f"  Exit:      {exit_cond[:80]}...", flush=True)
-
-                # Step A2: Self-critique gate — reject fatal DESIGN flaws before
-                # spending code-gen + validation compute. Conservative + fail-open
-                # (see self_critique_thesis); enforces role-prompt design
-                # discipline and never sees scores, so it can't game the validator.
-                if SELF_CRITIQUE_ENABLED:
-                    crit = self_critique_thesis(thesis_data, instrument, api_key=self.api_key)
-                    _record_critique(thesis_data, instrument, crit)
-                    if crit['verdict'] == 'reject':
-                        print(f"  ✗ Self-critique rejected: {crit['reason']}", flush=True)
-                        results['critiqued_out'] += 1
-                        time.sleep(self.min_delay)
-                        continue
-                    if crit.get('fallback_reject_ignored'):
-                        # A judge further down the fallback chain wanted to reject.
-                        # It no longer can (see _critique_chain); count it, because
-                        # this number is what the gate would have cost if a provider
-                        # outage were allowed to change the verdict.
-                        print(f"  ⚠ Self-critique: fallback judge rejection IGNORED "
-                              f"({crit.get('served_by')}): {crit['reason']}", flush=True)
-                        results['critique_fallback_ignored'] += 1
-                    elif crit.get('failed_open'):
-                        # A candidate that reached code-gen UNJUDGED. Printing the
-                        # same tick as a real pass hid this completely, and it is
-                        # what makes a reject-rate reading over-state the gate.
-                        print(f"  ⚠ Self-critique UNAVAILABLE — passed WITHOUT judging: {crit['reason']}", flush=True)
-                        results['critique_failed_open'] = results.get('critique_failed_open', 0) + 1
-                    else:
-                        print(f"  ✓ Self-critique passed", flush=True)
-
-                # Step A3: Data-grounded gate — reject a thesis whose core directional
-                # assumption contradicts the instrument's MEASURED in-sample structure
-                # (e.g. mean-reversion on a positively-autocorrelated series). Conservative
-                # (only strong contradictions) and fail-soft.
-                if FINGERPRINT_ENABLED:
-                    try:
-                        import fingerprint
-                        _fp = fingerprint.compute_fingerprint(
-                            instrument, thesis_data.get('timeframe') or 'D')
-                        _contra = fingerprint.contradiction(thesis_data, _fp)
-                    except Exception:
-                        _contra = None
-                    if _contra:
-                        print(f"  ✗ Contradicts measured structure: {_contra}", flush=True)
-                        results['fingerprint_rejected'] += 1
-                        time.sleep(self.min_delay)
-                        continue
-
-                # Step A4: Jev near-duplicate triage — the fingerprint guard steps
-                # below cannot see a near-duplicate (same idea, different lookback).
-                # Shadow by default: log every decision, block nothing until the
-                # bands are calibrated against the fingerprint + human labels.
-                _jev_route = None
-                _jev_p = None
-                _jev_match = None
-                _jev_regenerated = False
-                _jev_defect_repaired = False
-                _jev_repair_holdout = False
-                _jev_novelty_holdout = False
-                _def = None
-                if jev_client.JEV_ENABLED:
-                    _jev_cands = jev_candidates.shortlist(thesis_data)
-                    _def = jev_client.judge_thesis_defects(
-                        jev_candidates.thesis_text(thesis_data))
-                    if _def.get('available'):
-                        _dom = _def.get('dominant_defect')
-                        print(f"  · Jev defects: dominant={_dom} probs={_def.get('probs')}",
-                              flush=True)
-                        if _dom in jev_client.THESIS_DEFECT_MODES:
-                            results['jev_defect_flagged'] += 1
-                    else:
-                        print(f"  ⚠ Jev defect triage unavailable: {_def.get('error')}", flush=True)
-                    _rep = _defect_repair_wanted(_def, None)
-                    if _rep and _repair_holdout(_rep):
-                        _jev_repair_holdout = True
-                        results['jev_repair_holdout'] += 1
-                        print(f"  ⊘ Jev {_rep[0]} defect ({_rep[1]:.2f}) — held out of "
-                              f"repair (control)", flush=True)
-                    elif _rep:
-                        _dom, _dp = _rep
-                        _err = (f"DOMINANT DEFECT {_dom} (judge probability {_dp:.2f}): "
-                                + _DEFECT_REPAIR_BRIEF.get(_dom, 'fix the named defect')
-                                + '. Fix only that.')
-                        _fixed = _repair_thesis_field(thesis_data, _err, instrument,
-                                                     api_key=self.api_key)
-                        if _fixed and not _validate_thesis(_fixed):
-                            thesis_data = _fixed
-                            _jev_defect_repaired = True
-                            results['jev_defect_repaired'] += 1
-                            strategy_family = thesis_data.get('strategy_family', strategy_family)
-                            rationale = thesis_data.get('rationale', rationale)
-                            entry_cond = thesis_data.get('entry_condition', '')
-                            filter_cond = thesis_data.get('filter_condition', '')
-                            exit_cond = thesis_data.get('exit_condition', '')
-                            param_hints = thesis_data.get('param_hints', {})
-                            print(f"  ✎ Jev {_dom} defect ({_dp:.2f}) — repaired thesis once",
-                                  flush=True)
-                        else:
-                            print(f"  ⚠ Jev {_dom} defect ({_dp:.2f}) repair failed", flush=True)
-                    if _jev_cands:
-                        _jev = jev_client.judge_duplicate(
-                            jev_candidates.thesis_text(thesis_data), _jev_cands)
-                        _route, _cid, _p = _jev_dup_route(_jev)
-                        _jev_route, _jev_p, _jev_match = _route, _p, _cid
-                        _record_jev_triage(thesis_data, instrument, _jev, _route, _cid, _p,
-                                           defects=_def)
-                        if not _jev.get('available'):
-                            print(f"  ⚠ Jev triage unavailable, proceeding: {_jev.get('error')}",
-                                  flush=True)
-                        elif _route == 'block':
-                            _diverged = False
-                            if JEV_NOVELTY_REGEN and _novelty_holdout():
-                                _jev_novelty_holdout = True
-                                results['jev_novelty_holdout'] += 1
-                                print(f"  ⊘ Jev near-duplicate of {_cid} (p={_p:.2f}) — "
-                                      f"held out of regeneration (control)", flush=True)
-                            elif JEV_NOVELTY_REGEN:
-                                _alt = _diverge_thesis(thesis_data, _cid, _p, instrument,
-                                                       api_key=self.api_key)
-                                _alt_err = (_validate_thesis(_alt)
-                                            if isinstance(_alt, dict) else 'no reply')
-                                if _alt and not _alt_err:
-                                    thesis_data = _alt
-                                    results['jev_regenerated'] += 1
-                                    # code_prompt is built from these locals further
-                                    # down, so a diverged thesis MUST refresh them.
-                                    strategy_family = thesis_data.get('strategy_family', strategy_family)
-                                    rationale = thesis_data.get('rationale', rationale)
-                                    entry_cond = thesis_data.get('entry_condition', '')
-                                    filter_cond = thesis_data.get('filter_condition', '')
-                                    exit_cond = thesis_data.get('exit_condition', '')
-                                    param_hints = thesis_data.get('param_hints', {})
-                                    _diverged = True
-                                    _jev_regenerated = True
-                                    print(f"  ↻ Jev near-duplicate of {_cid} (p={_p:.2f}) — "
-                                          f"regenerated a different mechanism", flush=True)
-                                else:
-                                    print(f"  ⚠ Jev novelty regeneration failed for {_cid} "
-                                          f"(p={_p:.2f}): {_alt_err}", flush=True)
-                            if not _diverged:
-                                if jev_client.JEV_TRIAGE_MODE == 'enforce':
-                                    print(f"  ✗ Jev near-duplicate of {_cid} (p={_p:.2f})", flush=True)
-                                    results['near_dup_rejected'] += 1
-                                    time.sleep(self.min_delay)
-                                    continue
-                                print(f"  ⚠ Jev near-duplicate of {_cid} (p={_p:.2f}) — shadow, NOT blocked",
-                                      flush=True)
-                                results['jev_shadow_near_dup'] += 1
-                        elif _route == 'review':
-                            print(f"  ⚠ Jev near-duplicate review band: {_cid} (p={_p:.2f})",
-                                  flush=True)
-                            results['jev_review_flagged'] += 1
-
-                # Step B: Generate code via OpenRouter
-                print(f"  Step B: Generating code (OpenRouter)...", flush=True)
-
-                code_prompt, _locked_tf, _static_rules = _build_codegen_prompt(
-                    thesis_data, instrument)
-                code_result = _codegen_prefetch.pop((iteration, code_prompt), None)
-                if code_result is not None:
-                    print("  [Codegen batch] using prefetched candidate", flush=True)
-
-                # Static rules ride in the system message so the prefix cache holds
-                # them across every call; only the spec varies per strategy.
-                # The output-format header (fenced blocks vs DeepSeek JSON mode)
-                # is chosen per-model inside generate_code_via_openrouter.
-                if code_result is None:
-                    code_result = generate_code_via_openrouter(
-                        code_prompt,
-                        system_prompt=(_static_rules if _static_rules else None),
-                    )
-
-                if not code_result['success']:
-                    print(f"  ✗ Code generation error: {code_result['error']}")
-                    results['errors'] += 1
-                    time.sleep(self.min_delay)
-                    continue
-
-                candidate = code_result['candidate']
-                candidate['_model_meta'] = {**thesis_data.get('_model_meta', {}), **candidate.get('_model_meta', {})}
-
-                # Fill in fields that the model no longer returns (we set them from thesis)
-                candidate['strategy_id'] = self._generate_strategy_id(
-                    instrument.lower().replace('_', ''), iteration
-                )
-                candidate['instrument'] = instrument
-                candidate.setdefault('rationale', rationale)
-                _thesis_instrument2 = _parse_instrument2(thesis_data.get('instrument2'))
-                if _thesis_instrument2:
-                    candidate['instrument2'] = _thesis_instrument2
-                _TF_MAP = {
-                    '1H': 'H1', '4H': 'H4', '1D': 'D', '1W': 'W',
-                    '30M': 'M30', '30m': 'M30', '1h': 'H1', '4h': 'H4',
-                    'd': 'D', 'w': 'W', 'daily': 'D', 'weekly': 'W',
-                    'hourly': 'H1', '1hour': 'H1', '4hour': 'H4',
-                }
-                # Force timeframe to match the thesis (_locked_tf).
-                # The code generator sometimes drifts (e.g. thesis says D, code returns H1)
-                # which breaks strategies that use lookbacks designed for daily bars.
-                code_tf_raw = candidate.get('timeframe', '')
-                code_tf_norm = _TF_MAP.get(code_tf_raw, code_tf_raw)
-                if code_tf_norm and code_tf_norm != _locked_tf and code_tf_norm in ('M30', 'H1', 'H4', 'D', 'W'):
-                    print(f"  ↳ TF override: code returned '{code_tf_norm}' → forcing to thesis TF '{_locked_tf}'", flush=True)
-                tf = _locked_tf  # authoritative: always use thesis timeframe
-                candidate['timeframe'] = tf
-
-                fidelity = _fidelity_verdict(
-                    thesis_data, candidate, instrument, api_key=self.api_key)
-                if fidelity['verdict'] == 'reject':
-                    print(f"  ! Code/thesis mismatch: {fidelity['reason']} — regenerating once", flush=True)
-                    _record_codegen_fidelity(thesis_data, candidate, instrument, fidelity, 'first')
-                    fidelity_prompt = (
-                        code_prompt
-                        + "\n\nThe previous code was rejected for this thesis mismatch: "
-                        + fidelity['reason']
-                        + "\nRegenerate from the approved thesis. Do not invent any entry, regime gate, or exit."
-                    )
-                    # Carry the static rules here too: `_static_rules` is the
-                    # system half of codegen.md (the (df, params) contract, the
-                    # two-fenced-block format, the column rules) and this path used
-                    # to send the user prompt alone. Measured 2026-09-18: every
-                    # contract-violation error family (window typed as dict,
-                    # "takes N positional argument", never-references-price) came
-                    # from the repair paths, not from the initial generation.
-                    fidelity_result = generate_code_via_openrouter(
-                        fidelity_prompt,
-                        system_prompt=(_static_rules if _static_rules else None),
-                    )
-                    if not fidelity_result['success']:
-                        print(f"  ✗ Fidelity retry error: {fidelity_result['error']}", flush=True)
-                        _record_codegen_fidelity(thesis_data, {}, instrument,
-                                                 {'reason': fidelity_result['error']}, 'retry_error')
+                    if not rationale:
+                        print(f"  ✗ No rationale in thesis response")
                         results['errors'] += 1
                         continue
-                    _saved_meta = candidate.get('_model_meta', {}).copy()
-                    _saved_i2 = _parse_instrument2(candidate.get('instrument2'))
-                    candidate = fidelity_result['candidate']
-                    candidate['_model_meta'] = {**_saved_meta, **candidate.get('_model_meta', {}), 'repair': 'fidelity'}
+
+                    print(f"  Strategy Family: {strategy_family}", flush=True)
+                    print(f"  Rationale: {rationale[:80]}...", flush=True)
+                    if entry_cond:
+                        print(f"  Entry:     {entry_cond[:80]}...", flush=True)
+                    if filter_cond:
+                        print(f"  Filter:    {filter_cond[:80]}...", flush=True)
+                    if exit_cond:
+                        print(f"  Exit:      {exit_cond[:80]}...", flush=True)
+
+                    # Step A2: Self-critique gate — reject fatal DESIGN flaws before
+                    # spending code-gen + validation compute. Conservative + fail-open
+                    # (see self_critique_thesis); enforces role-prompt design
+                    # discipline and never sees scores, so it can't game the validator.
+                    if SELF_CRITIQUE_ENABLED:
+                        crit = self_critique_thesis(thesis_data, instrument, api_key=self.api_key)
+                        _record_critique(thesis_data, instrument, crit)
+                        if crit['verdict'] == 'reject':
+                            print(f"  ✗ Self-critique rejected: {crit['reason']}", flush=True)
+                            results['critiqued_out'] += 1
+                            time.sleep(self.min_delay)
+                            continue
+                        if crit.get('fallback_reject_ignored'):
+                            # A judge further down the fallback chain wanted to reject.
+                            # It no longer can (see _critique_chain); count it, because
+                            # this number is what the gate would have cost if a provider
+                            # outage were allowed to change the verdict.
+                            print(f"  ⚠ Self-critique: fallback judge rejection IGNORED "
+                                  f"({crit.get('served_by')}): {crit['reason']}", flush=True)
+                            results['critique_fallback_ignored'] += 1
+                        elif crit.get('failed_open'):
+                            # A candidate that reached code-gen UNJUDGED. Printing the
+                            # same tick as a real pass hid this completely, and it is
+                            # what makes a reject-rate reading over-state the gate.
+                            print(f"  ⚠ Self-critique UNAVAILABLE — passed WITHOUT judging: {crit['reason']}", flush=True)
+                            results['critique_failed_open'] = results.get('critique_failed_open', 0) + 1
+                        else:
+                            print(f"  ✓ Self-critique passed", flush=True)
+
+                    # Step A3: Data-grounded gate — reject a thesis whose core directional
+                    # assumption contradicts the instrument's MEASURED in-sample structure
+                    # (e.g. mean-reversion on a positively-autocorrelated series). Conservative
+                    # (only strong contradictions) and fail-soft.
+                    if FINGERPRINT_ENABLED:
+                        try:
+                            import fingerprint
+                            _fp = fingerprint.compute_fingerprint(
+                                instrument, thesis_data.get('timeframe') or 'D')
+                            _contra = fingerprint.contradiction(thesis_data, _fp)
+                        except Exception:
+                            _contra = None
+                        if _contra:
+                            print(f"  ✗ Contradicts measured structure: {_contra}", flush=True)
+                            results['fingerprint_rejected'] += 1
+                            time.sleep(self.min_delay)
+                            continue
+
+                    # Step A4: Jev near-duplicate triage — the fingerprint guard steps
+                    # below cannot see a near-duplicate (same idea, different lookback).
+                    # Shadow by default: log every decision, block nothing until the
+                    # bands are calibrated against the fingerprint + human labels.
+                    _jev_route = None
+                    _jev_p = None
+                    _jev_match = None
+                    _jev_regenerated = False
+                    _jev_defect_repaired = False
+                    _jev_repair_holdout = False
+                    _jev_novelty_holdout = False
+                    _def = None
+                    if jev_client.JEV_ENABLED:
+                        _jev_cands = jev_candidates.shortlist(thesis_data)
+                        _def = jev_client.judge_thesis_defects(
+                            jev_candidates.thesis_text(thesis_data))
+                        if _def.get('available'):
+                            _dom = _def.get('dominant_defect')
+                            print(f"  · Jev defects: dominant={_dom} probs={_def.get('probs')}",
+                                  flush=True)
+                            if _dom in jev_client.THESIS_DEFECT_MODES:
+                                results['jev_defect_flagged'] += 1
+                        else:
+                            print(f"  ⚠ Jev defect triage unavailable: {_def.get('error')}", flush=True)
+                        _rep = _defect_repair_wanted(_def, None)
+                        if _rep and _repair_holdout(_rep):
+                            _jev_repair_holdout = True
+                            results['jev_repair_holdout'] += 1
+                            print(f"  ⊘ Jev {_rep[0]} defect ({_rep[1]:.2f}) — held out of "
+                                  f"repair (control)", flush=True)
+                        elif _rep:
+                            _dom, _dp = _rep
+                            _err = (f"DOMINANT DEFECT {_dom} (judge probability {_dp:.2f}): "
+                                    + _DEFECT_REPAIR_BRIEF.get(_dom, 'fix the named defect')
+                                    + '. Fix only that.')
+                            _fixed = _repair_thesis_field(thesis_data, _err, instrument,
+                                                         api_key=self.api_key)
+                            if _fixed and not _validate_thesis(_fixed):
+                                thesis_data = _fixed
+                                _jev_defect_repaired = True
+                                results['jev_defect_repaired'] += 1
+                                strategy_family = thesis_data.get('strategy_family', strategy_family)
+                                rationale = thesis_data.get('rationale', rationale)
+                                entry_cond = thesis_data.get('entry_condition', '')
+                                filter_cond = thesis_data.get('filter_condition', '')
+                                exit_cond = thesis_data.get('exit_condition', '')
+                                param_hints = thesis_data.get('param_hints', {})
+                                print(f"  ✎ Jev {_dom} defect ({_dp:.2f}) — repaired thesis once",
+                                      flush=True)
+                            else:
+                                print(f"  ⚠ Jev {_dom} defect ({_dp:.2f}) repair failed", flush=True)
+                        if _jev_cands:
+                            _jev = jev_client.judge_duplicate(
+                                jev_candidates.thesis_text(thesis_data), _jev_cands)
+                            _route, _cid, _p = _jev_dup_route(_jev)
+                            _jev_route, _jev_p, _jev_match = _route, _p, _cid
+                            _record_jev_triage(thesis_data, instrument, _jev, _route, _cid, _p,
+                                               defects=_def)
+                            if not _jev.get('available'):
+                                print(f"  ⚠ Jev triage unavailable, proceeding: {_jev.get('error')}",
+                                      flush=True)
+                            elif _route == 'block':
+                                _diverged = False
+                                if JEV_NOVELTY_REGEN and _novelty_holdout():
+                                    _jev_novelty_holdout = True
+                                    results['jev_novelty_holdout'] += 1
+                                    print(f"  ⊘ Jev near-duplicate of {_cid} (p={_p:.2f}) — "
+                                          f"held out of regeneration (control)", flush=True)
+                                elif JEV_NOVELTY_REGEN:
+                                    _alt = _diverge_thesis(thesis_data, _cid, _p, instrument,
+                                                           api_key=self.api_key)
+                                    _alt_err = (_validate_thesis(_alt)
+                                                if isinstance(_alt, dict) else 'no reply')
+                                    if _alt and not _alt_err:
+                                        thesis_data = _alt
+                                        results['jev_regenerated'] += 1
+                                        # code_prompt is built from these locals further
+                                        # down, so a diverged thesis MUST refresh them.
+                                        strategy_family = thesis_data.get('strategy_family', strategy_family)
+                                        rationale = thesis_data.get('rationale', rationale)
+                                        entry_cond = thesis_data.get('entry_condition', '')
+                                        filter_cond = thesis_data.get('filter_condition', '')
+                                        exit_cond = thesis_data.get('exit_condition', '')
+                                        param_hints = thesis_data.get('param_hints', {})
+                                        _diverged = True
+                                        _jev_regenerated = True
+                                        print(f"  ↻ Jev near-duplicate of {_cid} (p={_p:.2f}) — "
+                                              f"regenerated a different mechanism", flush=True)
+                                    else:
+                                        print(f"  ⚠ Jev novelty regeneration failed for {_cid} "
+                                              f"(p={_p:.2f}): {_alt_err}", flush=True)
+                                if not _diverged:
+                                    if jev_client.JEV_TRIAGE_MODE == 'enforce':
+                                        print(f"  ✗ Jev near-duplicate of {_cid} (p={_p:.2f})", flush=True)
+                                        results['near_dup_rejected'] += 1
+                                        time.sleep(self.min_delay)
+                                        continue
+                                    print(f"  ⚠ Jev near-duplicate of {_cid} (p={_p:.2f}) — shadow, NOT blocked",
+                                          flush=True)
+                                    results['jev_shadow_near_dup'] += 1
+                            elif _route == 'review':
+                                print(f"  ⚠ Jev near-duplicate review band: {_cid} (p={_p:.2f})",
+                                      flush=True)
+                                results['jev_review_flagged'] += 1
+
+                    # Step B: Generate code via OpenRouter
+                    print(f"  Step B: Generating code (OpenRouter)...", flush=True)
+
+                    code_prompt, _locked_tf, _static_rules = _build_codegen_prompt(
+                        thesis_data, instrument)
+                    code_result = _codegen_prefetch.pop((iteration, code_prompt), None)
+                    if code_result is not None:
+                        print("  [Codegen batch] using prefetched candidate", flush=True)
+
+                    # Static rules ride in the system message so the prefix cache holds
+                    # them across every call; only the spec varies per strategy.
+                    # The output-format header (fenced blocks vs DeepSeek JSON mode)
+                    # is chosen per-model inside generate_code_via_openrouter.
+                    if code_result is None:
+                        code_result = generate_code_via_openrouter(
+                            code_prompt,
+                            system_prompt=(_static_rules if _static_rules else None),
+                        )
+
+                    if not code_result['success']:
+                        print(f"  ✗ Code generation error: {code_result['error']}")
+                        results['errors'] += 1
+                        time.sleep(self.min_delay)
+                        continue
+
+                    candidate = code_result['candidate']
+                    candidate['_model_meta'] = {**thesis_data.get('_model_meta', {}), **candidate.get('_model_meta', {})}
+
+                    # Fill in fields that the model no longer returns (we set them from thesis)
                     candidate['strategy_id'] = self._generate_strategy_id(
-                        instrument.lower().replace('_', ''), iteration)
+                        instrument.lower().replace('_', ''), iteration
+                    )
                     candidate['instrument'] = instrument
-                    candidate['rationale'] = rationale
-                    candidate['timeframe'] = tf
+                    candidate.setdefault('rationale', rationale)
+                    _thesis_instrument2 = _parse_instrument2(thesis_data.get('instrument2'))
                     if _thesis_instrument2:
                         candidate['instrument2'] = _thesis_instrument2
-                    elif _saved_i2 and not _parse_instrument2(candidate.get('instrument2')):
-                        candidate['instrument2'] = _saved_i2
+                    _TF_MAP = {
+                        '1H': 'H1', '4H': 'H4', '1D': 'D', '1W': 'W',
+                        '30M': 'M30', '30m': 'M30', '1h': 'H1', '4h': 'H4',
+                        'd': 'D', 'w': 'W', 'daily': 'D', 'weekly': 'W',
+                        'hourly': 'H1', '1hour': 'H1', '4hour': 'H4',
+                    }
+                    # Force timeframe to match the thesis (_locked_tf).
+                    # The code generator sometimes drifts (e.g. thesis says D, code returns H1)
+                    # which breaks strategies that use lookbacks designed for daily bars.
+                    code_tf_raw = candidate.get('timeframe', '')
+                    code_tf_norm = _TF_MAP.get(code_tf_raw, code_tf_raw)
+                    if code_tf_norm and code_tf_norm != _locked_tf and code_tf_norm in ('M30', 'H1', 'H4', 'D', 'W'):
+                        print(f"  ↳ TF override: code returned '{code_tf_norm}' → forcing to thesis TF '{_locked_tf}'", flush=True)
+                    tf = _locked_tf  # authoritative: always use thesis timeframe
+                    candidate['timeframe'] = tf
+
                     fidelity = _fidelity_verdict(
                         thesis_data, candidate, instrument, api_key=self.api_key)
                     if fidelity['verdict'] == 'reject':
-                        print(f"  ✗ Fidelity retry rejected: {fidelity['reason']}", flush=True)
+                        print(f"  ! Code/thesis mismatch: {fidelity['reason']} — regenerating once", flush=True)
+                        _record_codegen_fidelity(thesis_data, candidate, instrument, fidelity, 'first')
+                        fidelity_prompt = (
+                            code_prompt
+                            + "\n\nThe previous code was rejected for this thesis mismatch: "
+                            + fidelity['reason']
+                            + "\nRegenerate from the approved thesis. Do not invent any entry, regime gate, or exit."
+                        )
+                        # Carry the static rules here too: `_static_rules` is the
+                        # system half of codegen.md (the (df, params) contract, the
+                        # two-fenced-block format, the column rules) and this path used
+                        # to send the user prompt alone. Measured 2026-09-18: every
+                        # contract-violation error family (window typed as dict,
+                        # "takes N positional argument", never-references-price) came
+                        # from the repair paths, not from the initial generation.
+                        fidelity_result = generate_code_via_openrouter(
+                            fidelity_prompt,
+                            system_prompt=(_static_rules if _static_rules else None),
+                        )
+                        if not fidelity_result['success']:
+                            print(f"  ✗ Fidelity retry error: {fidelity_result['error']}", flush=True)
+                            _record_codegen_fidelity(thesis_data, {}, instrument,
+                                                     {'reason': fidelity_result['error']}, 'retry_error')
+                            results['errors'] += 1
+                            continue
+                        _saved_meta = candidate.get('_model_meta', {}).copy()
+                        _saved_i2 = _parse_instrument2(candidate.get('instrument2'))
+                        candidate = fidelity_result['candidate']
+                        candidate['_model_meta'] = {**_saved_meta, **candidate.get('_model_meta', {}), 'repair': 'fidelity'}
+                        candidate['strategy_id'] = self._generate_strategy_id(
+                            instrument.lower().replace('_', ''), iteration)
+                        candidate['instrument'] = instrument
+                        candidate['rationale'] = rationale
+                        candidate['timeframe'] = tf
+                        if _thesis_instrument2:
+                            candidate['instrument2'] = _thesis_instrument2
+                        elif _saved_i2 and not _parse_instrument2(candidate.get('instrument2')):
+                            candidate['instrument2'] = _saved_i2
+                        fidelity = _fidelity_verdict(
+                            thesis_data, candidate, instrument, api_key=self.api_key)
+                        if fidelity['verdict'] == 'reject':
+                            print(f"  ✗ Fidelity retry rejected: {fidelity['reason']}", flush=True)
+                            _record_codegen_fidelity(thesis_data, candidate, instrument, fidelity,
+                                                     'retry', repaired=False)
+                            # Counted as a subset of errors (so the batch accounting
+                            # invariant still holds), but this is the ONLY number that
+                            # says a thesis was LOST to a code/thesis mismatch.
+                            results['fidelity_rejected'] += 1
+                            results['errors'] += 1
+                            continue
                         _record_codegen_fidelity(thesis_data, candidate, instrument, fidelity,
-                                                 'retry', repaired=False)
-                        # Counted as a subset of errors (so the batch accounting
-                        # invariant still holds), but this is the ONLY number that
-                        # says a thesis was LOST to a code/thesis mismatch.
-                        results['fidelity_rejected'] += 1
-                        results['errors'] += 1
-                        continue
-                    _record_codegen_fidelity(thesis_data, candidate, instrument, fidelity,
-                                             'retry', repaired=True)
+                                                 'retry', repaired=True)
 
                 # Normalize param_grid: some models return a list instead of dict
                 if not _normalize_param_grid(candidate):
@@ -7681,6 +8026,15 @@ THESIS (DO NOT CHANGE):
                     instrument2=candidate.get('instrument2'),
                 )
                 if sig_err:
+                    if not SIGNAL_RETRY_ENABLED:
+                        print(f"  ✗ Signal check failed: {sig_err} — skipping (SIGNAL_RETRY_ENABLED=0)",
+                              flush=True)
+                        if sig_err.startswith('only '):
+                            results['failed'].append(
+                                candidate.get('strategy_id', 'unknown'))
+                        else:
+                            results['errors'] += 1
+                        continue
                     print(f"  ! Signal check failed: {sig_err} — retrying with looser params")
                     loose_prompt = f"""The previous strategy fired {sig_err} in 6 months of daily bars — the entry conditions are too restrictive.
 

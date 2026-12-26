@@ -23,6 +23,17 @@ REPO = Path(__file__).parent
 STEER_FAMILIES_PATH = Path(os.getenv('STEER_FAMILIES_PATH', REPO / '.auto-research-logs' / 'steer_families.json'))
 SATURATION_PATH = Path(os.getenv('SATURATION_PATH', REPO / '.auto-research-logs' / 'saturation.json'))
 SATURATION_WINDOW_DAYS = int(os.getenv('SATURATION_WINDOW_DAYS', '30'))
+# Cooldown on LLM directive generation (minutes). Batches finish every ~3 min,
+# so firing meta_review on deepseek-v4-pro after every batch burns ~167 uncached
+# Pro calls/day over a rolling 100-row window that barely moved. Deterministic
+# saturation damping still runs every batch; only the LLM directive rewrite is
+# gated. Set META_REVIEW_COOLDOWN_MINUTES=0 to run on every trigger.
+META_REVIEW_COOLDOWN_MINUTES = float(os.getenv('META_REVIEW_COOLDOWN_MINUTES', '60'))
+META_REVIEW_STAMP_PATH = Path(
+    os.getenv('META_REVIEW_STAMP_PATH', REPO / '.auto-research-logs' / 'meta_review_last.txt'))
+# Set META_REVIEW_LLM=0 to use deterministic rule-based directives only (0 LLM tokens).
+META_REVIEW_LLM = os.getenv('META_REVIEW_LLM', '1').strip().lower() not in (
+    '0', 'false', 'no', 'off')
 _PASSED_STATUSES = ('passed', 'passed_but_fragile', 'paper_trading', 'incubating')
 PROGRAM_MD = Path(__file__).parent / 'program.md'
 THESIS_MD  = Path(__file__).parent / 'thesis.md'
@@ -96,6 +107,7 @@ def _load_cli_env() -> None:
     global STEERING_MODELS, META_MODELS, META_MODEL, META_MODEL_FALLBACK
     global ROLE_MODELS, ROLE_MODEL, ROLE_PROPOSAL_ENABLED
     global STEER_FAMILIES_PATH, SATURATION_PATH, SATURATION_WINDOW_DAYS
+    global META_REVIEW_COOLDOWN_MINUTES, META_REVIEW_STAMP_PATH, META_REVIEW_LLM
     global CLEAN_ERA_START, JEV_CATEGORY_MAX, JEV_CATEGORY_LOG
     try:
         from env_loader import load_env
@@ -107,6 +119,11 @@ def _load_cli_env() -> None:
     SATURATION_PATH = Path(
         os.getenv('SATURATION_PATH', REPO / '.auto-research-logs' / 'saturation.json'))
     SATURATION_WINDOW_DAYS = int(os.getenv('SATURATION_WINDOW_DAYS', '30'))
+    META_REVIEW_COOLDOWN_MINUTES = float(os.getenv('META_REVIEW_COOLDOWN_MINUTES', '60'))
+    META_REVIEW_STAMP_PATH = Path(
+        os.getenv('META_REVIEW_STAMP_PATH', REPO / '.auto-research-logs' / 'meta_review_last.txt'))
+    META_REVIEW_LLM = os.getenv('META_REVIEW_LLM', '1').strip().lower() not in (
+        '0', 'false', 'no', 'off')
     CLEAN_ERA_START = os.getenv('CLEAN_ERA_START', '2026-06-30')
     JEV_CATEGORY_MAX = int(os.getenv('JEV_CATEGORY_MAX', '40'))
     JEV_CATEGORY_LOG = os.getenv(
@@ -1955,7 +1972,31 @@ def diversity_directive() -> Optional[str]:
             f"under-used [{', '.join(under[:3])}] <5% — generate MORE of those, less {top}.")
 
 
-def run_meta_review(trigger_threshold: int = 15) -> str:
+def _meta_review_on_cooldown() -> bool:
+    """True when a directive refresh ran within META_REVIEW_COOLDOWN_MINUTES."""
+    if META_REVIEW_COOLDOWN_MINUTES <= 0:
+        return False
+    path = Path(META_REVIEW_STAMP_PATH)
+    if not path.exists():
+        return False
+    try:
+        age_min = (datetime.now().timestamp() - path.stat().st_mtime) / 60.0
+    except OSError:
+        return False
+    return age_min < META_REVIEW_COOLDOWN_MINUTES
+
+
+def _record_meta_review_run() -> None:
+    """Touch META_REVIEW_STAMP_PATH so subsequent batches observe the cooldown."""
+    try:
+        path = Path(META_REVIEW_STAMP_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(datetime.now(timezone.utc).isoformat(timespec='seconds') + '\n')
+    except OSError:
+        pass
+
+
+def run_meta_review(trigger_threshold: int = 15, force: bool = False) -> str:
     """
     Run LLM-powered meta-review.
     1. Fetch recent results from DB
@@ -1976,9 +2017,15 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
         return ''
 
     # Saturation damp rides every meta-review, even when the directive itself is
-    # skipped below for a thin batch: it only moves the next schedule's weights.
+    # skipped below for a thin batch or cooldown: it only moves the next
+    # schedule's weights and costs zero LLM tokens.
     if write_saturation():
         print(f'  Saturation updated -> {SATURATION_PATH}')
+
+    if not force and _meta_review_on_cooldown():
+        print(f'  On cooldown (<{META_REVIEW_COOLDOWN_MINUTES:g}m since last directive) '
+              '— skipping LLM directive refresh.')
+        return ''
 
     # Step 1: Fetch data (wide enough to reflect the overall trend, not 1 batch)
     results = get_recent_results(limit=DIRECTIVE_WINDOW)
@@ -2011,7 +2058,9 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
     directive = None
     llm_raw = None
 
-    if _llm_available():
+    if not META_REVIEW_LLM:
+        print('  LLM directive disabled (META_REVIEW_LLM=0) — using deterministic rule-based directive.')
+    elif _llm_available():
         print('  Attempting LLM directive generation...')
         llm_prompt = _build_llm_prompt(analysis, current_directive)
         llm_raw = call_llm('REVIEWER_PROMPT', llm_prompt)
@@ -2054,6 +2103,7 @@ def run_meta_review(trigger_threshold: int = 15) -> str:
 
     # Step 6: Update research phase block (thesis.md primary, program.md fallback)
     if update_research_phase(directive):
+        _record_meta_review_run()
         print(f'  ✓ Research phase updated')
         print(f'  New directive: {directive[:80]}...')
     else:
@@ -2117,4 +2167,4 @@ if __name__ == '__main__':
         # dominant pattern + LLM PROPOSE verdict).
         run_role_proposal(force=True)
     else:
-        run_meta_review()
+        run_meta_review(force=True)
