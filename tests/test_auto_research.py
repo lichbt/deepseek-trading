@@ -2477,6 +2477,64 @@ class TestInstrumentDampingQuota:
     def test_single_call_without_a_counter_still_works(self):
         assert ar._pick_instrument(self.INSTR, 7, {'A': 2}) in self.INSTR
 
+    def test_pool_offset_rotates_slots_and_preserves_damping_ratios(self):
+        """Regression (2026-12-26): passing i-1+pool_offset into a per-batch
+        deficit loop locked every bucket to the same 2-3 instruments and
+        starved tail/damped instruments (XCU_USD=0, CORN_USD=8 in 9,139 gens).
+        Across all pool_offsets, every bucket must rotate across instruments,
+        tail undamped instruments must match front undamped instruments, and
+        /2 and /4 instruments must realize ~1/2 and ~1/4 share."""
+        import steering as st
+        from collections import Counter, defaultdict
+
+        pool = [x for x in ar.AutoResearcher.DEFAULT_INSTRUMENT_POOL
+                if x not in ('XPD_USD', 'XPT_USD', 'SOYBN_USD')]
+        divs = {inst: 1 for inst in pool}
+        for inst in ('EUR_USD', 'NAS100_USD', 'HK33_HKD'):
+            divs[inst] = 4
+        for inst in ('GBP_USD', 'SPX500_USD', 'WHEAT_USD'):
+            divs[inst] = 2
+        steer = st.Steering(instrument_divisors=divs)
+
+        inst_counts = Counter()
+        bucket_insts = defaultdict(set)
+        for po in range(len(pool)):
+            sched = ar._build_batch_schedule(
+                pool, 31, pool_offset=po, steer=steer,
+                academic_offset=0, creative_offset=0, macro_offset=0,
+                pair_offset=0, nnfx_offset=0, calendar_offset=0,
+                gap_offset=0, wild_offset=0, event_offset=0, exploit_offset=1,
+            )
+            for inst, constraint, wild, _i, _det, _tf in sched:
+                inst_counts[inst] += 1
+                lbl = ar._slot_label(constraint, wild).split('[')[0].lower()
+                bucket_insts['standard' if lbl == 'creative' else lbl].add(inst)
+
+        # Every bucket rotates across many instruments (was 2 for academic/calendar/macro)
+        for b in ('academic', 'calendar', 'macro', 'nnfx', 'wild', 'gap'):
+            assert len(bucket_insts[b]) >= 18, (b, len(bucket_insts[b]))
+
+        # No tail starvation (XCU_USD and CORN_USD were 0 and 1 before)
+        undamped = [inst_counts[i] for i in pool if divs[i] == 1]
+        assert min(undamped) >= 24, (inst_counts['XCU_USD'], inst_counts['CORN_USD'])
+        avg_undamped = sum(undamped) / len(undamped)
+        # /2 and /4 instruments realize ~1/2 and ~1/4 of undamped share (with margin
+        # for event/asset fallback nudges)
+        for inst in ('GBP_USD', 'SPX500_USD', 'WHEAT_USD'):
+            ratio = inst_counts[inst] / avg_undamped
+            assert 0.35 <= ratio <= 0.70, (inst, inst_counts[inst], avg_undamped)
+        for inst in ('EUR_USD', 'NAS100_USD', 'HK33_HKD'):
+            ratio = inst_counts[inst] / avg_undamped
+            assert 0.15 <= ratio <= 0.40, (inst, inst_counts[inst], avg_undamped)
+
+    def test_offset_with_all_ones_matches_plain_round_robin(self):
+        divs = {i: 1 for i in self.INSTR}
+        for po in range(len(self.INSTR)):
+            got = [ar._pick_instrument(self.INSTR, i, divs, offset=po)
+                   for i in range(12)]
+            want = [self.INSTR[(i + po) % len(self.INSTR)] for i in range(12)]
+            assert got == want
+
 class TestThesisQualityAB:
     """2026-12-20: production A/B for the thesis-quality bundle. Alternating
     batches on one DB/loop must build the legacy vs V2 constants in-process
