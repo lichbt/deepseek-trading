@@ -258,7 +258,7 @@ _CTRADER_SYMBOL_MAP = {
     'NAS100_USD': 'US100', 'SPX500_USD': 'US500',
     'DE30_EUR': 'DE40',   # DAX is now DE40 on most brokers
     'AU200_AUD': 'AUS200',
-    'BTC_USD': 'BTCUSD',
+    'BTC_USD': 'BTCUSD', 'LTC_USD': 'LTCUSD',
     'WHEAT_USD': 'WHEAT', 'SOYBN_USD': 'SOYBEAN',
     'WTICO_USD': 'XTIUSD', 'NATGAS_USD': 'XNGUSD',
     'HK33_HKD': 'HK50',

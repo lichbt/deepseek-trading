@@ -446,7 +446,8 @@ VOL_SPEC = {
     # <<CONFIRM on the first live index fill — the ExecReport shows the accepted 38(qty).>>
     'NAS100_USD': (0.01, 0.01), 'SPX500_USD': (0.01, 0.01), 'DE30_EUR': (0.01, 0.01),
     'AU200_AUD': (0.01, 0.01), 'HK33_HKD': (0.01, 0.01),
-    'WTICO_USD': (10, 10), 'NATGAS_USD': (100, 100), 'BTC_USD': (0.01, 0.01), 'ETH_USD': (0.01, 0.01),
+    'WTICO_USD': (10, 10), 'NATGAS_USD': (100, 100),
+    'BTC_USD': (0.01, 0.01), 'ETH_USD': (0.01, 0.01), 'LTC_USD': (0.01, 0.01),
 }
 # Under VENUE=ctrader the venue itself reports authoritative minVolume/stepVolume, so
 # VOL_SPEC above (hand-maintained, and wrong on WTICO_USD 10-vs-1 and XCU_USD 2000-vs-250)

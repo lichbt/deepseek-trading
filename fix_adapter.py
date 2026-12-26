@@ -50,6 +50,7 @@ _FIX_SYMBOL_ID = {
     'EUR_USD': '1', 'GBP_USD': '2', 'EUR_JPY': '3', 'USD_JPY': '4', 'AUD_USD': '5',
     'USD_CHF': '6', 'GBP_JPY': '7', 'EUR_GBP': '9', 'XAU_USD': '41', 'XAG_USD': '42',
     'XPD_USD': '95', 'XPT_USD': '97', 'WTICO_USD': '99', 'BTC_USD': '101', 'ETH_USD': '102',
+    'LTC_USD': '127',  # verified on live cTrader symbol list (ctrader_symbols.json, LTCUSD)
     'SPX500_USD': '104', 'NAS100_USD': '106', 'DE30_EUR': '109', 'XCU_USD': '118',
     'AU200_AUD': '125', 'HK33_HKD': '126', 'NATGAS_USD': '132',
     # NOT offered on The5ers cTrader: WHEAT_USD, SOYBN_USD (no ags) — those sleeves can't route here.

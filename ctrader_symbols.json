@@ -112,6 +112,16 @@
       "max_volume": 10000000000,
       "lot_size": 100
     },
+    "LTC_USD": {
+      "symbol_id": 127,
+      "ctrader_name": "LTCUSD",
+      "digits": 4,
+      "pip_position": 4,
+      "min_volume": 1,
+      "step_volume": 1,
+      "max_volume": 1000000000,
+      "lot_size": 100
+    },
     "NAS100_USD": {
       "symbol_id": 106,
       "ctrader_name": "NAS100",
@@ -263,16 +273,6 @@
       "step_volume": 100,
       "max_volume": 1000000000000,
       "lot_size": 10000
-    },
-    "LTC_USD": {
-      "symbol_id": 127,
-      "ctrader_name": "LTCUSD",
-      "digits": 4,
-      "pip_position": 4,
-      "min_volume": 1,
-      "step_volume": 1,
-      "max_volume": 1000000000,
-      "lot_size": 100
     }
   },
   "unroutable": [

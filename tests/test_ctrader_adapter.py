@@ -40,7 +40,7 @@ def test_symbol_map_covers_all_traded_instruments():
         'AUD_USD', 'NZD_USD', 'USD_CAD',
         'NAS100_USD', 'SPX500_USD', 'DE30_EUR', 'AU200_AUD',
         'XAG_USD', 'XAU_USD', 'XCU_USD', 'XPT_USD', 'XPD_USD',
-        'BTC_USD', 'WHEAT_USD', 'WTICO_USD', 'SOYBN_USD',
+        'BTC_USD', 'LTC_USD', 'WHEAT_USD', 'WTICO_USD', 'SOYBN_USD',
         'NATGAS_USD', 'HK33_HKD',
     ]
     for inst in required:
@@ -61,3 +61,29 @@ def test_oanda_quote_to_usd_rate_usd_pair():
 def test_oanda_quote_to_usd_rate_unknown_quote():
     adapter = OandaAdapter('FOO_BAR')
     assert adapter.quote_to_usd_rate() == 1.0
+
+
+def test_ltcusd_mapped_in_ctrader_symbols_and_fix_ids():
+    import ast
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    data = json.loads((root / 'ctrader_symbols.json').read_text())
+    assert 'LTC_USD' in data['instruments']
+    assert 'LTC_USD' not in data.get('unmapped_but_available', {})
+    spec = data['instruments']['LTC_USD']
+    assert spec['symbol_id'] == 127
+    assert spec['ctrader_name'] == 'LTCUSD'
+    assert spec['min_volume'] == 1
+    assert spec['step_volume'] == 1
+
+    # Keep _FIX_SYMBOL_ID in sync so scripts/build_ctrader_symbols.py preserves LTC_USD
+    tree = ast.parse((root / 'fix_adapter.py').read_text())
+    fix_ids = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == '_FIX_SYMBOL_ID':
+                    fix_ids = ast.literal_eval(node.value)
+    assert fix_ids is not None and fix_ids.get('LTC_USD') == '127'
