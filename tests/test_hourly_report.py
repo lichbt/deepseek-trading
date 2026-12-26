@@ -181,6 +181,97 @@ class TestStandbyPodGuardIsNotTheFundedAccount:
         assert 'ds81_probe.sh' in src
         assert 'run_probe()' not in src, 'bare run_probe probes the scaled-to-0 pod'
 
+    def _empty_research_db(self, tmp_path):
+        db = tmp_path / 'pipeline.db'
+        conn = sqlite3.connect(db)
+        conn.execute(
+            'CREATE TABLE validation_results(strategy_id TEXT, is_gt_score REAL,'
+            ' walk_forward_gt_score REAL, final_status TEXT, tested_at TEXT)'
+        )
+        conn.close()
+        return db
+
+    def test_probe_failure_reports_unreachable_not_frozen(self, tmp_path, monkeypatch):
+        """When SSH to ds81 fails, _pod_guard_state returns (None, err).
+        Reporting 'guard snapshot frozen at unknown timestamp (n/a)' blames the
+        runner for a local network/SSH failure and hides the actual error."""
+        import sys, types
+
+        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
+        monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
+        monkeypatch.setattr(
+            hourly_report, '_pod_guard_state',
+            lambda: (None, 'could not read the pod (ssh: Connection timed out)'),
+        )
+
+        guard = types.ModuleType('prop_guard')
+        guard.VENUE = 'ctrader'
+        guard.report_section = lambda m=None, compact=False: 'UNEXPECTED_REPORT'
+        monkeypatch.setitem(sys.modules, 'prop_guard', guard)
+
+        out = hourly_report.build_report()
+        assert 'ds81 unreachable' in out
+        assert 'Connection timed out' in out
+        assert 'frozen at' not in out
+
+    def test_missing_guard_file_on_ds81_is_distinct_from_frozen(self, tmp_path, monkeypatch):
+        import sys, types
+
+        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
+        monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
+        monkeypatch.setattr(hourly_report, '_pod_guard_state', lambda: (None, None))
+
+        guard = types.ModuleType('prop_guard')
+        guard.VENUE = 'ctrader'
+        guard.report_section = lambda m=None, compact=False: 'UNEXPECTED_REPORT'
+        monkeypatch.setitem(sys.modules, 'prop_guard', guard)
+
+        out = hourly_report.build_report()
+        assert 'no guard snapshot on ds81' in out
+        assert 'frozen at' not in out
+
+    def test_stale_snapshot_still_reports_frozen(self, tmp_path, monkeypatch):
+        import sys, types
+
+        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
+        monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
+        monkeypatch.setattr(
+            hourly_report, '_pod_guard_state',
+            lambda: ({'last_updated': '2026-12-01T05:57:36+00:00', 'last_nav': 103615.42}, None),
+        )
+
+        guard = types.ModuleType('prop_guard')
+        guard.VENUE = 'ctrader'
+        guard.report_section = lambda m=None, compact=False: 'UNEXPECTED_REPORT'
+        monkeypatch.setitem(sys.modules, 'prop_guard', guard)
+
+        out = hourly_report.build_report()
+        assert 'guard snapshot frozen at 2026-12-01T05:57:36+00:00' in out
+        assert '103,615' not in out
+
+    def test_unreachable_reason_escapes_html_characters(self, tmp_path, monkeypatch):
+        import sys, types
+
+        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
+        monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
+        monkeypatch.setattr(
+            hourly_report, '_pod_guard_state',
+            lambda: (None, "RuntimeError('<bad & err>')"),
+        )
+
+        guard = types.ModuleType('prop_guard')
+        guard.VENUE = 'ctrader'
+        guard.report_section = lambda m=None, compact=False: 'UNEXPECTED_REPORT'
+        monkeypatch.setitem(sys.modules, 'prop_guard', guard)
+
+        out = hourly_report.build_report()
+        assert '&lt;bad &amp; err&gt;' in out
+        assert '<bad' not in out
+
 
 class TestResearchStallRespectsTheWindow:
     """STALL_MIN fired on every hour outside RESEARCH_WINDOW (00:00-04:00), i.e.

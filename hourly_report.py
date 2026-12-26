@@ -94,6 +94,22 @@ def _frozen_prop_section(state, venue='ctrader') -> str:
             f'({_age_str(_parse_dt(ts))})')
 
 
+def _unreachable_prop_section(err, venue='ctrader') -> str:
+    """Format a failed ds81 probe distinctly from a frozen guard snapshot.
+
+    When SSH to ds81 times out or fails, _pod_guard_state() returns (None, err).
+    Passing None through _pod_guard_stale() dropped err and reported 'guard
+    snapshot frozen at unknown timestamp (n/a)', making a local network/SSH
+    failure look like a stuck runner on ds81.
+    """
+    if err:
+        reason = ' '.join(str(err).split())[:220]
+        return (f'🛡 <b>Prop</b> ({venue}) — ds81 unreachable\n'
+                f'  {reason}')
+    return (f'🛡 <b>Prop</b> ({venue}) — no guard snapshot on ds81\n'
+            f'  prop_guard_state file missing or unreadable')
+
+
 def _instrument_from_id(sid: str) -> str:
     """Best-effort instrument label from a strategy id like 'nzdusd_auto_...'."""
     base = sid.split('_auto_')[0] if '_auto_' in sid else sid.split('_')[0]
@@ -396,11 +412,17 @@ def build_report() -> str:
             # Render the funded account from the POD's guard snapshot; never call
             # the broker, because an hourly refresh here revokes the pod's pair.
             state, err = _pod_guard_state()
+            if state is None:
+                print(f'[hourly_report] ds81 guard probe failed: '
+                      f'{err or "no guard state file on ds81"}',
+                      file=sys.stderr)
+                prop = _unreachable_prop_section(err, prop_guard.VENUE)
+                raise _PropDone
             if _pod_guard_stale(state):
                 # The pod is scaled to 0 behind the interlock; its guard file
                 # froze at cutover. Say so instead of printing a dead account.
                 print(f'[hourly_report] pod guard frozen at '
-                      f'{(state or {}).get("last_updated")} — not a live read',
+                      f'{state.get("last_updated")} — not a live read',
                       file=sys.stderr)
                 prop = _frozen_prop_section(state, prop_guard.VENUE)
                 raise _PropDone
