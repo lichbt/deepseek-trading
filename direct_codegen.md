@@ -9,7 +9,7 @@ def generate_signals(df, params):
     ...
 ```
 ```json
-{"rationale": "One concise sentence explaining WHY this edge exists.", "timeframe": "D", "archetype": "standard", "param_grid": {"p1": [v1, v2]}}
+{"rationale": "One concise sentence explaining WHY this edge exists.", "timeframe": "D", "archetype": "standard", "param_grid": {"lookback": [10, 20, 30], "entry_th": [0.8, 1.2, 1.6], "reg_th": [0.2, 0.35, 0.5]}}
 ```
 For `archetype: "pair"` strategies, also include `"instrument2": "XAG_USD"` (a valid OANDA symbol) in the JSON.
 No prose outside the blocks.
@@ -21,7 +21,7 @@ DESIGN RULES:
 - Vary entry primitives across items in the chunk; do not repeat Donchian/channel breakouts for >25% of items.
 - Signal density: loosest param combo MUST fire >=15–30 signals/year. Put the LOOSEST value FIRST in every `param_grid` list. Never AND more than 2 simultaneous entry conditions (a regime gate counts as one).
 - Mechanism exit: exit MUST read the entry's own quantity (indicator cross, level reclaimed, spread reverted, ATR stop); a bare bar count alone is invalid (a bar count is allowed only as a secondary timeout beside a mechanism exit).
-- `param_grid`: <=4 keys and <=200 total combinations; hard-code minor constants.
+- `param_grid`: sweep 3–4 meaningful parameters with 3–4 values each (target 27–64 combinations; hard cap <=4 keys and <=200 combos). Do NOT emit tiny <=8-combo grids; every listed parameter MUST be read via `params[...]` inside `generate_signals`.
 
 CONCISE CODE CONTRACT (strict):
 - ZERO comments, ZERO docstrings, ZERO dead code or unused variables. Keep `generate_signals` tight and vectorized.
