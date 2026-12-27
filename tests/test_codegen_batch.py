@@ -82,6 +82,29 @@ def test_instrument2_extracted_prompted_and_pair_archetype_preserved():
     assert ar._parse_instrument2('null') is None
     assert ar._parse_instrument2('None') is None
     assert ar._parse_instrument2(['XAG_USD']) is None
+    # Common hallucinated tickers alias to real OANDA symbols; invalid/self return None
+    assert ar._parse_instrument2('WTI_USD') == 'WTICO_USD'
+    assert ar._parse_instrument2('CL_USD') == 'WTICO_USD'
+    assert ar._parse_instrument2('BRENT_USD') == 'BCO_USD'
+    assert ar._parse_instrument2('HK50_USD') == 'HK33_HKD'
+    assert ar._parse_instrument2('ZW_USD') == 'WHEAT_USD'
+    assert ar._parse_instrument2('JPY_USD') == 'USD_JPY'
+    assert ar._parse_instrument2('NG_USD') == 'NATGAS_USD'
+    assert ar._parse_instrument2('DXY_USD') is None
+    assert ar._parse_instrument2('NZ200_AUD') is None
+    assert ar._parse_instrument2('XTI_USD', primary='WTICO_USD') is None
+    assert ar._parse_instrument2('WTICO_USD', primary='WTICO_USD') is None
+    # _reconcile_pair_metadata normalizes aliases and clears invalid/self pairs for fallback
+    pair_code = "def generate_signals(df, p): return (df['close'] > df['close_leg2']).astype(int)"
+    c_alias = {'instrument': 'BCO_USD', 'archetype': 'pair', 'instrument2': 'CL_USD', 'code': pair_code}
+    assert ar._reconcile_pair_metadata(c_alias) == 'pair'
+    assert c_alias['instrument2'] == 'WTICO_USD'
+    c_self = {'instrument': 'WTICO_USD', 'archetype': 'pair', 'instrument2': 'XTI_USD', 'code': pair_code}
+    assert ar._reconcile_pair_metadata(c_self) == 'pair'
+    assert 'instrument2' not in c_self
+    c_bad = {'instrument': 'CORN_USD', 'archetype': 'pair', 'instrument2': 'DXY_USD', 'code': pair_code}
+    assert ar._reconcile_pair_metadata(c_bad) == 'pair'
+    assert 'instrument2' not in c_bad
     with pytest.raises(ValueError):
         ar._code_candidate_from_pair('def generate_signals(df, p): return 0', '[]')
 
