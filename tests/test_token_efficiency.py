@@ -348,8 +348,17 @@ class TestDirectBatchGeneration:
                          'instrument2', 'close_leg2', 'us_real_yield',
                          'event_window', 'turn_of_month', 'ZERO comments',
                          '27–48 combos', 'NEVER 4 params × 4 values',
-                         '.rolling(w)'):
+                         '.rolling(w)', 'Do NOT use bare `.ffill()`',
+                         'for i in range(n):', 'low.rolling(N).min().shift(1)',
+                         'secondary max-bars timeout'):
             assert required in tmpl, f'missing {required!r} in direct_codegen.md'
+
+    def test_default_direct_batch_size_splits_31_slots_into_six_small_chunks(self):
+        assert ar.DIRECT_BATCH_SIZE == 6
+        n_groups = max(1, (31 + ar.DIRECT_BATCH_SIZE - 1) // ar.DIRECT_BATCH_SIZE)
+        base, rem = divmod(31, n_groups)
+        sizes = [base + (1 if g < rem else 0) for g in range(n_groups)]
+        assert sizes == [6, 5, 5, 5, 5, 5]
 
     def test_code_candidate_from_pair_extracts_optional_rationale_and_timeframe(self):
         code = "def generate_signals(df, params):\n    return df['close'] * 0\n"
@@ -536,3 +545,93 @@ class TestDeterministicMetaReview:
         out = mr.run_meta_review()
         assert out and written
         assert stamp.exists()
+
+
+class TestDeadParamGridPruning:
+    """Zero-token dead-value pruning in _validate_basic_signals(prune_grid=True)."""
+
+    def _dummy_df(self, n=180):
+        import numpy as np
+        import pandas as pd
+        return pd.DataFrame({
+            'date': pd.date_range('2019-01-01', periods=n, freq='D'),
+            'open': np.ones(n), 'high': np.ones(n) * 1.1,
+            'low': np.ones(n) * 0.9, 'close': np.ones(n),
+        })
+
+    def test_prunes_dead_threshold_values_on_27_combo_grid(self, monkeypatch):
+        import data_fetcher as df_mod
+        monkeypatch.setattr(df_mod, 'get_candles_date_range', lambda *a, **k: self._dummy_df())
+        # Fires 18 signals when th <= 1.0, 0 signals when th > 1.0 -> 9/27 combos clear
+        code = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    if params['th'] > 1.0:\n"
+            "        return pd.Series(0, index=df.index, dtype=int)\n"
+            "    return pd.Series((np.arange(len(df)) % 10 == 0).astype(int), index=df.index)\n"
+        )
+        grid = {'lb': [10, 20, 30], 'th': [0.8, 1.5, 2.5], 'reg': [0.2, 0.35, 0.5]}
+
+        # Default prune_grid=False still rejects and does not mutate
+        grid_copy = {k: list(v) for k, v in grid.items()}
+        err_no_prune = ar._validate_basic_signals(code, grid_copy, instrument='EUR_USD')
+        assert err_no_prune is not None and 'only 9 of 27' in err_no_prune
+        assert grid_copy == grid
+
+        # prune_grid=True drops th=1.5 and th=2.5 -> 9/9 combos clear (>=4 floor)
+        err = ar._validate_basic_signals(code, grid, instrument='EUR_USD', prune_grid=True)
+        assert err is None
+        assert grid == {'lb': [10, 20, 30], 'th': [0.8], 'reg': [0.2, 0.35, 0.5]}
+
+    def test_prunes_partial_dead_values_via_greedy_trim(self, monkeypatch):
+        import data_fetcher as df_mod
+        monkeypatch.setattr(df_mod, 'get_candles_date_range', lambda *a, **k: self._dummy_df())
+        # th=0.8 clears all 9 (lb x reg); th=1.5 clears only lb=10 (3/9); th=2.5 clears 0/9 -> 12/27
+        code = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    ok = (params['th'] <= 0.8) or (params['th'] <= 1.5 and params['lb'] == 10)\n"
+            "    if not ok:\n"
+            "        return pd.Series(0, index=df.index, dtype=int)\n"
+            "    return pd.Series((np.arange(len(df)) % 10 == 0).astype(int), index=df.index)\n"
+        )
+        grid = {'lb': [10, 20, 30], 'th': [0.8, 1.5, 2.5], 'reg': [0.2, 0.35, 0.5]}
+        err = ar._validate_basic_signals(code, grid, instrument='EUR_USD', prune_grid=True)
+        assert err is None
+        # Dropping th=2.5 leaves 18 combos with 12/18 (66.7%) clearing majority
+        assert grid == {'lb': [10, 20, 30], 'th': [0.8, 1.5], 'reg': [0.2, 0.35, 0.5]}
+
+    def test_rejects_degenerate_grid_below_min_combos_floor(self, monkeypatch):
+        import data_fetcher as df_mod
+        monkeypatch.setattr(df_mod, 'get_candles_date_range', lambda *a, **k: self._dummy_df())
+        # Only 2 of 27 combos fire -> cannot form >=4-combo majority sub-grid
+        code = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    if params['th'] == 0.8 and params['lb'] == 10 and params['reg'] in (0.2, 0.35):\n"
+            "        return pd.Series((np.arange(len(df)) % 10 == 0).astype(int), index=df.index)\n"
+            "    return pd.Series(0, index=df.index, dtype=int)\n"
+        )
+        orig = {'lb': [10, 20, 30], 'th': [0.8, 1.5, 2.5], 'reg': [0.2, 0.35, 0.5]}
+        grid = {k: list(v) for k, v in orig.items()}
+        err = ar._validate_basic_signals(code, grid, instrument='EUR_USD', prune_grid=True)
+        assert err is not None and 'only 2 of 27' in err
+        assert grid == orig
+
+    def test_does_not_prune_uncapped_grids_over_30_combos(self, monkeypatch):
+        import data_fetcher as df_mod
+        monkeypatch.setattr(df_mod, 'get_candles_date_range', lambda *a, **k: self._dummy_df())
+        # 36 combos > 30 cap: not fully probed, so pruning must not drop untested values
+        code = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    if params['th'] == 0.8:\n"
+            "        return pd.Series((np.arange(len(df)) % 10 == 0).astype(int), index=df.index)\n"
+            "    return pd.Series(0, index=df.index, dtype=int)\n"
+        )
+        orig = {'lb': [10, 20, 30], 'th': [0.8, 1.5, 2.5, 3.5], 'reg': [0.2, 0.35, 0.5]}
+        grid = {k: list(v) for k, v in orig.items()}
+        err = ar._validate_basic_signals(code, grid, instrument='EUR_USD', prune_grid=True)
+        assert err is not None and 'of 30 param combos' in err
+        assert grid == orig
+

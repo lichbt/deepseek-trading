@@ -20,14 +20,17 @@ DESIGN RULES:
 - Single timeframe only: approximate higher-TF context with longer rolling windows (e.g. 200D ≈ 40W).
 - Vary entry primitives across items in the chunk; do not repeat Donchian/channel breakouts for >25% of items.
 - Signal density & WF coverage: loosest param combo MUST fire >=15–30 signals/year across EVERY year (at least 3 of 5 walk-forward windows — keep loosest quantile <=0.70, especially on GAP/CALENDAR/ASSET). Put the LOOSEST value FIRST in every `param_grid` list. Never AND more than 2 simultaneous entry conditions (a regime gate counts as one).
-- Mechanism exit: exit MUST read the entry's own quantity (indicator cross, level reclaimed, spread reverted, ATR stop); a bare bar count alone is invalid (a bar count is allowed only as a secondary timeout beside a mechanism exit).
+- Two-sided & sign-verified: trade BOTH long and short symmetrically (never one-sided macro→LONG or `close > open` directional bets, especially on upward-drifting XAU/XAG/BTC/ETH). Double-check that long/short signs match your economic rationale (e.g. rising US real yields or rising DXY tighten liquidity → bearish FX-USD/crypto/risk, not bullish).
+- Category mechanics: for `macro`, trade the turn or deviation from a rolling mean of the assigned driver (never a standing level tilt); for `pair`, trade `spread`/`close_leg2` z-score reversion or lead-lag divergence gated by a direction-agnostic regime filter.
+- Mechanism exit + risk control: exit MUST read the entry's own quantity (indicator cross, level reclaimed, spread reverted, ATR stop); pair it with a secondary max-bars timeout (e.g. 10–30 bars) or ATR stop so stale/adverse positions do not stay open across regime shifts (a bare bar count alone is invalid).
 - `param_grid`: use 3 meaningful parameters with 3 values each (27 combos) or 3 params with 3–4 values (27–48 combos; hard cap <=4 keys and <=200 combos — NEVER 4 params × 4 values, which is 256 > 200). Do NOT emit tiny <=8-combo grids; every listed parameter MUST be read via `params[...]` inside `generate_signals`.
 
 CONCISE CODE CONTRACT (strict):
-- ZERO comments, ZERO docstrings, ZERO dead code or unused variables. Keep `generate_signals` tight and vectorized.
+- ZERO comments, ZERO docstrings, ZERO dead code or unused variables. Keep `generate_signals` clean and fast.
 - Use ONLY `pandas` and `numpy` (no `ta`/`talib`). Return a `pd.Series` of `int` in `{-1, 0, 1}` aligned to `df.index`.
 - Compute ALL indicators vectorized on `pd.Series` first; NEVER call `.rolling().apply()` or `.iloc[i]` inside a loop.
-- Position builder: prefer vectorized masks/ffill for stateless holds; for conditional exits or stops, extract `.to_numpy()` once and run ONE causal `for i in range(n):` pass writing `pos[i]` from bar `i` state only.
+- Position builder: extract indicator/trigger arrays via `.to_numpy()` once and run ONE causal `for i in range(n):` pass carrying `(in_pos, bars_held, ...)` writing `pos[i]` from bar `i` state only. Do NOT use bare `.ffill()` stateless holds (they skip conditional exits, stops, and timeouts).
+- Avoid zero-firing extremes: NEVER compare `close` to an inclusive `high`/`low` rolling extreme (`close <= low.rolling(N).min()` or `close >= high.rolling(N).max()` almost never fires); always shift prior extremes (`close <= low.rolling(N).min().shift(1)`) or compare `close` to `close.rolling(N).min()`.
 - STRICT CAUSALITY (auto-tested by truncation): NEVER use `.shift(-k)`, NEVER retroactively edit earlier `pos[]`, NEVER forward-scan inside a loop, and NEVER call full-series `.quantile()`, `.median()`, `.mean()`, or `.std()` — all thresholds/normalizers MUST use `.rolling(w)`.
 - Wrap every Series comparison in parentheses before `&`/`|` (never Python `and`/`or` on Series). Write crosses explicitly: `(a > b) & (a.shift(1) <= b.shift(1))`. Guard every division with `.replace(0, np.nan)`.
 - Calendar dates: use injected columns or `pd.to_datetime(df['date']).dt`, NEVER `df.index.dayofweek`.
