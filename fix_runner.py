@@ -3140,6 +3140,52 @@ def dump_venue_symbols(cl):
         return []
 
 
+def dump_venue_cost_card(cl, syms, out_path=None):
+    """Capture swap & commission fields for all mapped symbols on boot.
+
+    Reuses the already-authenticated cTrader client (`cl`) with a single
+    batch `ProtoOASymbolByIdReq` and writes atomically to `ctrader_cost_card.json`
+    so `ctrader_costs` / `book_simulator` / `risk_model_sim` automatically price
+    new instruments (e.g. LTC_USD, CN50_USD) without manual dict edits or a
+    second broker session. Never raises.
+    """
+    try:
+        from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASymbolByIdReq
+        import ctrader_costs as _cc
+
+        cat = (syms or {}).get('instruments') or {}
+        by_id = {int(v['symbol_id']): inst for inst, v in cat.items()
+                 if isinstance(v, dict) and v.get('symbol_id') is not None}
+        if not by_id:
+            return {}
+        req = ProtoOASymbolByIdReq()
+        req.ctidTraderAccountId = cl.account_id
+        req.symbolId.extend(sorted(by_id))
+        res = cl.send(req, timeout=15)
+        parsed = {}
+        for sym in getattr(res, 'symbol', []):
+            inst = by_id.get(int(sym.symbolId))
+            if not inst:
+                continue
+            parsed[inst] = _cc.parse_symbol_cost_payload(sym, cat.get(inst))
+        dest = _cc.default_cost_card_write_path() if out_path is None else os.fspath(out_path)
+        dest = str(dest)
+        os.makedirs(os.path.dirname(dest) or '.', exist_ok=True)
+        doc = _cc.build_cost_card_document(parsed, account_id=getattr(cl, 'account_id', None))
+        tmp = dest + '.tmp'
+        with open(tmp, 'w') as fh:
+            json.dump(doc, fh, indent=2, sort_keys=True)
+        os.replace(tmp, dest)
+        _cc.clear_cost_card_cache()
+        print(f"VENUE=ctrader — wrote cost card for {len(parsed)} symbols -> {dest}",
+              flush=True)
+        return parsed
+    except Exception as e:                      # noqa: BLE001 - diagnostic only
+        print(f"VENUE=ctrader — cost card dump FAILED ({type(e).__name__}: {e})",
+              flush=True)
+        return {}
+
+
 def _ctrader_nav(cl):
     """Live cTrader equity (balance + net unrealized P&L), falling back to balance
     only if the unrealized PnL query fails transiently."""
@@ -3176,6 +3222,7 @@ def build_live_adapters(sleeves):
         print(f"VENUE=ctrader — execution over Open API, stops attached to positions",
               flush=True)
         dump_venue_symbols(_cl)
+        dump_venue_cost_card(_cl, _syms)
         return {'fix': fix, 'price': price,
                 'equity': lambda: _ctrader_nav(_cl)}
     os.environ['BROKER'] = 'fix'
