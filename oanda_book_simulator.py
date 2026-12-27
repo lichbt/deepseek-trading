@@ -10,8 +10,21 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import ctrader_costs
 import portfolio
 import kelly_policy
+from ctrader_costs import (
+    CTRADER_COMMISSION,
+    SWAP_DERIVED,
+    SWAP_PCT_NOTIONAL_DAY,
+    SWAP_PER_UNIT_DAY,
+    SWAP_SEVEN_DAY_NO_TRIPLE,
+    SWAP_SEVEN_DAY_PLUS_TRIPLE,
+    TEE_SWAP_FREE,
+    commission as _commission,
+    half_spread as _half_spread,
+    swap_charge,
+)
 from data_fetcher import get_candles_date_range
 from supplementary_data import inject_supplementary_data
 from validator import create_strategy_function
@@ -41,287 +54,9 @@ KELLY_RECOMPUTE = kelly_policy.RECOMPUTE_EVERY
 DECAY_ENTRIES = 30
 DECAY_RECHECK_DAYS = 21
 
-# ---------------------------------------------------------------------------
-# SWAP / ROLLOVER (opt-in via --charge-swap; off by default so every existing
-# figure this file has produced stays reproducible).
-#
-# USD charged per UNIT per swap-day, MEASURED on the live The5ers cTrader
-# account rather than taken from a published rate card. Derived from the
-# broker_swap table as the delta between consecutive observations of the same
-# position_id, divided by units (scripts/swap_log.py --report). Span
-# 2026-07-31 -> 2026-08-10, 374 observations, 32 positions.
-#
-# NOT pipeline_utils.DAILY_SWAP_RATE, deliberately: that table is a rough
-# rate-card approximation, has no entry for WTICO/XAG/XCU (so get_daily_swap
-# returns 0.0 for the single biggest payer in the book's history), and was never
-# checked against an accrual. The measured values reproduce the independently
-# published per-weekend costs to 1-9% (XAU -0.062% vs -0.066%, XAG -0.206% vs
-# -0.225%; NAS100 read -0.376%/wk measured vs -0.386% published at the
-# pre-2026-08 rate — see the pip-0 note below, the broker cut it ~10x since),
-# which is the cross-check that makes them usable.
-#
-# CHARGED SYMMETRICALLY — both sides pay, and on this broker that is very nearly
-# exact rather than a simplification. Read from ProtoOASymbolByIdReq 2026-08-10:
-# NOT ONE of the 16 book symbols pays positive carry on either side — swapLong and
-# swapShort are both negative everywhere, so there is no carry credit to miss.
-# short/long ratios: XAU/DE30/ETH/WTI 1.000, EUR_USD 0.990, NAS100 0.962,
-# XAG 0.923, BTC 0.872, AUD 0.837, EUR_GBP 0.806, SPX500 0.571, XCU 0.580 —
-# and USD_CHF 1.133, EUR_JPY 1.117, GBP_JPY 1.098 where the SHORT pays MORE.
-# So symmetric charging is within 4% for NAS100 and errs in both directions
-# elsewhere; it is not a systematic bias toward either arm.
-#
-# THE PUBLISHED->PER-UNIT CONVERSION IS SOLVED (2026-08-14), and this supersedes the
-# note that used to sit here saying it was unresolved and the magnitude had to stay
-# measured. That note tried lotSize, which is the wrong divisor. The right one is
-# the DECIMAL EXPONENT:
-#
-#     per unit per day, in the QUOTE currency = swapLong / 10**pipPosition
-#
-# Checked against every rate below (ProtoOASymbolByIdReq, account 48171893):
-# WTICO/NAS100/XAU/XAG all 1.00x, ETH 0.98, EUR_USD 0.98, and the DE30/SPX500
-# proxies further down 1.01. Two misses, both explained rather than tolerated:
-# BTC reads 0.87 because the -60.0 here equals swapSHORT exactly (it was measured
-# off a short), and USD_CHF reads 1.24 because its quote is CHF, so the published
-# figure still needs the FX leg that a USD-quoted symbol does not.
-# swapCalculationType is 0 on all 12 symbols and discriminates nothing.
-#
-# ⚠ SUPERSEDED 2026-09-07 — pipPosition 0 IS VALIDATED, NOT "DISPROVEN". The
-# 2026-08-22 note below declared it disproven and that note was WRONG (its logic
-# is kept below as the lesson). A re-measurement of NAS100 on the 2026-09-04
-# Friday roll — two positions, 0.44u + 0.23u, one 3-day window, unit-weighted
-# -3.577 USD/unit/day — agrees with the card's -3.575 to 0.06%. pip 0 was never
-# broken: the broker CUT the NAS100 rate ~10x between 2026-08-10 and 2026-08-22
-# (the card already read -3.575 when it was fetched 2026-08-22).
-#
-# What actually validates an exponent is agreement with a MEASURED rate. Agreement
-# with NATGAS/XCU/AU200/HK33 does NOT — those four are themselves outputs of this
-# rule, so checking against them is circular. On that standard:
-#     pip 0  VALIDATED    NAS100 0.06% (re-measured 2026-09-04, superseding the 10x)
-#     pip 2  VALIDATED    XAG 0.23%, XAU 0.11%
-#     pip 4  VALIDATED    EUR_USD 2.0%
-#     pip 5  VALIDATED    XCU 1.34% (measured 2026-08-28, see below)
-#     pip 1  UNVALIDATED  NATGAS only, and it is derived — still provisional
-#
-# WHY THE OLD NOTE WAS WRONG, kept as the lesson rather than deleted: a stored
-# measurement has a DATE. Comparing a fresh card to a stale measurement cannot
-# distinguish "the rule is broken" from "the rate moved" — and that is exactly the
-# error 2026-08-22 made, reading a fresh -3.575 card against a stored -35.875 and
-# concluding the rule failed. The tell it missed was that the disagreement was a
-# clean 10x on the ONE symbol whose card had just changed, while every other
-# symbol still agreed to <1.5%. (An off-by-one in this exponent is also a 10x
-# error — the same size as the XCU correction the rule produced — which made
-# "rule bug" the tempting read, but the same 10x is what a genuine rate cut looks
-# like. Sanity check on the two regimes: the OLD rate was ~57%/yr financing on
-# notional, -2.86/day on 0.08u at ~23,000; the NEW one is ~5.4%/yr, -1.573/day
-# on 0.44u at ~29,459 — the second is the plausible index-CFD number.)
-#
-# STANDING RULE: broker swap rates are not constants. A MEASURED rate is a
-# measurement AS OF a date, and a card/accrual disagreement means RE-MEASURE
-# before re-deriving — never re-derive the rule to fit one fresh card against one
-# stale measurement.
-#
-# NATGAS remains the weakest entry in the table: digits-pipPosition is 0, 1 or 2
-# on every other symbol in the book and 3 on NATGAS alone, so treat pip 1 as
-# provisional until an accrual confirms it. scripts/swap_log.py --report
-# reconciles observed charges against these numbers and marks the derived ones,
-# and scripts/swap_card.py --verify re-runs this whole check against the live
-# card.
-#
-# Consequence: an instrument with no accrual is no longer un-costable. Prefer a
-# measurement when one exists — it is the account's own truth and it caught the
-# BTC long/short asymmetry — but a derived rate beats the 0.0 that swap_charge
-# returns for an absent key, which is not a small error but a silent one.
-SWAP_PER_UNIT_DAY = {
-    'AUD_USD':    -0.000082,   # from the Friday triple / 3; no weekday pair yet
-    'BTC_USD':   -60.0,
-    'ETH_USD':    -4.0,
-    'EUR_GBP':    -0.000090,
-    'EUR_USD':    -0.000097,
-    # GBP_USD, DERIVED from the broker's card 2026-08-22: swapLong -0.84, pipPosition
-    # 4 -> -0.000084 USD/unit/day (~2.4%/yr). MOVED HERE from SWAP_PCT_NOTIONAL_DAY,
-    # where it was an unsourced -0.000120 placeholder — and being in that table meant
-    # the charge was multiplied by price, so at a ~1.27 cable it billed -0.000152
-    # per unit per day, 1.8x the card. Wrong VALUE and wrong TABLE, compounding.
-    # pipPosition 4 is validated by EUR_USD (derived -0.000099 vs measured -0.000097,
-    # 2%). Three GBP_USD sleeves are live, so this is the widest-reach correction
-    # in the 2026-08-22 batch.
-    'GBP_USD':    -0.000084,
-    # MEASURED 2026-09-04 from the two positions on the 2026-09-04 Friday roll
-    # (0.44u + 0.23u, one 3-day window): unit-weighted -3.577 USD/unit/day;
-    # the card's -3.575 agrees to 0.06%. Supersedes the -35.875 measured
-    # 2026-07-31..08-10, which was correct for its own regime — the broker cut
-    # the rate ~10x between 2026-08-10 and 2026-08-22.
-    'NAS100_USD': -3.577,
-    'USD_CHF':    -0.000140,
-    'WTICO_USD':  -0.70,
-    'XAG_USD':    -0.042800,
-    'XAU_USD':    -0.890,
-    # DERIVED from the published card by the rule above, NOT measured from an
-    # accrual — no position in either has ever been held on this account. Both are
-    # USD-quoted, so they need no FX leg and belong in this table rather than the
-    # percent-of-notional one.
-    'NATGAS_USD': -0.005200,   # swapLong -0.052, pipPosition 1. ~63%/yr at $3 —
-                               # this instrument was charged ZERO until 2026-08-14.
-    # XCU_USD is DERIVED no longer — CONFIRMED by the first XCU accrual this
-    # account has ever taken. broker_swap position 4720262 held 500 units and took
-    # -0.22 USD on the 2026-08-27 (Thu) single-day roll = -0.00044/unit/day, 1.4%
-    # off the stored value. WTICO_USD took its own measured -0.70 on the SAME roll,
-    # which is what proves that roll was a single day and not a Friday triple.
-    # That measurement also validates pipPosition 5, which nothing could validate
-    # before: XCU was the only symbol sitting there and it was itself an output of
-    # the rule.
-    'XCU_USD':    -0.0004341,  # swapLong -43.41, pipPosition 5. ~2.4%/yr. REPLACES
-                               # an XAG-derived proxy that was 10.4x too high
-                               # (-0.00452/unit/day, i.e. 25%/yr), on an instrument
-                               # live on the weekend leg.
-}
-
-# Rates that came off the published card rather than an accrual. One source of
-# truth for "provisional": scripts/swap_log.py --report marks these so an observed
-# charge that contradicts one is visible instead of averaging away.
-# Rates produced by the published-card rule rather than measured from an accrual.
-# swap_log.py --report marks these, and flags any that no accrual has confirmed yet.
-# The 2026-08-22 four are the JPY/GBP block: EUR_JPY and GBP_JPY replaced an unsourced
-# placeholder, GBP_USD replaced one AND moved tables, and USD_JPY was absent entirely.
-# XCU_USD LEFT this set 2026-08-28 when its first accrual confirmed the rate to
-# 1.4% — see the comment on its entry above. It is measured now, not provisional.
-SWAP_DERIVED = {'NATGAS_USD', 'AU200_AUD', 'HK33_HKD',
-                'EUR_JPY', 'GBP_JPY', 'GBP_USD', 'USD_JPY', 'NZD_USD'}
-
-# Instruments in the book with NO measured accrual, priced as a fraction of
-# notional per day and converted at the bar close. Indices are anchored on the
-# MEASURED NAS100 rate scaled by the published relative (DE30 0.071%/wk and
-# SPX500 0.058%/wk against NAS100's 0.386%/wk); FX uses the mean of the four
-# measured FX pairs; XCU uses XAG as the nearest measured metal. WHEAT has
-# neither a measurement nor a published figure and is charged at the FX mean as
-# a placeholder — it is one sleeve and its own sensitivity is reported.
-#
-# ⚠ THE NAS100 ANCHOR THESE TWO INDEX ENTRIES WERE DERIVED FROM IS STALE, BUT
-# ONLY ONE OF THEM IS. Both were set as a multiple of the pre-cut NAS100 rate
-# (0.1254%/day = -35.875/unit/day), which the broker has since cut ~10x — see the
-# pip-0 note above. What happened next is the useful part:
-#
-#   SPX500_USD is CONFIRMED, and must NOT be re-derived. broker_swap position
-#   4775742 (1.65 units, entry 7636.15) took swap_usd -2.38 -> -4.76 across the
-#   2026-09-03T21:19Z single-day roll = -1.4424 USD/unit/day, against a stored
-#   -0.0001881 x 7636.15 = -1.4364. That is 0.4%, and the accrual is dated AFTER
-#   the NAS100 cut. The number is effectively measured now; only its provenance
-#   is stale.
-#
-#   DE30_EUR has never taken a non-zero accrual on this account — it does not
-#   appear in scripts/swap_log.py --report's reconciliation at all — so its
-#   -0.0002306 is still 0.184x a NAS100 rate that no longer exists. It was the
-#   open exposure until 2026-09-07, when swap_card.py --verify-all read its own
-#   card: swapLong -6.0 EUR/unit/day at pipPosition 0 (a validated exponent now).
-#   A pct-of-notional rate self-scales with price, so the two agree exactly at a
-#   DE30 level of 6.0 / 0.0002306 = 26,019 — and the account's own most recent
-#   DE30 entry_price is 25,828 (2026-09-03), which makes the stored rate 0.7%
-#   LOW at the live level. So the stale anchor happens to land right; DE30 is
-#   fine, and the 10x that hit NAS100 did NOT hit it. Still unmeasured, and the
-#   error grows as the index moves away from 26,019 — re-check on the first real
-#   DE30 accrual.
-#
-# THE INFERENCE THAT WOULD BE WRONG: "NAS100 fell 10x, so rescale DE30 by 10x."
-# SPX500 was anchored to the SAME pre-cut NAS100 rate (0.150x) and its value
-# survived the cut intact, which is direct evidence that the anchor was never a
-# live relationship between these instruments. One index's rate moving is not
-# evidence that another's did. Check DE30's own card instead —
-# scripts/swap_card.py --verify-all.
-SWAP_PCT_NOTIONAL_DAY = {
-    'DE30_EUR':   -0.0002306,   # 0.184x the pre-cut NAS100 0.1254%/day, but checked
-                                # against DE30's OWN card 2026-09-07: 0.7% low at the
-                                # live index level. No accrual yet. See above.
-    'SPX500_USD': -0.0001881,   # same stale anchor, but CONFIRMED to 0.4% by the
-                                # 2026-09-03 accrual (pos 4775742). Do not re-derive.
-    # DERIVED from the broker's published card 2026-08-18 by the same rule as
-    # NATGAS/XCU (swapLong / 10**pipPosition), then divided by the 2024+ mean
-    # close to express it as a fraction of notional: swapLong -26.0, pipPosition
-    # 1 -> -2.60 AUD/unit/day / 8353.5 = -0.0003112, i.e. ~11.4%/yr. It is
-    # AUD-quoted, so it needs the FX leg and belongs here rather than in the
-    # per-unit table. Charged 0.0 before this entry existed — every AU200
-    # backtest prior to 2026-08-18 was carry-free by omission, not by
-    # measurement. Applied symmetrically like every other rate here, which
-    # over-penalises the short leg: the card's swapShort is -3.19 (~1.4%/yr),
-    # 8.2x cheaper than the long side.
-    'AU200_AUD':  -0.0003112,
-    # HK33_HKD, DERIVED the same way 2026-08-18: swapLong -61.76, pipPosition 2
-    # -> -0.6176 HKD/unit/day / ~24,600 = -0.0000251, i.e. ~0.92%/yr. It was in
-    # NEITHER swap table before this line, so `swap_charge()` returned 0.0 and every
-    # HK33 backtest ever run in this repo was carry-free by omission — including the
-    # one behind the retired hk33hkd_auto_20260711_211002_i27 and the candidate
-    # hk33hkd_auto_20260812_195735_i10 still sitting at status 'passed'.
-    #
-    # 0.92%/yr is a genuine outlier against AU200's 11.4% and NAS100's ~5.4%, so
-    # treat it as provisional: it is DERIVED, and no HK33 position has ever been
-    # held on this account to check it against a real accrual. The conversion
-    # rule itself is not in doubt — it reproduces the three MEASURED rates in
-    # this file to within 0.23% (NAS100 -3.575 vs -3.577, XAG -0.04290 vs
-    # -0.04280, XAU -0.891 vs -0.890). What is unverified is the broker's HSI
-    # card, not the arithmetic.
-    'HK33_HKD':   -0.0000251,
-    # UK100_GBP, DERIVED 2026-11-25 from the venue's own ProtoOASymbol payload
-    # (boot log, id 107): swapLong -1.8, swapShort -1.8, swapRollover3Days=FRIDAY,
-    # swapCalculationType=PIPS(0), pipPosition 0, commission 0 (type USD_PER_MILLION
-    # => spread-only instrument). Per-unit/day in quote ccy = swapLong/10**pip = -1.8
-    # GBP; divided by the 2024+ mean close 9161.2 => -0.00019648, i.e. ~7.17%/yr.
-    # GBP-quoted, so it needs the FX leg and belongs here, not in the per-unit table.
-    # SYMMETRIC here because the card's swapShort equals swapLong (-1.8/-1.8), unlike
-    # AU200/HK33 where the long leg is the expensive one.
-    # STILL UNCOSTED: SPREAD. The venue publishes no spread in the symbol payload and
-    # a quote sample needs a live session; until one is taken, UK100 pays swap but
-    # trades spread-free in every sim. Do not read its backtest as costed.
-    'UK100_GBP':  -0.00019648,
-    # NZD_USD, same DERIVED rule, 2026-09-21: swapLong -0.27 @pipPosition 4 / 0.572 =
-    # -4.72e-05/day (~1.72%/yr). swapShort -0.11 -> ~0.70%/yr (SWAP_SHORT_RATIO 0.4074
-    # in pipeline_utils). No accrual yet; was UNCOSTED before this row.
-    'NZD_USD': -0.0000472,
-    # EUR_JPY and GBP_JPY, DERIVED from the broker's card 2026-08-22, replacing an
-    # UNSOURCED PLACEHOLDER. Both sat at -0.000120 — the same value as WHEAT_USD,
-    # which is labelled "placeholder, no source" three lines down, and the same as
-    # GBP_USD, which was in this table despite being USD-quoted. One shared round
-    # number across three unrelated instruments is the tell: it was never measured.
-    #   EUR_JPY: swapLong -1.728, pip 2 -> -0.01728 JPY/unit/day / 170.871 = -0.0001011
-    #   GBP_JPY: swapLong -3.17,  pip 2 -> -0.0317  JPY/unit/day / 199.831 = -0.0001586
-    # So the old number over-charged EUR_JPY by 19% and UNDER-charged GBP_JPY by 24%,
-    # in opposite directions — which is why neither looked obviously wrong. Both are
-    # pipPosition 2, the best-validated exponent (XAG 0.23%, XAU 0.11% vs measured).
-    # eurjpy_auto_20260606_081416_i8 and gbpjpy_auto_20260622_173325_i5 are live.
-    'EUR_JPY':    -0.0001011,
-    'GBP_JPY':    -0.0001586,
-    # GBP_USD is NOT here any more — it is USD-quoted, so it needs no FX leg and
-    # belongs in SWAP_PER_UNIT_DAY above. Moved 2026-08-22; see the note there.
-    # USD_JPY, DERIVED from the broker's published card 2026-08-22 by the same rule
-    # as NATGAS/XCU/AU200/HK33 (swapLong / 10**pipPosition), then divided by the
-    # 2024+ mean close to express it as a fraction of notional: swapLong -1.38,
-    # pipPosition 2 -> -0.0138 JPY/unit/day / 152.566 = -0.0000905, i.e. ~3.30%/yr.
-    # It is JPY-quoted, so it needs the FX leg and belongs here rather than in the
-    # per-unit table, exactly like EUR_JPY and GBP_JPY.
-    #
-    # It was in NEITHER swap table before this line, so swap_charge() returned 0.0
-    # and every USD_JPY backtest in this repo was carry-free by omission — the same
-    # hole as NATGAS (to 2026-08-14) and AU200_AUD/HK33_HKD (to 2026-08-18). That
-    # bit hardest here because USD_JPY candidates are typically CARRY theses: see
-    # usdjpy_auto_20260822_023306_i18, whose rationale is the US-Japan rate
-    # differential and which was scored with zero carry.
-    #
-    # The card also kills the "harvest the differential" premise: swapLong -1.38 vs
-    # swapShort -1.36 means BOTH sides pay ~3.3%/yr. There is no carry to collect at
-    # this broker; a USD_JPY sleeve's edge has to come from price, not rollover.
-    #
-    # Symmetric application is right here (unlike AU200, where swapShort is 8.2x
-    # cheaper and symmetry over-penalises the short leg) — the two sides differ 1.5%.
-    'USD_JPY':    -0.0000905,
-    # XCU_USD used to sit here at -0.000687 as an "XAG proxy". Removed 2026-08-14:
-    # the broker's own card puts it 10.4x lower, and it is now a per-unit entry above.
-    'WHEAT_USD':  -0.000120,    # placeholder, no source — and unroutable, so inert
-}
-
-# Accrue every calendar day and take NO Friday multiple (swapRollover3Days=0),
-# measured: BTC charged an identical -0.60 across Friday and non-Friday windows.
-SWAP_SEVEN_DAY_NO_TRIPLE = {'BTC_USD', 'ETH_USD'}
-# Accrue seven days AND take the Friday triple on top — ~5 days per weekend.
-# Measured on WTI: -1.40/unit on both Saturday and Sunday plus a -4.20 Friday.
-SWAP_SEVEN_DAY_PLUS_TRIPLE = {'WTICO_USD'}
+# Swap tables (SWAP_PER_UNIT_DAY, SWAP_PCT_NOTIONAL_DAY, SWAP_DERIVED,
+# SWAP_SEVEN_DAY_NO_TRIPLE, SWAP_SEVEN_DAY_PLUS_TRIPLE, TEE_SWAP_FREE) and
+# CTRADER_COMMISSION live in `ctrader_costs.py` and are re-exported above.
 
 # Weekend-flat scoped to the instruments whose weekend carry is material:
 # >= 0.15% of notional per weekend, measured: WTI 4.165%, ETH 0.429%, XAG 0.206%,
@@ -482,141 +217,8 @@ def historical_swap_pct_override():
     import pipeline_utils as pu
     return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD")}
 
-def _half_spread(instrument, units, price, quote_to_usd):
-    """Cost in USD of ONE side of a round trip, using the repo's own spread model.
-
-    pipeline_utils.apply_costs is the convention every validated return stream is
-    scored under: HALF the spread on an entry from flat, HALF on an exit to flat,
-    so a reversal pays a full spread and a flatten-plus-re-entry pays one too.
-    Prefer the MEASURED cTrader spread card (`get_spread_pct`) — the same source
-    pipeline_utils.apply_trading_costs uses — and fall back to the OANDA pip
-    model only for instruments absent from that card.
-    """
-    from pipeline_utils import get_pip_value, get_spread_pips, get_spread_pct
-    spread = get_spread_pct(instrument, price=price)
-    if spread is None:
-        spread = (get_spread_pips(instrument) * get_pip_value(instrument) / price
-                  if price else 0.0)
-    return abs(units) * spread * price * quote_to_usd * 0.5
-
-
-# USD per SIDE. From the broker's own card (ProtoOASymbolByIdReq, 2026-08-11),
-# saved at .scratch/costed/card.json. Two kinds:
-#   'per_base_unit' -> USD per 1 base unit  (type 2, price-independent)
-#   'pct_notional'  -> fraction of USD notional (type 3 / type 1)
-#
-# commissionType semantics, with the raw `commission` field scaled by 100 so
-# raw/100 is USD:
-#   type 2 USD_PER_LOT     -> raw/100 USD per lot, lot = lot_size/100 base units
-#   type 3 PCT_OF_VALUE    -> raw/100 USD per $100,000 of USD notional
-#   type 1 USD_PER_MILLION -> raw/100 USD per $1,000,000 of USD notional
-# Both type-3 rows were solved against real fills and agree to 2%:
-#   XAG raw 100, 50 oz @ ~$62.5 = $3,125 notional -> $0.031 (broker showed 0.03)
-#   BTC raw 3000, 0.01 BTC @ ~$64,700 = $647 notional -> $0.194 (broker showed 0.19)
-# FX type-2 is exact on three fills: 0.05 lot -> $0.10, 0.02 -> $0.04, 0.14 -> $0.28.
-# minCommission is 0 on every symbol, so there is NO per-order floor to model.
-# WHEAT_USD is a live sleeve but is NOT on the broker's card (absent from
-# ctrader_symbols.json) — it appears in the UNCOSTED line at report time.
-CTRADER_COMMISSION = {
-    # FX, type 2, $2 per 100k base units per side
-    'AUD_USD': ('per_base_unit', 2e-5), 'EUR_GBP': ('per_base_unit', 2e-5),
-    'EUR_JPY': ('per_base_unit', 2e-5), 'EUR_USD': ('per_base_unit', 2e-5),
-    'GBP_JPY': ('per_base_unit', 2e-5), 'GBP_USD': ('per_base_unit', 2e-5),
-    'USD_CHF': ('per_base_unit', 2e-5), 'USD_JPY': ('per_base_unit', 2e-5),
-    # metals, type 3, $1 per 100k notional per side
-    'XAU_USD': ('pct_notional', 1e-5), 'XAG_USD': ('pct_notional', 1e-5),
-    'XCU_USD': ('pct_notional', 1e-5), 'XPT_USD': ('pct_notional', 1e-5),
-    'XPD_USD': ('pct_notional', 1e-5),
-    # crypto AND energy, type 3, $30 per 100k notional per side
-    'BTC_USD': ('pct_notional', 3e-4), 'ETH_USD': ('pct_notional', 3e-4),
-    'WTICO_USD': ('pct_notional', 3e-4), 'NATGAS_USD': ('pct_notional', 3e-4),
-    # cash indices, commission-free (raw 0)
-    'NAS100_USD': ('pct_notional', 0.0), 'DE30_EUR': ('pct_notional', 0.0),
-    'SPX500_USD': ('pct_notional', 0.0), 'AU200_AUD': ('pct_notional', 0.0),
-    'HK33_HKD': ('pct_notional', 0.0),
-    'NZD_USD': ('per_base_unit', 2e-5),
-}
-
-
-def _commission(instrument, units, price=1.0, quote_to_usd=1.0,
-                venue="oanda", sides=1):
-    """Per-SIDE commission in USD. `sides` counts the sides transacted (1 for an
-    entry or an exit, 2 for an in-bar roll-flat round trip).
-
-    `venue == "oanda"` returns the OANDA rate card unchanged: abs(units) *
-    get_commission(instrument). price/quote_to_usd/sides are ignored — the OANDA
-    path must not move.
-
-    `venue == "ctrader"` returns the cTrader broker card (CTRADER_COMMISSION):
-      per_base_unit -> abs(units) * rate * sides
-      pct_notional  -> abs(units) * price * quote_to_usd * rate * sides
-    Instruments absent from the table return 0.0; the reporting layer names them
-    so an uncosted sleeve is visible rather than silently free.
-    """
-    if venue == "oanda":
-        from pipeline_utils import get_commission
-        return abs(units) * get_commission(instrument)
-    entry = CTRADER_COMMISSION.get(instrument)
-    if entry is None:
-        return 0.0
-    kind, rate = entry
-    if kind == "per_base_unit":
-        return abs(units) * rate * sides
-    return abs(units) * price * quote_to_usd * rate * sides
-
-
-# ⚠ NOT EXECUTABLE — DO NOT PLAN AROUND THIS ARM. The seven .t listings are visible
-# on the account and size identically, but an ORDER ON A .t SYMBOL IS REJECTED
-# (user-confirmed 2026-08-11, already tested — do not re-test). So --tee-swap-free is
-# a COUNTERFACTUAL like --monday-reentry: it prices what swap-free WOULD be worth, it
-# does not describe anything reachable. The reachable substitute is the carry policy
-# (roll_flat / weekend_flat scopes) plus modest scaling.
-#
-# The seven listings, for reference only: BRENT.t(115) DAX40.t(116) EURUSD.t(110)
-# NAS100.t(114) WTI.t(111) XAGUSD.t(113) XAUUSD.t(112). Mapped to the book's
-# instrument ids. SPX500 has no .t, and BTC/ETH would need none (they trade seven
-# days and take no Friday triple).
-TEE_SWAP_FREE = {'BCO_USD', 'DE30_EUR', 'EUR_USD', 'NAS100_USD', 'WTICO_USD',
-                 'XAG_USD', 'XAU_USD'}
-
-
-def swap_charge(instrument, units, price, quote_to_usd, gap_days, crosses_rollover,
-                tee_swap_free=False, roll_flat="off", swap_pct_override=None):
-    """USD cost of carrying `units` from this bar's close to the next bar's.
-
-    `gap_days` is the CALENDAR gap to the sleeve's own next bar, which is what
-    makes the arithmetic come out without a weekday calendar: an ordinary
-    instrument is charged on weekdays only but takes a 3x Friday roll, and the
-    triple exactly compensates the two uncharged weekend days — so charge-days
-    equals gap-days on every bar. Only the seven-day instruments deviate.
-
-    `swap_pct_override` maps instrument -> fraction-of-notional/day for
-    historical replays where a per-unit card measured at CURRENT price is not
-    valid at a much older price (BTC at $500 in 2016 vs $80k in 2026).
-    """
-    if tee_swap_free and instrument in TEE_SWAP_FREE:
-        return 0.0
-    pct_override = (swap_pct_override or {}).get(instrument)
-    if pct_override is not None:
-        days = gap_days
-        if crosses_rollover and instrument in SWAP_SEVEN_DAY_PLUS_TRIPLE:
-            days += 2
-        return units * pct_override * price * quote_to_usd * days
-    rate = SWAP_PER_UNIT_DAY.get(instrument)
-    if rate is not None:
-        # Measured rates come off broker_swap.swap_usd, already in the ACCOUNT
-        # currency — converting again would double-apply the FX leg.
-        fx = 1.0
-    else:
-        pct = SWAP_PCT_NOTIONAL_DAY.get(instrument)
-        if pct is None:
-            return 0.0
-        rate = pct * price      # quote currency per unit
-        fx = quote_to_usd
-    days = gap_days
-    if crosses_rollover and instrument in SWAP_SEVEN_DAY_PLUS_TRIPLE:
-        days += 2
-    return units * rate * days * fx
+# _half_spread, _commission, and swap_charge live in `ctrader_costs.py`
+# and are imported at the top of this module.
 
 
 def atr(data, window):
@@ -1192,8 +794,7 @@ def report(result, sleeves, initial_equity, venue="oanda", skip_min_lot=False,
         print(f"Swap charged: ${paid:,.0f} ({paid / initial_equity * 100:+.2f}% of "
               f"start equity) — MEASURED rates, both sides pay")
         uncosted = sorted({s.instrument for s in sleeves
-                           if s.instrument not in SWAP_PER_UNIT_DAY
-                           and s.instrument not in SWAP_PCT_NOTIONAL_DAY})
+                           if not ctrader_costs.is_swap_costed(s.instrument)})
         proxied = sorted({s.instrument for s in sleeves
                           if s.instrument in SWAP_PCT_NOTIONAL_DAY})
         per_inst = {}
@@ -1224,7 +825,7 @@ def report(result, sleeves, initial_equity, venue="oanda", skip_min_lot=False,
             spec, held = _ct_spec(), {s.instrument for s in sleeves}
             gone = sorted(i for i in held if i not in spec)
             absent = sorted(i for i in held
-                            if i in spec and i not in CTRADER_COMMISSION)
+                            if i in spec and not ctrader_costs.is_commission_costed(i))
             if gone:
                 print(f"  NOT OFFERED on cTrader — 0 entries, weight allocated "
                       f"but dead: {', '.join(gone)}")

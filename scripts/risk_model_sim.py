@@ -667,14 +667,14 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
     # is: an unroutable sleeve takes zero entries, so it has no carry to miss and
     # naming it would bury the real gap in noise.
     held = {s.instrument for s in sleeves}
-    swap_costed = set(S.SWAP_PER_UNIT_DAY) | set(S.SWAP_PCT_NOTIONAL_DAY)
     if venue == "ctrader":
+        import ctrader_costs as _cc
         spec = S._ct_spec()
         summary["not_offered"] = sorted(i for i in held if i not in spec)
         summary["uncosted_commission"] = sorted(
-            i for i in held if i in spec and i not in S.CTRADER_COMMISSION)
+            i for i in held if i in spec and not _cc.is_commission_costed(i))
         summary["uncosted_swap"] = sorted(
-            i for i in held if i in spec and i not in swap_costed)
+            i for i in held if i in spec and not _cc.is_swap_costed(i))
     else:
         summary["not_offered"] = []
         summary["uncosted_commission"] = []
