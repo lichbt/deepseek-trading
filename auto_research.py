@@ -2852,7 +2852,7 @@ CODEGEN_BATCH_CONCURRENCY = max(1, int(os.getenv('CODEGEN_BATCH_CONCURRENCY', '3
 # DIRECT_CODEGEN=1 so pass-rate parity can be verified before retiring 2-stage.
 DIRECT_CODEGEN = os.getenv('DIRECT_CODEGEN', '0').strip().lower() in (
     '1', 'true', 'yes', 'on')
-DIRECT_BATCH_SIZE = max(1, int(os.getenv('DIRECT_BATCH_SIZE', '11')))
+DIRECT_BATCH_SIZE = max(1, int(os.getenv('DIRECT_BATCH_SIZE', '6')))
 _CODE_BATCH_HEADER = (
     "You are a quantitative trading strategy coder. You will receive N independent "
     "STRATEGY SPECs delimited by '### SPEC k'. For EVERY spec, in order, output:\n"
@@ -5619,10 +5619,110 @@ def _validate_param_grid_shape(param_grid: dict) -> Optional[str]:
     return None
 
 
+def _prune_dead_param_values(param_grid: dict, combo_counts: list,
+                             min_signals: int = 5,
+                             min_combos: int = 4):
+    """Deterministically drop dead parameter values from a fully-probed grid.
+
+    When a grid fails the majority check solely because one or more tight
+    threshold values never fire (e.g. 9 of 27 combos clear >=5 signals while
+    the remaining 18 are dead), pruning those dead values recovers the active
+    sub-grid at zero LLM token cost while preserving the anti-degenerate floor:
+    the pruned grid must retain every parameter key, >= `min_combos` combos,
+    and a majority of those remaining combos clearing `min_signals`.
+
+    Returns `(pruned_grid, cleared_count, total_count)` or `None` if no valid
+    sub-grid exists.
+    """
+    if not param_grid or not combo_counts:
+        return None
+    cur_grid = {
+        k: (list(v) if isinstance(v, list) else [v])
+        for k, v in param_grid.items()
+    }
+    keys = list(cur_grid.keys())
+
+    def _subset(grid):
+        return [
+            (p, c) for p, c in combo_counts
+            if all(p[k] in grid[k] for k in keys)
+        ]
+
+    def _cleared(sub):
+        return sum(1 for _, c in sub if c >= min_signals)
+
+    sub = _subset(cur_grid)
+    if len(sub) < min_combos or _cleared(sub) < min_combos:
+        return None
+
+    # Pass 1: drop values that clear 0 combos across the current sub-grid.
+    # Because dead values contribute 0 to _cleared(sub) >= min_combos, dropping
+    # them always preserves len(cand_sub) >= _cleared(sub) >= min_combos.
+    changed = True
+    while changed:
+        changed = False
+        for k in keys:
+            if len(cur_grid[k]) <= 1:
+                continue
+            dead_vals = [
+                v for v in cur_grid[k]
+                if not any(c >= min_signals for p, c in sub if p[k] == v)
+            ]
+            if not dead_vals or len(dead_vals) >= len(cur_grid[k]):
+                continue
+            cand_grid = dict(cur_grid)
+            cand_grid[k] = [v for v in cur_grid[k] if v not in dead_vals]
+            cand_sub = _subset(cand_grid)
+            if len(cand_sub) >= min_combos and _cleared(cand_sub) >= min_combos:
+                cur_grid = cand_grid
+                sub = cand_sub
+                changed = True
+
+    cl = _cleared(sub)
+    if len(sub) >= min_combos and cl >= min_combos and cl * 2 >= len(sub):
+        return cur_grid, cl, len(sub)
+
+    # Pass 2: greedily trim the single value dragging clear-rate below 50%
+    # until a majority of >= min_combos clears (with >= min_combos active).
+    while len(sub) > min_combos:
+        cur_rate = _cleared(sub) / len(sub)
+        best_choice = None  # (new_rate, new_len, cand_grid, cand_sub)
+        for k in keys:
+            if len(cur_grid[k]) <= 1:
+                continue
+            for v in cur_grid[k]:
+                v_rows = [c for p, c in sub if p[k] == v]
+                if not v_rows:
+                    continue
+                v_clear = sum(1 for c in v_rows if c >= min_signals)
+                if v_clear * 2 >= len(v_rows):
+                    continue  # value itself already clears majority; keep it
+                cand_grid = dict(cur_grid)
+                cand_grid[k] = [x for x in cur_grid[k] if x != v]
+                cand_sub = _subset(cand_grid)
+                if len(cand_sub) < min_combos or _cleared(cand_sub) < min_combos:
+                    continue
+                new_rate = _cleared(cand_sub) / len(cand_sub)
+                if new_rate <= cur_rate:
+                    continue
+                key = (new_rate, len(cand_sub))
+                if best_choice is None or key > (best_choice[0], best_choice[1]):
+                    best_choice = (new_rate, len(cand_sub), cand_grid, cand_sub)
+        if best_choice is None:
+            break
+        _, _, cur_grid, sub = best_choice
+        cl = _cleared(sub)
+        if cl >= min_combos and cl * 2 >= len(sub):
+            return cur_grid, cl, len(sub)
+
+    return None
+
+
 def _validate_basic_signals(code: str, param_grid: dict, min_signals: int = 5,
                             instrument: str = 'EUR_USD', timeframe: str = 'D',
                             archetype: str = 'standard',
-                            instrument2: Optional[str] = None) -> Optional[str]:
+                            instrument2: Optional[str] = None,
+                            prune_grid: bool = False) -> Optional[str]:
     """
     Validate that a strategy generates enough signals on real data.
     Quick sanity check: try first param combo on recent data.
@@ -5710,17 +5810,20 @@ def _validate_basic_signals(code: str, param_grid: dict, min_signals: int = 5,
     from itertools import product as _product
     keys = list(param_grid.keys())
     values = [param_grid[k] if isinstance(param_grid[k], list) else [param_grid[k]] for k in keys]
-    all_combos = [dict(zip(keys, combo)) for combo in _product(*values)]
-    all_combos = all_combos[:30]  # cap at 30 to keep check fast
+    full_combos = [dict(zip(keys, combo)) for combo in _product(*values)]
+    fully_probed = len(full_combos) <= 30
+    all_combos = full_combos[:30]  # cap at 30 to keep check fast
 
     cleared = 0
     best_count = 0
     last_error = None
+    combo_counts = []
     for params in all_combos:
         try:
             with pu._strategy_timeout():
                 signals = fn(df, params)
             count = int((signals != 0).sum())
+            combo_counts.append((params, count))
             if count > best_count:
                 best_count = count
             if count >= min_signals:
@@ -5731,11 +5834,23 @@ def _validate_basic_signals(code: str, param_grid: dict, min_signals: int = 5,
             # strategy or misfile the timeout as a low-signal failure.
             return f'runtime error: TimeoutError: {e}'
         except Exception as e:
+            combo_counts.append((params, 0))
             last_error = f'runtime error: {type(e).__name__}: {e}'
             continue
 
     if cleared * 2 >= len(all_combos):
         return None  # a majority of the grid is tradable — accept
+    if prune_grid and fully_probed and cleared > 0:
+        pruned = _prune_dead_param_values(param_grid, combo_counts,
+                                          min_signals=min_signals, min_combos=4)
+        if pruned is not None:
+            pruned_grid, p_cleared, p_total = pruned
+            orig_total = len(all_combos)
+            param_grid.clear()
+            param_grid.update(pruned_grid)
+            print(f"  ↳ pruned dead param_grid values: {orig_total} → {p_total} combos "
+                  f"({p_cleared}/{p_total} cleared ≥{min_signals} signals)", flush=True)
+            return None
     if best_count == 0 and last_error:
         return last_error
     return (f'only {cleared} of {len(all_combos)} param combos reached {min_signals} '
@@ -8087,6 +8202,7 @@ THESIS (DO NOT CHANGE):
                     instrument=instrument, timeframe=tf,
                     archetype=candidate['archetype'],
                     instrument2=candidate.get('instrument2'),
+                    prune_grid=True,
                 )
                 if sig_err:
                     if not SIGNAL_RETRY_ENABLED:
@@ -8181,6 +8297,7 @@ MANDATORY FIX:
                             instrument=instrument, timeframe=tf,
                             archetype=candidate.get('archetype', 'standard'),
                             instrument2=candidate.get('instrument2'),
+                            prune_grid=True,
                         )
                         if sig_err2:
                             print(f"  ✗ Signal retry still failed: {sig_err2}")
