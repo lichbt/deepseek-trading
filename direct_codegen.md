@@ -19,16 +19,16 @@ DESIGN RULES:
 - Use the slot's `STRUCTURE[...]` stats: do NOT fade strong trending series (`ac1 > 0` / high ER) and do NOT trend-follow choppy low-ER series; lean on measured vol clustering, skew, or calendar effects.
 - Single timeframe only: approximate higher-TF context with longer rolling windows (e.g. 200D ≈ 40W).
 - Vary entry primitives across items in the chunk; do not repeat Donchian/channel breakouts for >25% of items.
-- Signal density: loosest param combo MUST fire >=15–30 signals/year. Put the LOOSEST value FIRST in every `param_grid` list. Never AND more than 2 simultaneous entry conditions (a regime gate counts as one).
+- Signal density & WF coverage: loosest param combo MUST fire >=15–30 signals/year across EVERY year (at least 3 of 5 walk-forward windows — keep loosest quantile <=0.70, especially on GAP/CALENDAR/ASSET). Put the LOOSEST value FIRST in every `param_grid` list. Never AND more than 2 simultaneous entry conditions (a regime gate counts as one).
 - Mechanism exit: exit MUST read the entry's own quantity (indicator cross, level reclaimed, spread reverted, ATR stop); a bare bar count alone is invalid (a bar count is allowed only as a secondary timeout beside a mechanism exit).
-- `param_grid`: sweep 3–4 meaningful parameters with 3–4 values each (target 27–64 combinations; hard cap <=4 keys and <=200 combos). Do NOT emit tiny <=8-combo grids; every listed parameter MUST be read via `params[...]` inside `generate_signals`.
+- `param_grid`: use 3 meaningful parameters with 3 values each (27 combos) or 3 params with 3–4 values (27–48 combos; hard cap <=4 keys and <=200 combos — NEVER 4 params × 4 values, which is 256 > 200). Do NOT emit tiny <=8-combo grids; every listed parameter MUST be read via `params[...]` inside `generate_signals`.
 
 CONCISE CODE CONTRACT (strict):
 - ZERO comments, ZERO docstrings, ZERO dead code or unused variables. Keep `generate_signals` tight and vectorized.
 - Use ONLY `pandas` and `numpy` (no `ta`/`talib`). Return a `pd.Series` of `int` in `{-1, 0, 1}` aligned to `df.index`.
 - Compute ALL indicators vectorized on `pd.Series` first; NEVER call `.rolling().apply()` or `.iloc[i]` inside a loop.
 - Position builder: prefer vectorized masks/ffill for stateless holds; for conditional exits or stops, extract `.to_numpy()` once and run ONE causal `for i in range(n):` pass writing `pos[i]` from bar `i` state only.
-- STRICT CAUSALITY (auto-tested by truncation): NEVER use `.shift(-k)`, NEVER retroactively edit earlier `pos[]`, NEVER forward-scan inside a loop.
+- STRICT CAUSALITY (auto-tested by truncation): NEVER use `.shift(-k)`, NEVER retroactively edit earlier `pos[]`, NEVER forward-scan inside a loop, and NEVER call full-series `.quantile()`, `.median()`, `.mean()`, or `.std()` — all thresholds/normalizers MUST use `.rolling(w)`.
 - Wrap every Series comparison in parentheses before `&`/`|` (never Python `and`/`or` on Series). Write crosses explicitly: `(a > b) & (a.shift(1) <= b.shift(1))`. Guard every division with `.replace(0, np.nan)`.
 - Calendar dates: use injected columns or `pd.to_datetime(df['date']).dt`, NEVER `df.index.dayofweek`.
 - Lint-clean (ruff F/E9): define every variable before use; `df` and `params` are passed in; `pd`/`np` are available.
