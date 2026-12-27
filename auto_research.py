@@ -2717,12 +2717,65 @@ _CODE_SYSTEM_PROMPT = (
 )
 
 
-def _parse_instrument2(val: Any) -> Optional[str]:
-    """Return cleaned OANDA second-leg symbol string, or None for null/placeholder values."""
+_INSTRUMENT2_ALIASES = {
+    'WTI_USD': 'WTICO_USD',
+    'CL_USD': 'WTICO_USD',
+    'XTI_USD': 'WTICO_USD',
+    'BRENT_USD': 'BCO_USD',
+    'XBR_USD': 'BCO_USD',
+    'NG_USD': 'NATGAS_USD',
+    'XNG_USD': 'NATGAS_USD',
+    'HK50_USD': 'HK33_HKD',
+    'HK50_HKD': 'HK33_HKD',
+    'ZW_USD': 'WHEAT_USD',
+    'WEAT_USD': 'WHEAT_USD',
+    'ZC_USD': 'CORN_USD',
+    'ZS_USD': 'SOYBN_USD',
+    'JPY_USD': 'USD_JPY',
+    'CHF_USD': 'USD_CHF',
+    'CAD_USD': 'USD_CAD',
+    'CNH_USD': 'USD_CNH',
+    'HKD_USD': 'USD_HKD',
+}
+
+_VALID_OANDA_INSTRUMENTS = frozenset({
+    # FX majors & crosses
+    'EUR_USD', 'GBP_USD', 'USD_JPY', 'USD_CHF', 'USD_CAD', 'AUD_USD', 'NZD_USD',
+    'EUR_GBP', 'EUR_JPY', 'GBP_JPY', 'EUR_CHF', 'GBP_CHF', 'AUD_JPY', 'NZD_JPY',
+    'CAD_JPY', 'CHF_JPY', 'AUD_NZD', 'EUR_AUD', 'GBP_AUD', 'EUR_CAD', 'GBP_CAD',
+    'AUD_CAD', 'NZD_CAD', 'EUR_NZD', 'GBP_NZD', 'AUD_CHF', 'NZD_CHF', 'CAD_CHF',
+    'USD_CNH', 'USD_HKD', 'USD_SGD', 'USD_MXN', 'USD_ZAR', 'USD_NOK', 'USD_SEK',
+    # Metals, energy, ags
+    'XAU_USD', 'XAG_USD', 'XCU_USD', 'XPT_USD', 'XPD_USD',
+    'WTICO_USD', 'BCO_USD', 'NATGAS_USD',
+    'CORN_USD', 'SOYBN_USD', 'WHEAT_USD', 'SUGAR_USD',
+    # Crypto
+    'BTC_USD', 'ETH_USD', 'LTC_USD', 'BCH_USD',
+    # Indices & bonds
+    'SPX500_USD', 'NAS100_USD', 'US30_USD', 'US2000_USD',
+    'DE30_EUR', 'UK100_GBP', 'FR40_EUR', 'EU50_EUR',
+    'JP225_USD', 'JP225Y_JPY', 'AU200_AUD', 'HK33_HKD', 'CN50_USD', 'SG30_SGD',
+    'USB02Y_USD', 'USB05Y_USD', 'USB10Y_USD', 'USB30Y_USD',
+})
+
+
+def _parse_instrument2(val: Any, primary: Optional[str] = None) -> Optional[str]:
+    """Return a valid OANDA second-leg symbol, or None for null/invalid/self values.
+
+    Common LLM hallucinations (e.g. WTI_USD, CL_USD, BRENT_USD, HK50_USD, ZW_USD,
+    JPY_USD, NG_USD) are mapped to their real OANDA equivalents; unrecognised
+    symbols (e.g. DXY_USD, NZ200_AUD) and self-pairs return None so callers fall
+    back to `_infer_instrument2`.
+    """
     if not isinstance(val, str):
         return None
-    cleaned = val.strip()
-    if not cleaned or cleaned.lower() in ('none', 'null', 'n/a'):
+    cleaned = val.strip().upper()
+    if not cleaned or cleaned in ('NONE', 'NULL', 'N/A'):
+        return None
+    cleaned = _INSTRUMENT2_ALIASES.get(cleaned, cleaned)
+    if cleaned not in _VALID_OANDA_INSTRUMENTS:
+        return None
+    if primary and cleaned == primary.strip().upper():
         return None
     return cleaned
 
@@ -5506,7 +5559,7 @@ def _infer_archetype(code: str, declared: str = 'standard',
 
 
 def _reconcile_pair_metadata(candidate: dict) -> str:
-    """Infer archetype from candidate code and drop phantom pair instrument2."""
+    """Infer archetype from candidate code and drop phantom/invalid pair instrument2."""
     arch = _infer_archetype(
         candidate.get('code', ''),
         candidate.get('archetype', 'standard'),
@@ -5517,6 +5570,16 @@ def _reconcile_pair_metadata(candidate: dict) -> str:
         dropped = candidate.pop('instrument2', None)
         print(f"  ↳ code uses no second leg — cleared phantom instrument2={dropped} "
               f"(archetype={arch})", flush=True)
+    elif arch == 'pair' and candidate.get('instrument2'):
+        raw_i2 = candidate.get('instrument2')
+        norm_i2 = _parse_instrument2(raw_i2, primary=candidate.get('instrument'))
+        if norm_i2 is None:
+            candidate.pop('instrument2', None)
+            print(f"  ↳ invalid/self instrument2={raw_i2} for {candidate.get('instrument')} "
+                  f"— cleared for fallback inference", flush=True)
+        elif norm_i2 != raw_i2:
+            candidate['instrument2'] = norm_i2
+            print(f"  ↳ normalized instrument2 {raw_i2} -> {norm_i2}", flush=True)
     return arch
 
 
@@ -7272,7 +7335,7 @@ class AutoResearcher:
                         instrument.lower().replace('_', ''), iteration)
                     candidate['instrument'] = instrument
                     candidate['rationale'] = rationale
-                    _thesis_instrument2 = _parse_instrument2(candidate.get('instrument2'))
+                    _thesis_instrument2 = _parse_instrument2(candidate.get('instrument2'), primary=instrument)
                     thesis_data = {'instrument': instrument, 'rationale': rationale,
                                    'timeframe': tf}
                     _static_rules = _get_direct_codegen_template()
@@ -7996,7 +8059,7 @@ THESIS (DO NOT CHANGE):
                 # so archetype=='pair' here means the code truly needs a second leg.
                 # Without instrument2 it always aborts at 'No valid data' — skip and
                 # regenerate instead of wasting a full validation.
-                if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2')):
+                if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2'), primary=instrument):
                     _i2 = _infer_instrument2(
                         (candidate.get('rationale', '') or '') + ' ' + (candidate.get('code', '') or ''),
                         instrument)
@@ -8096,7 +8159,7 @@ MANDATORY FIX:
                         # Re-infer archetype from the regenerated code (the loose
                         # retry doesn't ask for it; the code is authoritative).
                         _reconcile_pair_metadata(candidate)
-                        if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2')):
+                        if candidate['archetype'] == 'pair' and not _parse_instrument2(candidate.get('instrument2'), primary=instrument):
                             _i2_retry = _infer_instrument2(
                                 (candidate.get('rationale', '') or '') + ' ' + (candidate.get('code', '') or ''),
                                 instrument)

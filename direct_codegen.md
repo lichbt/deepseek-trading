@@ -11,7 +11,7 @@ def generate_signals(df, params):
 ```json
 {"rationale": "One concise sentence explaining WHY this edge exists.", "timeframe": "D", "archetype": "standard", "param_grid": {"lookback": [10, 20, 30], "entry_th": [0.8, 1.2, 1.6], "reg_th": [0.2, 0.35, 0.5]}}
 ```
-For `archetype: "pair"` strategies, also include `"instrument2": "XAG_USD"` (a valid OANDA symbol) in the JSON.
+For `archetype: "pair"` strategies, also include `"instrument2"` set to a VALID OANDA symbol different from the slot's instrument (valid symbols: `EUR_USD`, `GBP_USD`, `USD_JPY`, `USD_CHF`, `USD_CAD`, `AUD_USD`, `NZD_USD`, `EUR_GBP`, `EUR_JPY`, `GBP_JPY`, `XAU_USD`, `XAG_USD`, `XCU_USD`, `XPT_USD`, `XPD_USD`, `WTICO_USD`, `BCO_USD`, `NATGAS_USD`, `CORN_USD`, `WHEAT_USD`, `SOYBN_USD`, `BTC_USD`, `ETH_USD`, `LTC_USD`, `SPX500_USD`, `NAS100_USD`, `US30_USD`, `DE30_EUR`, `UK100_GBP`, `JP225_USD`, `AU200_AUD`, `HK33_HKD`, `CN50_USD` — NEVER futures/non-OANDA tickers like `WTI_USD`, `CL_USD`, `BRENT_USD`, `HK50_USD`, `ZW_USD`, `NG_USD`, `JPY_USD`, `DXY_USD`).
 No prose outside the blocks.
 
 DESIGN RULES:
