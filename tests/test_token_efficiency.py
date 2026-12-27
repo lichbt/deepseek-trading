@@ -347,7 +347,8 @@ class TestDirectBatchGeneration:
         for required in ('### ITEM k', 'generate_signals', 'param_grid',
                          'instrument2', 'close_leg2', 'us_real_yield',
                          'event_window', 'turn_of_month', 'ZERO comments',
-                         '27–64 combinations'):
+                         '27–48 combos', 'NEVER 4 params × 4 values',
+                         '.rolling(w)'):
             assert required in tmpl, f'missing {required!r} in direct_codegen.md'
 
     def test_code_candidate_from_pair_extracts_optional_rationale_and_timeframe(self):
