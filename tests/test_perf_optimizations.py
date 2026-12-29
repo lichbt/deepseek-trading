@@ -421,3 +421,112 @@ class TestWalkForwardEarlyAbort:
         assert wf_early['windows_with_edge'] == wf_full['windows_with_edge']
 
 
+class TestEvaluateLiveCostAndCache:
+    @pytest.mark.parametrize('instrument,tf', [
+        ('EUR_USD', 'D'),
+        ('NAS100_USD', 'D'),
+        ('WTICO_USD', 'D'),
+        ('EUR_JPY', 'H4'),
+        ('BTC_USD', 'D'),
+    ])
+    def test_vectorized_live_cost_net_matches_scalar_reference(self, instrument, tf, monkeypatch):
+        import evaluate_strategy as E
+        import oanda_book_simulator as S
+
+        df = _ohlc_df(120, seed=31)
+        df = df.set_index(pd.DatetimeIndex(df['date']))
+        # Pin quote_to_usd so test is offline and deterministic
+        monkeypatch.setattr(
+            S, '_add_quote_to_usd',
+            lambda data, inst, s, e, g: data.assign(quote_to_usd=1.0 if inst.endswith('_USD') else 0.01),
+        )
+        E._Q2U_CACHE.clear()
+
+        rng = np.random.default_rng(77)
+        held = rng.choice([-1.0, 0.0, 1.0], size=len(df))
+        held[0] = 0.0
+        gross = pd.Series(rng.normal(0.0, 0.01, size=len(df) - 1))
+
+        got = E._live_cost_net(df, gross, held, instrument, tf, {})
+
+        # Scalar bar-by-bar reference calling S._half_spread / _commission / swap_charge
+        dates = df.index
+        prices = df['close'].to_numpy(dtype=float)
+        q = np.full(len(df), 1.0 if instrument.endswith('_USD') else 0.01)
+        ret = gross.to_numpy(dtype=float).copy()
+        pos = held.copy()
+        roll_spec, weekend_spec = S.live_carry_scopes()
+        roll = S.roll_flat_scope(roll_spec)
+        weekend = S.weekend_flat_scope(weekend_spec)
+        swaps = S.historical_swap_pct_override()
+        daily = tf == 'D'
+        bpd = pu._bars_per_day(tf)
+        if daily:
+            for i in range(1, len(df)):
+                if S._weekend_flat_applies(weekend, instrument) and dates[i].weekday() == 3 and pos[i] != 0 and i + 1 < len(df):
+                    pos[i + 1] = 0.0
+                    ret[i] = 0.0
+        ref = ret.copy()
+        for i in range(1, len(df)):
+            j = i - 1
+            p_prev, p_now = pos[i - 1], pos[i]
+            px, qq = prices[i], q[i]
+            notional = px * qq
+            side = (abs(S._half_spread(instrument, 1.0, px, qq)) + abs(S._commission(instrument, 1.0, px, qq, 'ctrader', 1))) / notional
+            if (p_prev == 0 and p_now != 0) or (p_prev != 0 and p_now == 0):
+                ref[j] -= side
+            elif p_prev != 0 and p_now != 0 and p_prev != p_now:
+                ref[j] -= 2.0 * side
+            elif p_prev != 0 and p_now != 0:
+                if roll is None or instrument in roll:
+                    ref[j] -= 2.0 * side
+                else:
+                    gap = max(1, int((dates[i + 1] - dates[i]).days)) if (daily and i + 1 < len(df)) else (1 if daily else 1.0 / bpd)
+                    cost = S.swap_charge(instrument, 1.0, px, qq, gap, daily and gap >= 3, False, swap_pct_override=swaps)
+                    ref[j] += cost / notional
+
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=0.0, atol=1e-14)
+
+    def test_book_corr_disk_cache_hits_and_invalidates(self, tmp_path, monkeypatch):
+        import evaluate_strategy as E
+        import oanda_book_simulator as S
+
+        monkeypatch.setattr(E, '_EVAL_BOOK_CACHE_DIR', tmp_path)
+        monkeypatch.setattr(S, '_add_quote_to_usd', lambda data, *a, **k: data.assign(quote_to_usd=1.0))
+        E._Q2U_CACHE.clear()
+
+        df = _ohlc_df(80, seed=9)
+        df = df.set_index(pd.DatetimeIndex(df['date']))
+        builds = []
+        monkeypatch.setattr(E, 'build_data', lambda st, start=E.FULL_START, end=E.FULL_END: (builds.append(st['id']), df)[1])
+
+        bst = {
+            'id': 'eurusd_cache_test_i1',
+            'inst': 'EUR_USD',
+            'tf': 'D',
+            'arch': 'standard',
+            'instrument2': None,
+            'code': 'import pandas as pd\ndef generate_signals(df, params):\n    return pd.Series(1, index=df.index)\n',
+            'params': {'lb': 5, 'stop_mult': 2.0},
+        }
+        sig1, net1 = E._get_live_sleeve_series(bst, start='2020-01-01', end='2020-05-01')
+        assert len(builds) == 1
+
+        # Second call hits disk cache (no build_data call)
+        sig2, net2 = E._get_live_sleeve_series(bst, start='2020-01-01', end='2020-05-01')
+        assert len(builds) == 1
+        pd.testing.assert_series_equal(sig1, sig2)
+        pd.testing.assert_series_equal(net1, net2)
+
+        # Changing params invalidates cache
+        bst2 = dict(bst, params={'lb': 10, 'stop_mult': 2.0})
+        E._get_live_sleeve_series(bst2, start='2020-01-01', end='2020-05-01')
+        assert len(builds) == 2
+
+        # EVAL_BOOK_CACHE=0 bypasses cache
+        monkeypatch.setenv('EVAL_BOOK_CACHE', '0')
+        E._get_live_sleeve_series(bst, start='2020-01-01', end='2020-05-01')
+        assert len(builds) == 3
+
+
+

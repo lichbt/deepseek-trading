@@ -241,7 +241,40 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
             if s.sid in weight_scale_override:
                 s.weight_scale = weight_scale_override[s.sid]
 
-    timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
+    ts_start = pd.Timestamp(start)
+    ts_end = pd.Timestamp(end)
+
+    # Pre-index each sleeve's dates and extract contiguous numpy arrays once
+    # before the bar loop (eliminates O(T*S*T) set(frame.date) rebuilds, boolean
+    # date scans, and .iloc row extraction on every bar).
+    sleeve_order = sorted(sleeves, key=lambda s: s.sid)
+    bar_map = {}
+    s_meta = {}
+    for s in sleeve_order:
+        dates_list = s.frame["date"].tolist()
+        n_bars = len(dates_list)
+        seen_ts = set()
+        for pos, d in enumerate(dates_list):
+            if d in seen_ts:
+                continue
+            seen_ts.add(d)
+            if d <= ts_end:
+                bar_map.setdefault(d, []).append((s, pos))
+        s_meta[id(s)] = (
+            dates_list,
+            n_bars,
+            s.frame["open"].to_numpy(dtype=float, copy=False),
+            s.frame["high"].to_numpy(dtype=float, copy=False),
+            s.frame["low"].to_numpy(dtype=float, copy=False),
+            s.frame["close"].to_numpy(dtype=float, copy=False),
+            s.signal.to_numpy(copy=False),
+            s.atr.to_numpy(dtype=float, copy=False),
+            s.quote_to_usd.to_numpy(dtype=float, copy=False) if s.quote_to_usd is not None else None,
+            weekend_flat != "off" and S._weekend_flat_applies(weekend_flat, s.instrument),
+            roll_flat != "off" and charge_swap and S._roll_flat_applies(roll_flat, s.instrument),
+        )
+
+    timestamps = sorted(bar_map)
     equity = float(initial_equity)
     realized_balance = float(initial_equity)
     step_start = float(initial_equity)
@@ -255,10 +288,8 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
     day_index = 0
 
     for ts in timestamps:
-        if ts > pd.Timestamp(end):
-            continue
-        in_evaluation = ts >= pd.Timestamp(start)
-        bar_sleeves = [s for s in sleeves if ts in set(s.frame.date)]
+        in_evaluation = ts >= ts_start
+        bar_entries = bar_map[ts]
         pre_equity = equity
         pre_balance = realized_balance
         # The5ers daily base: max(realized balance, equity) at midnight roll.
@@ -268,6 +299,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
         adverse = []
         bar_pnl = {}
         directions = {s.sid: s.direction for s in sleeves}
+        is_thursday = ts.weekday() == 3
         # Snapshot bar-open open risk-to-stop BEFORE any sleeve simulates bar i,
         # eliminating intrabar look-ahead (alphabetically earlier sleeves' EOD
         # marks or intraday stop-outs cannot leak into later sleeves' open checks).
@@ -284,16 +316,19 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
             day_low=pre_equity, step=step, best_day_profit=best_day_profit,
             peak_equity=acct_peak)
 
-        for sleeve in sorted(bar_sleeves, key=lambda s: s.sid):
-            i = int(sleeve.frame.index[sleeve.frame.date == ts][0])
+        for sleeve, i in bar_entries:
             if i == 0:
                 continue
-            row, prev = sleeve.frame.iloc[i], sleeve.frame.iloc[i - 1]
-            q2u_open = (float(sleeve.quote_to_usd.iloc[i - 1])
-                        if sleeve.quote_to_usd is not None else 1.0)
-            q2u_close = (float(sleeve.quote_to_usd.iloc[i])
-                         if sleeve.quote_to_usd is not None else 1.0)
-            sleeve.mark = float(row.close)
+            (dates_list, n_bars, open_arr, high_arr, low_arr, close_arr,
+             sig_arr, atr_arr, q2u_arr, wf_ok, rf_ok) = s_meta[id(sleeve)]
+            row_open = float(open_arr[i])
+            row_high = float(high_arr[i])
+            row_low = float(low_arr[i])
+            row_close = float(close_arr[i])
+            prev_close = float(close_arr[i - 1])
+            q2u_open = float(q2u_arr[i - 1]) if q2u_arr is not None else 1.0
+            q2u_close = float(q2u_arr[i]) if q2u_arr is not None else 1.0
+            sleeve.mark = row_close
             sleeve.markq = q2u_close
 
             if i % S.KELLY_RECOMPUTE == 0:
@@ -314,30 +349,30 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
 
             # Execute bar i-1 signal flips at bar i OPEN, BEFORE simulating bar i's
             # intrabar adverse excursion, stop check, and close mark.
-            bar_ref = float(prev.close)
+            bar_ref = prev_close
             open_net = 0.0
             c_entry = 0.0
             intrabar_adv = 0.0
             c_stop = 0.0
             had_exposure = bool(sleeve.direction)
-            target = int(sleeve.signal.iloc[i - 1])
+            target = int(sig_arr[i - 1])
             prev_target_before = sleeve.prev_target
             flipped = prev_target_before is None or target != prev_target_before
             if flipped and target != sleeve.direction:
                 if sleeve.direction:
-                    gap_move = sleeve.direction * (float(row.open) - float(prev.close)) * sleeve.units * q2u_open
+                    gap_move = sleeve.direction * (row_open - prev_close) * sleeve.units * q2u_open
                     pnl += gap_move
                     sleeve.pnl += gap_move
                     bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + gap_move
                     open_net += gap_move
                     c_exit = 0.0
                     sleeve.closed_returns.append(
-                        sleeve.direction * (float(row.open) - sleeve.entry) / sleeve.entry)
+                        sleeve.direction * (row_open - sleeve.entry) / sleeve.entry)
                     if charge_spread:
                         sp = -S._half_spread(sleeve.instrument, sleeve.units,
-                                             float(row.open), q2u_open)
+                                             row_open, q2u_open)
                         cm = -S._commission(sleeve.instrument, sleeve.units,
-                                            float(row.open), q2u_open, venue, 1)
+                                            row_open, q2u_open, venue, 1)
                         c_exit = sp + cm
                         pnl += c_exit; sleeve.pnl += c_exit
                         bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c_exit
@@ -353,7 +388,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                 if target:
                     corr = 0.5 if any(directions.get(p) == target
                                       for p in sleeve.peers) else 1.0
-                    atr_value = sleeve.atr.iloc[i - 1]
+                    atr_value = float(atr_arr[i - 1])
                     fraction = M.size_fraction(
                         state, cfg, weight_scale=sleeve.weight_scale,
                         corr_scale=corr, kelly=sleeve.kelly, decay=sleeve.decay)
@@ -362,12 +397,12 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                         sleeve.instrument, cfg, venue, skip_min_lot)
                     carried = getattr(sleeve, 'wf_carry', None)
                     wf_stopped = False
-                    cand_entry = float(row.open)
+                    cand_entry = row_open
                     cand_stop = cand_entry - target * sleeve.stop_mult * atr_value
                     if carried and carried[3] == target:
                         c_stop_px, c_entry_px, c_units, _ = carried
-                        if ((target > 0 and row.open <= c_stop_px)
-                                or (target < 0 and row.open >= c_stop_px)):
+                        if ((target > 0 and row_open <= c_stop_px)
+                                or (target < 0 and row_open >= c_stop_px)):
                             sleeve.wf_carry = None
                             wf_stopped = True
                         else:
@@ -378,7 +413,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                         # Check admit_open on ACTUAL rounded-unit risk-to-stop
                         # against bar-open risk snapshot (strictly causal).
                         actual_stop_risk = (
-                            max(0.0, target * (float(row.open) - cand_stop))
+                            max(0.0, target * (row_open - cand_stop))
                             * units * q2u_open / max(pre_equity, 1e-9)
                         )
                         open_risk_frac = sum(bar_open_risk_usd.values()) / max(pre_equity, 1e-9)
@@ -393,13 +428,13 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                             sleeve.entry, sleeve.stop = cand_entry, cand_stop
                             sleeve.unrealized = 0.0
                             sleeve.entries += 1
-                            bar_ref = float(row.open)
+                            bar_ref = row_open
                             had_exposure = True
                             if charge_spread:
                                 sp = -S._half_spread(sleeve.instrument, units,
-                                                     float(row.open), q2u_open)
+                                                     row_open, q2u_open)
                                 cm = -S._commission(sleeve.instrument, units,
-                                                    float(row.open), q2u_open, venue, 1)
+                                                    row_open, q2u_open, venue, 1)
                                 c = sp + cm
                                 pnl += c; sleeve.pnl += c
                                 bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c
@@ -422,20 +457,20 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                 # Adverse excursion includes gap-through-stop (open past stop
                 # fills at open) and same-bar new entries (measured from bar_ref).
                 if sleeve.direction > 0:
-                    worst_px = max(float(row.low), min(float(row.open), float(sleeve.stop)))
+                    worst_px = max(row_low, min(row_open, float(sleeve.stop)))
                     adv = min(0.0, worst_px - bar_ref)
                 else:
-                    worst_px = min(float(row.high), max(float(row.open), float(sleeve.stop)))
+                    worst_px = min(row_high, max(row_open, float(sleeve.stop)))
                     adv = min(0.0, bar_ref - worst_px)
                 intrabar_adv = adv * sleeve.units * q2u_close
 
                 stopped = False
-                exit_price = float(row.close)
-                if sleeve.direction > 0 and row.low <= sleeve.stop:
-                    exit_price = min(float(row.open), float(sleeve.stop))
+                exit_price = row_close
+                if sleeve.direction > 0 and row_low <= sleeve.stop:
+                    exit_price = min(row_open, float(sleeve.stop))
                     stopped = True
-                elif sleeve.direction < 0 and row.high >= sleeve.stop:
-                    exit_price = max(float(row.open), float(sleeve.stop))
+                elif sleeve.direction < 0 and row_high >= sleeve.stop:
+                    exit_price = max(row_open, float(sleeve.stop))
                     stopped = True
                 move = sleeve.direction * (exit_price - bar_ref) * sleeve.units * q2u_close
                 pnl += move
@@ -474,20 +509,16 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
             # stamps a daily bar with its START and there is no Friday- or
             # Saturday-stamped bar), and prev_target is deliberately NOT touched,
             # so no Monday re-entry is taken on an unchanged signal.
-            nxt = (sleeve.frame.date.iloc[i + 1]
-                   if i + 1 < len(sleeve.frame) else None)
-            gap_days = int((nxt - ts).days) if nxt is not None else 0
-            if (weekend_flat != "off" and sleeve.direction and ts.weekday() == 3
-                    and S._weekend_flat_applies(weekend_flat,
-                                                 sleeve.instrument)):
+            gap_days = int((dates_list[i + 1] - ts).days) if i + 1 < n_bars else 0
+            if wf_ok and sleeve.direction and is_thursday:
                 sleeve.closed_returns.append(
-                    sleeve.direction * (row.close - sleeve.entry) / sleeve.entry)
+                    sleeve.direction * (row_close - sleeve.entry) / sleeve.entry)
                 c_wf = 0.0
                 if charge_spread:
                     sp = -S._half_spread(sleeve.instrument, sleeve.units,
-                                         float(row.close), sleeve.markq)
+                                         row_close, sleeve.markq)
                     cm = -S._commission(sleeve.instrument, sleeve.units,
-                                        float(row.close), sleeve.markq, venue, 1)
+                                        row_close, sleeve.markq, venue, 1)
                     c_wf = sp + cm
                     pnl += c_wf; sleeve.pnl += c_wf
                     bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c_wf
@@ -502,13 +533,11 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                 sleeve.units = sleeve.direction = 0
                 if monday_reentry:
                     sleeve.prev_target = 0
-            if (roll_flat != "off" and charge_swap and sleeve.direction
-                    and sleeve.units
-                    and S._roll_flat_applies(roll_flat, sleeve.instrument)):
+            if rf_ok and sleeve.direction and sleeve.units:
                 sp = -(2.0 * S._half_spread(sleeve.instrument, sleeve.units,
-                                            float(row.close), sleeve.markq))
+                                            row_close, sleeve.markq))
                 cm = -S._commission(sleeve.instrument, sleeve.units,
-                                    float(row.close), sleeve.markq, venue, 2)
+                                    row_close, sleeve.markq, venue, 2)
                 c = sp + cm
                 pnl += c; sleeve.pnl += c
                 bar_pnl[sleeve.sid] = bar_pnl.get(sleeve.sid, 0.0) + c
@@ -517,14 +546,14 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                     realized_delta += sleeve.unrealized + c
                     sleeve.unrealized = 0.0
                 if rf_reanchor:
-                    nxt_atr = (sleeve.atr.iloc[i] if i < len(sleeve.atr) else None)
+                    nxt_atr = float(atr_arr[i]) if i < len(atr_arr) else None
                     if nxt_atr and nxt_atr > 0:
-                        sleeve.entry = float(row.close)
+                        sleeve.entry = row_close
                         sleeve.stop = (sleeve.entry
                                        - sleeve.direction * sleeve.stop_mult * nxt_atr)
                         corr_r = 0.5 if any(directions.get(p) == sleeve.direction
                                             for p in sleeve.peers) else 1.0
-                        q2u_r = float(sleeve.quote_to_usd.iloc[i - 1])
+                        q2u_r = q2u_open
                         frac_r = M.size_fraction(
                             state, cfg, weight_scale=sleeve.weight_scale,
                             corr_scale=corr_r, kelly=sleeve.kelly, decay=sleeve.decay)
@@ -535,7 +564,7 @@ def run(cfg, sleeves_blob, start="2024-01-01", end="2026-08-07",
                             sleeve.units = u_r
             elif charge_swap and sleeve.direction and sleeve.units:
                 cost = S.swap_charge(sleeve.instrument, sleeve.units,
-                                     float(row.close), sleeve.markq,
+                                     row_close, sleeve.markq,
                                      gap_days, gap_days >= 3, tee_swap_free,
                                      swap_pct_override=swap_pct_override)
                 pnl += cost

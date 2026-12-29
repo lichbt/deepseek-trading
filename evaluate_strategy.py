@@ -20,7 +20,9 @@ Flags:
 """
 import argparse
 import ast
+import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -85,6 +87,86 @@ def load(sid, c):
 
 
 _CANDLE_CACHE = {}
+_Q2U_CACHE = {}
+_EVAL_BOOK_CACHE_DIR = ROOT / '.cache' / 'eval_book'
+
+
+def _cost_model_fingerprint() -> str:
+    """Short content hash of cost/carry inputs so disk-cached live-book series
+    auto-invalidate whenever carry scopes, cost tables, or cost logic change."""
+    import oanda_book_simulator as S
+    h = hashlib.sha256()
+    roll_spec, weekend_spec = S.live_carry_scopes()
+    swaps = S.historical_swap_pct_override()
+    h.update(f'{roll_spec}|{weekend_spec}|{sorted((swaps or {}).items())}'.encode())
+    for name in ('ctrader_costs.py', 'pipeline_utils.py', 'evaluate_strategy.py'):
+        p = ROOT / name
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def _get_live_sleeve_series(bst, start=FULL_START, end=FULL_END):
+    """Return `(sig, net)` for a live-book sleeve, cached on disk per day & code/cost hash.
+
+    Avoids reconstructing all 37 live sleeves from scratch on every `--book-corr`
+    evaluation while invalidating automatically on any code, best_params, date,
+    or cost-model change. Set `EVAL_BOOK_CACHE=0` to disable.
+    """
+    use_cache = os.environ.get('EVAL_BOOK_CACHE', '1').lower() not in ('0', 'false', 'off')
+    cache_path = None
+    if use_cache:
+        key_src = json.dumps({
+            'id': bst['id'],
+            'code': bst['code'],
+            'params': bst['params'],
+            'tf': bst['tf'],
+            'arch': bst['arch'],
+            'inst2': bst['instrument2'],
+            'start': start,
+            'end': end,
+            'cost': _cost_model_fingerprint(),
+        }, sort_keys=True, default=str)
+        digest = hashlib.sha256(key_src.encode()).hexdigest()[:16]
+        safe_sid = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(bst['id']))[:48]
+        cache_path = _EVAL_BOOK_CACHE_DIR / f'{safe_sid}_{digest}.npz'
+        if cache_path.is_file():
+            try:
+                with np.load(cache_path, allow_pickle=False) as z:
+                    idx_name = str(z['idx_name'].item()) if 'idx_name' in z else ''
+                    idx = pd.DatetimeIndex(z['dates'], name=(idx_name or None))
+                    tz_name = str(z['tz'].item()) if 'tz' in z else ''
+                    if tz_name:
+                        idx = idx.tz_localize('UTC').tz_convert(tz_name)
+                    return pd.Series(z['sig'], index=idx), pd.Series(z['net'], index=idx)
+            except Exception:
+                pass
+
+    bdf = build_data(bst, start=start, end=end)
+    bsig = signal(bst, bdf)
+    bnet = net_returns(bst, bdf, bsig)
+
+    if cache_path is not None and isinstance(bsig.index, pd.DatetimeIndex):
+        try:
+            _EVAL_BOOK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_name(f'{cache_path.stem}.tmp.{os.getpid()}.npz')
+            tz_name = str(bsig.index.tz) if bsig.index.tz is not None else ''
+            dates_arr = (
+                bsig.index.tz_convert('UTC').tz_localize(None).to_numpy()
+                if bsig.index.tz is not None else bsig.index.to_numpy()
+            )
+            np.savez(
+                tmp,
+                dates=dates_arr,
+                tz=np.array(tz_name),
+                idx_name=np.array(str(bsig.index.name or '')),
+                sig=bsig.to_numpy(copy=False),
+                net=bnet.to_numpy(dtype=np.float64, copy=False),
+            )
+            os.replace(tmp, cache_path)
+        except Exception:
+            pass
+    return bsig, bnet
 
 
 def build_data(st, start=FULL_START, end=FULL_END):
@@ -119,6 +201,7 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
     weekend-flat close/reopen on the live scope, measured swap on everything
     else, and fraction-of-notional crypto carry over history.
     """
+    import ctrader_costs as cc
     import oanda_book_simulator as S
     import pipeline_utils as pu
 
@@ -132,16 +215,19 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
     else:
         dates = pd.date_range('1970-01-01', periods=n, freq='D')
     prices = df['close'].to_numpy(dtype=float)
-    q = np.ones(n)
-    try:
-        data = df.reset_index(drop=True).copy()
-        data['date'] = dates if 'date' not in data.columns else pd.to_datetime(data['date'])
-        data = S._add_quote_to_usd(
-            data, instrument, dates[0].strftime('%Y-%m-%d'),
-            dates[-1].strftime('%Y-%m-%d'), tf or 'D')
-        q = data['quote_to_usd'].to_numpy(dtype=float)
-    except Exception:
-        pass
+    q_key = (instrument, str(dates[0]), str(dates[-1]), tf or 'D', n)
+    q = _Q2U_CACHE.get(q_key)
+    if q is None:
+        q = np.ones(n, dtype=float)
+        try:
+            data = pd.DataFrame({'date': dates})
+            data = S._add_quote_to_usd(
+                data, instrument, dates[0].strftime('%Y-%m-%d'),
+                dates[-1].strftime('%Y-%m-%d'), tf or 'D')
+            q = data['quote_to_usd'].to_numpy(dtype=float, copy=True)
+        except Exception:
+            pass
+        _Q2U_CACHE[q_key] = q
 
     ret = np.asarray(gross, dtype=float).copy()
     pos = np.asarray(held, dtype=float).copy()
@@ -154,52 +240,96 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
 
     # Weekend-flat: close at Thursday-stamped Friday close, stay flat over the
     # Sunday bar, re-open after. Mirrors simulate's Friday branch.
-    if daily:
-        for i in range(1, n):
-            if (S._weekend_flat_applies(weekend, instrument) and
-                    dates[i].weekday() == 3 and pos[i] != 0 and i + 1 < n):
+    if daily and S._weekend_flat_applies(weekend, instrument):
+        thu_idx = np.flatnonzero(dates.day_of_week == 3)
+        for i in thu_idx:
+            if 1 <= i < n - 1 and pos[i] != 0:
                 pos[i + 1] = 0.0
                 ret[i] = 0.0
 
-    side_cache = {}
-    def _side(i):
-        if i in side_cache:
-            return side_cache[i]
-        price, qq = prices[i], (q[i] if np.isfinite(q[i]) and q[i] > 0 else 1.0)
-        if not np.isfinite(price) or price <= 0:
-            side_cache[i] = 0.0
-            return 0.0
-        notional = price * qq
-        sp = abs(S._half_spread(instrument, 1.0, price, qq)) / notional
-        cm = abs(S._commission(instrument, 1.0, price, qq, 'ctrader', 1)) / notional
-        side_cache[i] = sp + cm
-        return side_cache[i]
+    # Vectorized per-side spread + commission as a fraction of notional (bars 1..n-1)
+    px = prices[1:]
+    qq = np.where(np.isfinite(q[1:]) & (q[1:] > 0), q[1:], 1.0)
+    valid_px = np.isfinite(px) & (px > 0)
+    notional = np.where(valid_px, px * qq, 1.0)
+
+    ct_spread = pu.get_spread_pct(instrument)
+    if ct_spread is not None:
+        sp_pct = np.full(n - 1, abs(ct_spread) * 0.5, dtype=float)
+    else:
+        pip_cost = abs(pu.get_spread_pips(instrument) * pu.get_pip_value(instrument)) * 0.5
+        sp_pct = np.where(valid_px, pip_cost / np.where(valid_px, px, 1.0), 0.0)
+
+    comm_entry = cc.CTRADER_COMMISSION.get(instrument)
+    if comm_entry is None:
+        card_row = cc._card_entry(instrument)
+        raw_comm = card_row.get('commission') if card_row else None
+        if raw_comm and len(raw_comm) == 2:
+            comm_entry = (raw_comm[0], float(raw_comm[1]))
+    if comm_entry is None:
+        cm_pct = 0.0
+    elif comm_entry[0] == 'per_base_unit':
+        cm_pct = np.where(valid_px, abs(comm_entry[1]) / notional, 0.0)
+    else:
+        cm_pct = abs(comm_entry[1])
+
+    side = np.where(valid_px, sp_pct + cm_pct, 0.0)
 
     net = ret.copy()
-    for i in range(1, n):
-        j = i - 1
-        p_prev, p_now = pos[i - 1], pos[i]
-        if not np.isfinite(net[j]):
-            continue
-        if p_prev == 0 and p_now != 0:
-            net[j] -= _side(i)
-        elif p_prev != 0 and p_now == 0:
-            net[j] -= _side(i)
-        elif p_prev != 0 and p_now != 0 and p_prev != p_now:
-            net[j] -= 2.0 * _side(i)
-        elif p_prev != 0 and p_now != 0:
-            if roll is None or instrument in roll:
-                net[j] -= 2.0 * _side(i)
+    p_prev = pos[:-1]
+    p_now = pos[1:]
+    finite = np.isfinite(net)
+
+    entry_or_exit = finite & (((p_prev == 0) & (p_now != 0)) | ((p_prev != 0) & (p_now == 0)))
+    reversal = finite & (p_prev != 0) & (p_now != 0) & (p_prev != p_now)
+    held_same = finite & (p_prev != 0) & (p_now != 0) & (p_prev == p_now)
+
+    net[entry_or_exit] -= side[entry_or_exit]
+    net[reversal] -= 2.0 * side[reversal]
+
+    if np.any(held_same):
+        if roll is None or instrument in roll:
+            net[held_same] -= 2.0 * side[held_same]
+        else:
+            if daily:
+                gaps = np.ones(n - 1, dtype=float)
+                if n > 2:
+                    # Resolution-independent vectorized match to `int((dates[i + 1] - dates[i]).days)`
+                    raw_days = (dates[2:] - dates[1:-1]).days.to_numpy(dtype=float)
+                    gaps[:-1] = np.maximum(1.0, raw_days)
+                days = gaps.copy()
+                if instrument in cc.SWAP_SEVEN_DAY_PLUS_TRIPLE:
+                    days[gaps >= 3.0] += 2.0
             else:
-                price = prices[i]
-                qq = q[i] if np.isfinite(q[i]) and q[i] > 0 else 1.0
-                gap = int((dates[i + 1] - dates[i]).days) if (daily and i + 1 < n) else 1
-                gap = max(1, gap) if daily else 1.0 / bars_per_day
-                cost = S.swap_charge(
-                    instrument, 1.0, price, qq, gap,
-                    daily and gap >= 3, False, swap_pct_override=swaps)
-                if np.isfinite(cost) and price * qq > 0:
-                    net[j] += cost / (price * qq)
+                days = np.full(n - 1, 1.0 / bars_per_day, dtype=float)
+
+            # Resolve swap formula once per instrument (exact match to ctrader_costs.swap_charge)
+            pct_override = (swaps or {}).get(instrument)
+            if pct_override is not None:
+                swap_frac = pct_override * days
+            elif instrument in cc.SWAP_PER_UNIT_DAY:
+                rate = cc.SWAP_PER_UNIT_DAY[instrument]
+                swap_frac = np.where(valid_px, (rate * days) / notional, 0.0)
+            elif instrument in cc.SWAP_PCT_NOTIONAL_DAY:
+                swap_frac = cc.SWAP_PCT_NOTIONAL_DAY[instrument] * days
+            else:
+                card_row = cc._card_entry(instrument)
+                if card_row and card_row.get('swap_pct_notional_day') is not None:
+                    swap_frac = float(card_row['swap_pct_notional_day']) * days
+                elif card_row and card_row.get('swap_per_unit_day_quote') is not None:
+                    fx = 1.0 if instrument.endswith('_USD') else qq
+                    swap_frac = np.where(
+                        valid_px,
+                        (float(card_row['swap_per_unit_day_quote']) * days * fx) / notional,
+                        0.0,
+                    )
+                else:
+                    swap_frac = None
+
+            if swap_frac is not None:
+                ok = held_same & valid_px & np.isfinite(swap_frac)
+                net[ok] += swap_frac[ok]
+
     return pd.Series(net, index=gross.index if isinstance(gross, pd.Series) else None)
 
 def net_returns(st, df, sig):
@@ -927,9 +1057,8 @@ def main():
             if r['id'] == a.sid:
                 continue
             try:
-                bst = load(r['id'], c); bdf = build_data(bst)
-                bsig = signal(bst, bdf)
-                bnet = net_returns(bst, bdf, bsig)
+                bst = load(r['id'], c)
+                bsig, bnet = _get_live_sleeve_series(bst)
                 al = pd.DataFrame({'a': net, 'b': bnet}).dropna()
                 if len(al) > 50:
                     cors.append((al['a'].corr(al['b']), r['id'], bst, bsig, bnet))
