@@ -50,9 +50,20 @@ Curves come from `oanda_book_simulator.py --venue ctrader` — the label is free
 (conventionally the RISK it was run at) and is only used for display.
 """
 import argparse
+from pathlib import Path
+import sys
 
 import numpy as np
 import pandas as pd
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+try:
+    from fast_kernels import mc_guarded_batch_fast as _mc_guarded_fast
+except ImportError:
+    _mc_guarded_fast = None
 
 MODES = ("none", "perfect", "slipped", "leaky")
 
@@ -245,43 +256,75 @@ def run_step(target, returns, rng, a, total=None, acct=None, intraday=None,
 
 
 def run(label, returns, a, intraday=None, intraday_eq=None):
-    rng = np.random.default_rng(a.seed)
-    res = {"pass": 0, "daily": 0, "total": 0, "timeout": 0}
-    days, dds, pfs, lows = [], [], [], []
-    for _ in range(a.paths):
-        total_days, alive = 0, True
-        acct = _Acct()
-        bal = 1.0
-        for target in a.targets:
-            floor = None
-            if a.total_mode == "static":
-                floor = (1.0 + a.total) / bal - 1.0
-            outcome, d = run_step(target, returns, rng, a, total=floor, acct=acct,
-                                  intraday=intraday, intraday_eq=intraday_eq)
-            total_days += d
-            if outcome != "pass":
-                res[outcome] += 1
-                alive = False
-                break
-            bal *= 1.0 + target
-        if alive:
-            res["pass"] += 1
-            days.append(total_days)
-        dds.append(acct.max_dd)
-        lows.append(acct.low - 1.0)
-        if np.isfinite(acct.profit_factor):
-            pfs.append(acct.profit_factor)
+    fast = None
+    if _mc_guarded_fast is not None:
+        fast = _mc_guarded_fast(
+            returns=returns,
+            targets=a.targets,
+            paths=a.paths,
+            block=a.block,
+            bootstrap=getattr(a, "bootstrap", "moving"),
+            total_mode=a.total_mode,
+            guard_mode=a.mode,
+            halt=a.halt,
+            slip=a.slip,
+            p_miss=a.p_miss,
+            post_halt_flat=getattr(a, "post_halt_flat", 1),
+            daily=a.daily,
+            total=a.total,
+            consistency=a.consistency,
+            max_days=a.max_days,
+            shock_p=float(getattr(a, "tail_shock_prob", 0.0) or 0.0),
+            shock_mult=float(getattr(a, "tail_shock_mult", 1.5) or 1.5),
+            seed=a.seed,
+            intraday=intraday,
+            intraday_eq=intraday_eq,
+        )
+
+    if fast is not None:
+        res = fast["counts"]
+        days = fast["pass_days"]
+        dds = fast["dds"]
+        lows = fast["lows"]
+        pfs = fast["pfs"]
+    else:
+        rng = np.random.default_rng(a.seed)
+        res = {"pass": 0, "daily": 0, "total": 0, "timeout": 0}
+        days, dds, pfs, lows = [], [], [], []
+        for _ in range(a.paths):
+            total_days, alive = 0, True
+            acct = _Acct()
+            bal = 1.0
+            for target in a.targets:
+                floor = None
+                if a.total_mode == "static":
+                    floor = (1.0 + a.total) / bal - 1.0
+                outcome, d = run_step(target, returns, rng, a, total=floor, acct=acct,
+                                      intraday=intraday, intraday_eq=intraday_eq)
+                total_days += d
+                if outcome != "pass":
+                    res[outcome] += 1
+                    alive = False
+                    break
+                bal *= 1.0 + target
+            if alive:
+                res["pass"] += 1
+                days.append(total_days)
+            dds.append(acct.max_dd)
+            lows.append(acct.low - 1.0)
+            if np.isfinite(acct.profit_factor):
+                pfs.append(acct.profit_factor)
     pr = res["pass"] / a.paths
     se = 100.0 * np.sqrt(pr * (1.0 - pr) / max(a.paths, 1))
-    q = np.percentile(days, [50, 75, 95]) if days else [-1, -1, -1]
+    q = np.percentile(days, [50, 75, 95]) if len(days) else [-1, -1, -1]
     print(f"  {label:>8s} | pass {100*pr:6.2f}%±{se:4.2f}  "
           f"DQ-daily {100*res['daily']/a.paths:5.2f}%  "
           f"DQ-total {100*res['total']/a.paths:5.2f}%  "
           f"timeout {100*res['timeout']/a.paths:5.2f}%  "
           f"| days med {q[0]:4.0f}  p75 {q[1]:4.0f}  p95 {q[2]:4.0f}")
-    if not a.risk_stats:
+    if not getattr(a, "risk_stats", False):
         return
-    dd, low, pf = 100 * np.array(dds), 100 * np.array(lows), np.array(pfs)
+    dd, low, pf = 100 * np.asarray(dds), 100 * np.asarray(lows), np.asarray(pfs)
     print(f"  {'':>8s} | maxDD  med {np.percentile(dd,50):6.2f}%  "
           f"p95 {np.percentile(dd,5):6.2f}%  p99 {np.percentile(dd,1):6.2f}%  "
           f"WORST {dd.min():6.2f}%   "

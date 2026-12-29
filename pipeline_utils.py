@@ -3,6 +3,7 @@ Pipeline Utilities: Core functions for strategy research, validation, and live t
 Handles GT-Score calculation, grid search, walk-forward analysis, and database operations.
 """
 
+import dis
 import json
 import os
 import hashlib
@@ -10,6 +11,7 @@ import re
 import signal
 import sys
 import time
+import types
 import sqlite3
 import threading
 from datetime import datetime, timedelta
@@ -24,6 +26,11 @@ try:
     from reason_codes import classify as _classify_reason
 except ImportError:
     _classify_reason = None
+
+try:
+    from fast_kernels import compute_returns_with_stop_fast as _stop_loop_fast
+except ImportError:
+    _stop_loop_fast = None
 
 # Suppress noisy FutureWarnings from pandas fillna/ffill downcasting (cosmetic, not
 # functional). NB: do NOT restrict module= — these warnings are raised from inside
@@ -83,6 +90,8 @@ def _strategy_timeout():
 # cap leaves every stored IS/WF/HO score identical (verified: |Δ|=0 across the
 # live book) while bounding the pathological live case to ~4.2.
 SORTINO_CAP = 5.0
+_SQRT_252 = float(np.sqrt(252.0))
+
 
 def compute_gt_score(returns: pd.Series) -> float:
     """
@@ -90,7 +99,7 @@ def compute_gt_score(returns: pd.Series) -> float:
 
     Combines:
     - Sharpe ratio (annualised return / vol)
-    - Sortino ratio (annualised return / downside deviation) — capped at 10×Sharpe
+    - Sortino ratio (annualised return / downside deviation) — capped at SORTINO_CAP
     - Win-rate consistency (active bars only)
 
     Returns 0.0 when there are fewer than 20 active (non-zero return) bars —
@@ -98,21 +107,26 @@ def compute_gt_score(returns: pd.Series) -> float:
 
     Typical range: 0.5–3.0 for genuine strategies.
     """
-    if len(returns) < 2:
+    if isinstance(returns, pd.Series):
+        arr = returns.to_numpy(dtype=np.float64, copy=False)
+    else:
+        arr = np.asarray(returns, dtype=np.float64)
+    if arr.size < 2:
         return 0.0
 
-    returns = returns.dropna()
-    if len(returns) < 2:
-        return 0.0
+    if np.isnan(arr).any():
+        arr = arr[~np.isnan(arr)]
+        if arr.size < 2:
+            return 0.0
 
     # 1. Minimum active-trade guard — ratios are meaningless with < 20 trades
-    active_returns = returns[returns != 0]
-    if len(active_returns) < 20:
+    n_active = int(np.count_nonzero(arr))
+    if n_active < 20:
         return 0.0
 
-    # 2. Annualised return and volatility
-    annual_ret = returns.mean() * 252
-    annual_vol = returns.std() * np.sqrt(252)
+    # 2. Annualised return and volatility (ddof=1 matches pandas Series.std)
+    annual_ret = float(arr.mean()) * 252.0
+    annual_vol = float(arr.std(ddof=1)) * _SQRT_252
 
     if annual_vol < 1e-6:
         return 0.0
@@ -124,12 +138,13 @@ def compute_gt_score(returns: pd.Series) -> float:
     #    negative returns happen to be near-identical tiny values (std → 0).
     #    Fixed (not |sharpe|*10) so the term can't scale with Sharpe and inflate
     #    short low-loss windows — see SORTINO_CAP note above.
-    downside_returns = returns[returns < 0]
-    if len(downside_returns) >= 2:
-        downside_dev = downside_returns.std() * np.sqrt(252)
-    elif len(downside_returns) == 1:
+    downside = arr[arr < 0.0]
+    n_down = downside.size
+    if n_down >= 2:
+        downside_dev = float(downside.std(ddof=1)) * _SQRT_252
+    elif n_down == 1:
         # Single loss: treat its magnitude as the downside dev
-        downside_dev = abs(downside_returns.iloc[0]) * np.sqrt(252)
+        downside_dev = abs(float(downside[0])) * _SQRT_252
     else:
         downside_dev = 0.0
 
@@ -140,12 +155,13 @@ def compute_gt_score(returns: pd.Series) -> float:
 
     sortino = max(-SORTINO_CAP, min(SORTINO_CAP, sortino))
 
-    # 5. Win-rate consistency (active bars only)
-    win_rate = (active_returns > 0).sum() / len(active_returns)
+    # 5. Win-rate consistency (active bars only; x > 0 implies x != 0)
+    win_rate = int(np.count_nonzero(arr > 0.0)) / n_active
 
     # 6. Combine
-    gt_score = (sharpe + 2 * sortino + 2 * (win_rate - 0.5)) / 3.0
-    gt_score = max(0.0, gt_score)
+    gt_score = (sharpe + 2.0 * sortino + 2.0 * (win_rate - 0.5)) / 3.0
+    if gt_score < 0.0:
+        return 0.0
 
     return float(gt_score)
 
@@ -213,6 +229,131 @@ def gt_score_zero_reason(returns) -> Optional[str]:
 # GRID SEARCH
 # ============================================================================
 
+class _ParamsStopMultSpy(dict):
+    """Dict wrapper that records whether strategy_func read 'stop_mult' or
+    inspected the params dict generically (iter/keys/items/values/copy/pop).
+    Used by grid_search to safely cache signals across auto-injected stop_mult
+    values without ever mis-caching strategies that genuinely read stop_mult.
+    """
+    __slots__ = ('touched',)
+
+    def __init__(self, d):
+        super().__init__(d)
+        self.touched = False
+
+    def __getitem__(self, key):
+        if key == 'stop_mult':
+            self.touched = True
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        if key == 'stop_mult':
+            self.touched = True
+        return super().get(key, default)
+
+    def __contains__(self, key):
+        if key == 'stop_mult':
+            self.touched = True
+        return super().__contains__(key)
+
+    def __iter__(self):
+        self.touched = True
+        return super().__iter__()
+
+    def keys(self):
+        self.touched = True
+        return super().keys()
+
+    def values(self):
+        self.touched = True
+        return super().values()
+
+    def items(self):
+        self.touched = True
+        return super().items()
+
+    def copy(self):
+        self.touched = True
+        return super().copy()
+
+    def pop(self, key, *args):
+        self.touched = True
+        return super().pop(key, *args)
+
+
+def _code_allows_stop_mult_cache(strategy_func) -> bool:
+    """Return True only if strategy_func is a plain Python function whose
+    bytecode (including nested code objects) never references 'stop_mult' and
+    never unpacks **kwargs at the C level (which bypasses dict.__iter__).
+    """
+    code = getattr(strategy_func, '__code__', None)
+    if code is None:
+        return False
+    stack = [code]
+    while stack:
+        c = stack.pop()
+        if ('stop_mult' in c.co_consts or 'stop_mult' in c.co_names
+                or 'stop_mult' in c.co_varnames):
+            return False
+        for instr in dis.get_instructions(c):
+            if instr.opname in ('CALL_FUNCTION_EX', 'DICT_MERGE'):
+                return False
+        for const in c.co_consts:
+            if isinstance(const, types.CodeType):
+                stack.append(const)
+    return True
+
+
+def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str) -> dict:
+    """Precompute data/cost arrays invariant across combos in one grid_search."""
+    n = len(data)
+    close = data['close'].to_numpy(dtype=np.float64, copy=False) if 'close' in data.columns else None
+    low = data['low'].to_numpy(dtype=np.float64, copy=False) if 'low' in data.columns else None
+    high = data['high'].to_numpy(dtype=np.float64, copy=False) if 'high' in data.columns else None
+
+    tr = None
+    if n >= 2 and close is not None and low is not None and high is not None:
+        pc = np.roll(close, 1)
+        pc[0] = close[0]
+        tr = np.maximum(high - low, np.maximum(np.abs(high - pc), np.abs(low - pc)))
+
+    pip_val = get_pip_value(instrument)
+    commission = get_commission(instrument)
+    bpd = _bars_per_day(granularity)
+    daily_swap = get_daily_swap(instrument) / bpd
+    short_swap = get_daily_swap(instrument, -1) / bpd
+    spread_pips = get_spread_pips(instrument)
+    cost_price_units = spread_pips * pip_val
+    prev_close = close[:-1] if (close is not None and n >= 2) else 1.0
+
+    _ct = get_spread_pct(instrument)
+    cost_pct = _ct if _ct is not None else cost_price_units / prev_close
+    half_spread_cost = cost_pct * 0.5
+    full_spread_cost = cost_pct
+    commission_pct = commission / prev_close
+    in_roll_flat = instrument in ROLL_FLAT_SCOPE
+    gaps = _gap_days(data, n - 1) if (granularity == 'D' and n >= 2) else None
+
+    return {
+        'n': n,
+        'close': close,
+        'low': low,
+        'high': high,
+        'tr': tr,
+        'atr_by_window': {},
+        'half_spread_cost': half_spread_cost,
+        'full_spread_cost': full_spread_cost,
+        'commission_pct': commission_pct,
+        'is_array': isinstance(half_spread_cost, np.ndarray),
+        'comm_is_array': isinstance(commission_pct, np.ndarray),
+        'in_roll_flat': in_roll_flat,
+        'rt': (full_spread_cost + commission_pct) if in_roll_flat else None,
+        'daily_swap': daily_swap,
+        'short_swap': short_swap,
+        'gaps': gaps,
+    }
+
+
 def grid_search(
     data: pd.DataFrame,
     strategy_func,
@@ -276,6 +417,20 @@ def grid_search(
             for val in values[0]:
                 combo[name] = val
                 yield from generate_combos(rest_names, rest_values, combo)
+
+    # Precompute data/cost arrays once for the whole combo sweep (ATR, gaps,
+    # spread/commission vectors). Only used internally within this call.
+    eval_cache = _build_grid_eval_cache(data, instrument, granularity) if apply_costs else None
+
+    # Cache generate_signals across auto-injected stop_mult values when safe
+    # (cuts strategy_func calls 3x on typical searches while remaining bit-exact).
+    base_param_names = [k for k in param_names if k != 'stop_mult']
+    can_cache_signals = (
+        'stop_mult' in param_grid
+        and len(param_grid['stop_mult']) > 1
+        and _code_allows_stop_mult_cache(strategy_func)
+    )
+    signal_cache = {}
     
     _deadline = time.monotonic() + _GRID_SEARCH_BUDGET
 
@@ -288,12 +443,35 @@ def grid_search(
                 f"(strategy too slow across param combos)"
             )
         try:
-            # Run with timeout — infinite loops in AI-generated code raise TimeoutError
-            with _strategy_timeout():
-                signals = strategy_func(data, params)
+            signals = None
+            cache_key = None
+            if can_cache_signals:
+                try:
+                    cache_key = tuple(params[k] for k in base_param_names)
+                except TypeError:
+                    cache_key = None
+                if cache_key is not None and cache_key in signal_cache:
+                    signals = signal_cache[cache_key]
+
+            if signals is None:
+                # Run with timeout — infinite loops in AI-generated code raise TimeoutError
+                with _strategy_timeout():
+                    if can_cache_signals and cache_key is not None:
+                        spy = _ParamsStopMultSpy(params)
+                        signals = strategy_func(data, spy)
+                        if spy.touched:
+                            can_cache_signals = False
+                            signal_cache.clear()
+                        else:
+                            signal_cache[cache_key] = signals
+                    else:
+                        signals = strategy_func(data, params)
 
             if apply_costs:
-                returns = compute_net_strategy_returns(data, signals, instrument, granularity, params=params)
+                returns = compute_net_strategy_returns(
+                    data, signals, instrument, granularity, params=params,
+                    _cache=eval_cache, _return_array=(metric == 'gt_score'),
+                )
             else:
                 returns = compute_strategy_returns(data, signals)
 
@@ -321,7 +499,8 @@ def grid_search(
             # not once per combo.
             if _dd_fn is not None and score > best_compliant_score:
                 try:
-                    _dd = _dd_fn(returns)
+                    ret_series = pd.Series(returns) if isinstance(returns, np.ndarray) else returns
+                    _dd = _dd_fn(ret_series)
                 except Exception:
                     _dd = None
                 if _dd is not None and _dd <= dd_cap:
@@ -1032,109 +1211,69 @@ def apply_trading_costs(
     signals: pd.Series,
     instrument: str,
     granularity: str = 'D',
-    data: pd.DataFrame = None
+    data: pd.DataFrame = None,
+    _cache: dict = None,
+    _return_array: bool = False,
 ) -> pd.Series:
     """
     Subtract realistic trading costs from raw returns using the static
     per-instrument spread model (get_spread_pips).
     """
-    net_returns = raw_returns.copy()
-    if len(net_returns) == 0:
-        return net_returns
-
-    pip_val = get_pip_value(instrument)
-    commission = get_commission(instrument)
-    # Per-bar swap = daily_swap / bars_per_day for the granularity.
-    # Without this, intraday strategies are penalised 6× (H4) or 24× (H1)
-    # because daily_swap is applied to every bar of a held position.
-    daily_swap = get_daily_swap(instrument) / _bars_per_day(granularity)
-
-    # Static per-instrument spread
-    spread_pips = get_spread_pips(instrument)
-    cost_price_units = spread_pips * pip_val
-
-    # We must convert costs in price units (like $0.36) to percentage impact (like 0.0003)
-    # The return at i is price_pct_change[i] = (close[i]-close[i-1])/close[i-1].
-    # So the cost as a percentage is cost_price_units / close[i-1].
-    
-    # Get the entry prices (close[i-1]) aligned with returns[i]
-    if data is not None and 'close' in data.columns:
-        prev_close = data['close'].values[:-1]  # length n-1, matches raw_returns
-    else:
-        # Fallback if no data provided: assume unit price is 1.0 
-        # (This is inaccurate for real pairs, but needed if only raw_returns passed)
-        prev_close = 1.0
-
-    # Prefer the MEASURED cTrader spread over the OANDA pip model — this account
-    # trades cTrader, and the two disagree by 2-7x on FX and crypto. Falls back to
-    # the pip model for anything not on the card.
-    _ct = get_spread_pct(instrument)
-    cost_pct = _ct if _ct is not None else cost_price_units / prev_close
-    half_spread_cost = cost_pct * 0.5
-    full_spread_cost = cost_pct
-
-    # Also convert commission to pct
-    commission_pct = commission / prev_close
-    
-    # Swap is already an absolute pct approximation or fraction in the static table,
-    # but for accuracy, if the static table meant "units of price", it should also be / prev_close.
-    # Looking at pipeline_utils, DAILY_SWAP_RATE is ~ -0.00003, which is tiny. 
-    # For EUR_USD it's 0.003%. We'll leave swap as is since it's hardcoded as a small raw fraction.
-
-    # Align signal changes with returns
-    # raw_returns index is from 1 to len(signals)-1 (because of .dropna())
-    # net_returns.index matches raw_returns.index
-    # The return at i (which means period i-1 to i) was driven by signal[i-1]
-    # The cost of changing from signal[i-1] to signal[i] should be deducted from return[i] (which is when we enter)
-    # Actually, if we change from 0 at i-1 to 1 at i, we pay entry spread.
-    # So the return at i+1 (period i to i+1) uses signal i.
-    # Let's use boolean arrays for vectorized fast application.
-
-    # Extract just the relevant signals (shift removes index 0 from returns)
-    # signals_aligned contains [signal[1], signal[2], ... signal[n-1]]
-    # prev_signals contains [signal[0], signal[1], ... signal[n-2]]
-    # (Matches raw_returns shape)
-
-    # It's safer to just do a loop or fast numpy mask on the signals series
-    # pad with a 0 at start to represent "initial state = flat"
-    s = signals.values
-    s_prev = np.roll(s, 1)
-    s_prev[0] = 0
-
-    # We care about s_prev vs s
-    # If s_prev == 0 and s == 1 -> Entry! Paid half spread.
-    # If s_prev == 1 and s == 0 -> Exit! Paid half spread.
-    # If s_prev == 1 and s == -1 -> Reversal! Paid full spread.
-
-    is_entry = (s_prev == 0) & (s != 0)
-    is_exit = (s_prev != 0) & (s == 0)
-    is_reversal = (s_prev != 0) & (s != 0) & (s != s_prev)
-    is_held = (s != 0)  # holding a position
-
-    # We need to apply these costs to the *returns*.
-    # If signal changes at i (so from s_prev[i] to s[i]), the return at i is
-    # price_pct_change[i] * s_prev[i].
-    # So the cost should be deducted at index i in the raw_returns.
-    # raw_returns is indexed identically to signals, but dropna() removes index 0.
-    # So raw_returns.loc[i] exists if i > 0.
-
-    # Vectorized arrays (skip index 0)
-    entry_mask = is_entry[1:]
-    exit_mask = is_exit[1:]
-    reversal_mask = is_reversal[1:]
-    hold_mask = is_held[1:]
+    is_series_input = isinstance(raw_returns, pd.Series)
+    if len(raw_returns) == 0:
+        return np.empty(0, dtype=np.float64) if _return_array else raw_returns.copy()
 
     # Writable copy: pandas >=3 copy-on-write hands back a read-only .values view,
     # so mutating it in place raised "assignment destination is read-only" (and on
     # pandas 2 the same array was the Series' buffer, so a copy has to be returned).
-    net_vals = net_returns.to_numpy(copy=True)
+    if is_series_input:
+        net_vals = raw_returns.to_numpy(dtype=np.float64, copy=True)
+    else:
+        net_vals = np.array(raw_returns, dtype=np.float64, copy=True)
 
-    # If half_spread_cost is an array, we must subset it using the mask
-    # to avoid shape broadcast errors when assigning to net_vals[mask].
-    is_array = isinstance(half_spread_cost, np.ndarray)
+    s = signals.to_numpy(copy=False) if isinstance(signals, pd.Series) else np.asarray(signals)
+    use_cache = _cache is not None and len(net_vals) == _cache['n'] - 1 and len(s) == _cache['n']
+
+    if use_cache:
+        half_spread_cost = _cache['half_spread_cost']
+        full_spread_cost = _cache['full_spread_cost']
+        commission_pct = _cache['commission_pct']
+        is_array = _cache['is_array']
+        comm_is_array = _cache['comm_is_array']
+        in_roll_flat = _cache['in_roll_flat']
+    else:
+        pip_val = get_pip_value(instrument)
+        commission = get_commission(instrument)
+        daily_swap = get_daily_swap(instrument) / _bars_per_day(granularity)
+        spread_pips = get_spread_pips(instrument)
+        cost_price_units = spread_pips * pip_val
+
+        if data is not None and 'close' in data.columns:
+            prev_close = data['close'].to_numpy(dtype=np.float64, copy=False)[:-1]
+        else:
+            prev_close = 1.0
+
+        _ct = get_spread_pct(instrument)
+        cost_pct = _ct if _ct is not None else cost_price_units / prev_close
+        half_spread_cost = cost_pct * 0.5
+        full_spread_cost = cost_pct
+        commission_pct = commission / prev_close
+        is_array = isinstance(half_spread_cost, np.ndarray)
+        comm_is_array = isinstance(commission_pct, np.ndarray)
+        in_roll_flat = instrument in ROLL_FLAT_SCOPE
+
+    # Vectorized transitions for bars 1..n-1 without allocating a full np.roll copy
+    s_cur = s[1:]
+    s_prev = s[:-1]
+    is_nonzero = s_cur != 0
+    prev_nonzero = s_prev != 0
+    entry_mask = (~prev_nonzero) & is_nonzero
+    exit_mask = prev_nonzero & (~is_nonzero)
+    reversal_mask = prev_nonzero & is_nonzero & (s_cur != s_prev)
+    hold_mask = is_nonzero
 
     # 1. Entry cost: half spread + full commission
-    entry_deduct = (half_spread_cost[entry_mask] if is_array else half_spread_cost) + (commission_pct[entry_mask] if isinstance(commission_pct, np.ndarray) else commission_pct)
+    entry_deduct = (half_spread_cost[entry_mask] if is_array else half_spread_cost) + (commission_pct[entry_mask] if comm_is_array else commission_pct)
     net_vals[entry_mask] -= entry_deduct
 
     # 2. Exit cost: half spread
@@ -1142,37 +1281,32 @@ def apply_trading_costs(
     net_vals[exit_mask] -= exit_deduct
 
     # 3. Reversal: full spread (exit + entry) + commission
-    rev_deduct = (full_spread_cost[reversal_mask] if is_array else full_spread_cost) + (commission_pct[reversal_mask] if isinstance(commission_pct, np.ndarray) else commission_pct)
+    rev_deduct = (full_spread_cost[reversal_mask] if is_array else full_spread_cost) + (commission_pct[reversal_mask] if comm_is_array else commission_pct)
     net_vals[reversal_mask] -= rev_deduct
 
     # 4. Carry while in position — and WHICH carry depends on the pod's policy.
-    #
-    # A roll-flat instrument is closed before the rollover and reopened after, so
-    # NO swap is charged; the cost is a round trip instead. Charging such a sleeve
-    # full swap prices a cost the pod does not pay, and the error is not small:
-    # NAS100's headroom is 17.24x, i.e. roll-flat removes ~94% of its carry. In
-    # the 2026-09-03 re-gate that mistake drove all three NAS100 sleeves and XAG
-    # to IS = 0 — reading as "carry destroys the edge" when their GROSS walk-
-    # forward is ~1.0 and the edge is intact.
-    if instrument in ROLL_FLAT_SCOPE:
-        rt = full_spread_cost + commission_pct
+    if in_roll_flat:
+        rt = _cache['rt'] if use_cache else (full_spread_cost + commission_pct)
         rt_hold = rt[hold_mask] if isinstance(rt, np.ndarray) else rt
         net_vals[hold_mask] -= rt_hold
     else:
-        # DIRECTION and CALENDAR GAP both matter. The card prices the two sides
-        # separately — AU200 charges 8.2x more to hold long than short — and the
-        # broker bills weekdays only with a 3x Friday roll, which makes charge-days
-        # equal the gap to the next bar. A flat long rate once per bar therefore
-        # over-charges every short and under-charges every weekend.
-        sig_bar = s[1:]
-        short_swap = get_daily_swap(instrument, -1) / _bars_per_day(granularity)
-        swap_arr = np.where(sig_bar < 0, short_swap, daily_swap).astype(float)
-        gaps = _gap_days(data, len(swap_arr)) if granularity == 'D' else None
+        if use_cache:
+            daily_swap = _cache['daily_swap']
+            short_swap = _cache['short_swap']
+            gaps = _cache['gaps']
+        else:
+            short_swap = get_daily_swap(instrument, -1) / _bars_per_day(granularity)
+            gaps = _gap_days(data, len(s_cur)) if granularity == 'D' else None
+        swap_arr = np.where(s_cur < 0, short_swap, daily_swap).astype(np.float64, copy=False)
         if gaps is not None:
-            swap_arr *= gaps
+            swap_arr = swap_arr * gaps
         net_vals[hold_mask] += swap_arr[hold_mask]
 
-    return pd.Series(net_vals, index=net_returns.index, name=net_returns.name)
+    if _return_array:
+        return net_vals
+    if is_series_input:
+        return pd.Series(net_vals, index=raw_returns.index, name=raw_returns.name)
+    return pd.Series(net_vals)
 
 
 # Coarse ATR-stop multiplier sweep auto-injected into every search grid so the
@@ -1190,6 +1324,8 @@ def compute_returns_with_stop(
     signals: pd.Series,
     stop_mult: float,
     atr_window: int = DEFAULT_ATR_WINDOW,
+    _cache: dict = None,
+    _return_arrays: bool = False,
 ):
     """
     Bar-level returns with the LIVE ATR stop-loss modeled, so validation scores
@@ -1209,47 +1345,74 @@ def compute_returns_with_stop(
         held_positions — pd.Series length n; the position actually held each bar
                          (goes flat after a stop) for correct cost accounting
     """
-    s = signals.reset_index(drop=True).values.astype(float)
-    close = data['close'].values
-    low = data['low'].values
-    high = data['high'].values
-    n = len(data)
+    s = signals.to_numpy(dtype=np.float64, copy=False) if isinstance(signals, pd.Series) else np.asarray(signals, dtype=np.float64)
+    w = int(atr_window)
+    if _cache is not None and _cache['tr'] is not None:
+        close = _cache['close']
+        low = _cache['low']
+        high = _cache['high']
+        n = _cache['n']
+        atr = _cache['atr_by_window'].get(w)
+        if atr is None:
+            atr = pd.Series(_cache['tr']).rolling(w).mean().to_numpy(dtype=np.float64, copy=False)
+            _cache['atr_by_window'][w] = atr
+    else:
+        close = data['close'].to_numpy(dtype=np.float64, copy=False)
+        low = data['low'].to_numpy(dtype=np.float64, copy=False)
+        high = data['high'].to_numpy(dtype=np.float64, copy=False)
+        n = len(data)
+        if n < 2:
+            if _return_arrays:
+                return np.empty(0, dtype=np.float64), np.zeros(n, dtype=np.float64)
+            return pd.Series(dtype=float), pd.Series(np.zeros(n))
+        pc = np.roll(close, 1); pc[0] = close[0]
+        tr = np.maximum(high - low, np.maximum(np.abs(high - pc), np.abs(low - pc)))
+        atr = pd.Series(tr).rolling(w).mean().to_numpy(dtype=np.float64, copy=False)
+
     if n < 2:
+        if _return_arrays:
+            return np.empty(0, dtype=np.float64), np.zeros(n, dtype=np.float64)
         return pd.Series(dtype=float), pd.Series(np.zeros(n))
 
-    pc = np.roll(close, 1); pc[0] = close[0]
-    tr = np.maximum(high - low, np.maximum(np.abs(high - pc), np.abs(low - pc)))
-    atr = pd.Series(tr).rolling(int(atr_window)).mean().values
+    if _stop_loop_fast is not None and len(s) >= n:
+        fast_res = _stop_loop_fast(s, close, low, high, atr, stop_mult)
+        if fast_res is not None:
+            out, held = fast_res
+            if _return_arrays:
+                return out[1:], held
+            return pd.Series(out[1:]), pd.Series(held)
 
-    out = np.zeros(n)
-    held = np.zeros(n)
+    out = np.zeros(n, dtype=np.float64)
+    held = np.zeros(n, dtype=np.float64)
     i = 1
     while i < n:
         pos = s[i - 1]
-        if pos == 0:
+        if pos == 0.0:
             i += 1
             continue
         entry = close[i - 1]
         a = atr[i - 1]
-        stop = None if (np.isnan(a) or a <= 0) else (
-            entry - stop_mult * a if pos > 0 else entry + stop_mult * a)
+        if a > 0.0:  # False for NaN and <= 0
+            stop = entry - stop_mult * a if pos > 0.0 else entry + stop_mult * a
+        else:
+            stop = None
         stopped = False
         while i < n and s[i - 1] == pos:
-            prev_c = close[i - 1]
             if stopped:
-                held[i] = 0.0
-                out[i] = 0.0
                 i += 1
                 continue
+            prev_c = close[i - 1]
             held[i] = pos
-            if stop is not None and ((pos > 0 and low[i] <= stop) or (pos < 0 and high[i] >= stop)):
-                out[i] = (stop - prev_c) / prev_c if pos > 0 else (prev_c - stop) / prev_c
+            if stop is not None and ((pos > 0.0 and low[i] <= stop) or (pos < 0.0 and high[i] >= stop)):
+                out[i] = (stop - prev_c) / prev_c if pos > 0.0 else (prev_c - stop) / prev_c
                 stopped = True
             else:
                 br = (close[i] - prev_c) / prev_c
-                out[i] = br if pos > 0 else -br
+                out[i] = br if pos > 0.0 else -br
             i += 1
-    return pd.Series(out[1:]).reset_index(drop=True), pd.Series(held)
+    if _return_arrays:
+        return out[1:], held
+    return pd.Series(out[1:]), pd.Series(held)
 
 
 def compute_net_strategy_returns(
@@ -1258,6 +1421,8 @@ def compute_net_strategy_returns(
     instrument: str,
     granularity: str = 'D',
     params: Dict = None,
+    _cache: dict = None,
+    _return_array: bool = False,
 ) -> pd.Series:
     """
     Compute net strategy returns with costs applied.
@@ -1274,15 +1439,24 @@ def compute_net_strategy_returns(
     stop_mult = params.get('stop_mult') if params else None
     if stop_mult:
         atr_window = int(params.get('atr_window', DEFAULT_ATR_WINDOW))
-        gross, held = compute_returns_with_stop(data, signals, stop_mult, atr_window)
-        if gross.empty:
+        gross, held = compute_returns_with_stop(
+            data, signals, stop_mult, atr_window,
+            _cache=_cache, _return_arrays=_return_array,
+        )
+        if len(gross) == 0:
             return gross
-        return apply_trading_costs(gross, held, instrument, granularity, data)
+        return apply_trading_costs(
+            gross, held, instrument, granularity, data,
+            _cache=_cache, _return_array=_return_array,
+        )
 
     raw = compute_strategy_returns(data, signals)
     if raw.empty:
-        return raw
-    return apply_trading_costs(raw, signals, instrument, granularity, data)
+        return np.empty(0, dtype=np.float64) if _return_array else raw
+    return apply_trading_costs(
+        raw, signals, instrument, granularity, data,
+        _cache=_cache, _return_array=_return_array,
+    )
 
 
 # ============================================================================
@@ -1343,6 +1517,7 @@ DB_PATH = Path(__file__).parent / 'pipeline.db'
 VALIDATOR_HASH_FILES = (
     'validator.py',        # gate thresholds and the pass/fail decision
     'pipeline_utils.py',   # GT-Score, grid_search, walk_forward
+    '_fast_kernels.c',     # C99 ATR stop-loss replay kernel
     'risk.py',             # drawdown / Calmar / ulcer, feeds the fragile flags
     'strategy_honesty.py', # locked holdout + deflated-Sharpe gate
     'data_fetcher.py',     # the candles themselves decide what is measurable

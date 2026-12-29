@@ -534,29 +534,66 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
              neutralise_decay=False, monday_reentry=False, charge_spread=False,
              tee_swap_free=False, roll_flat="off", respect_state_decay=False,
              swap_pct_override=None):
-    timestamps = sorted(set().union(*(set(s.frame.date) for s in sleeves)))
+    ts_start = pd.Timestamp(start)
+    ts_end = pd.Timestamp(end)
+
+    # Pre-index each sleeve's dates and extract contiguous numpy arrays once
+    # before the bar loop (avoids O(T*S*T) set(frame.date) rebuilds, boolean
+    # date scans, and .iloc row extraction on every bar).
+    sleeve_order = sorted(sleeves, key=lambda s: s.sid)
+    bar_map = {}
+    s_meta = {}
+    for s in sleeve_order:
+        dates_list = s.frame["date"].tolist()
+        n_bars = len(dates_list)
+        seen_ts = set()
+        for pos, d in enumerate(dates_list):
+            if d in seen_ts:
+                continue
+            seen_ts.add(d)
+            if d <= ts_end:
+                bar_map.setdefault(d, []).append((s, pos))
+        s_meta[id(s)] = (
+            dates_list,
+            n_bars,
+            s.frame["open"].to_numpy(dtype=float, copy=False),
+            s.frame["high"].to_numpy(dtype=float, copy=False),
+            s.frame["low"].to_numpy(dtype=float, copy=False),
+            s.frame["close"].to_numpy(dtype=float, copy=False),
+            s.signal.to_numpy(copy=False),
+            s.atr.to_numpy(dtype=float, copy=False),
+            s.quote_to_usd.to_numpy(dtype=float, copy=False) if s.quote_to_usd is not None else None,
+            weekend_flat != "off" and _weekend_flat_applies(weekend_flat, s.instrument),
+            roll_flat != "off" and charge_swap and _roll_flat_applies(roll_flat, s.instrument),
+        )
+
+    timestamps = sorted(bar_map)
     equity = float(initial_equity)
     realized_balance = float(initial_equity)
     daily = []
     for ts in timestamps:
-        if ts > pd.Timestamp(end):
-            continue
-        in_evaluation = ts >= pd.Timestamp(start)
-        bar_sleeves = [s for s in sleeves if ts in set(s.frame.date)]
+        in_evaluation = ts >= ts_start
+        bar_entries = bar_map[ts]
         pre_equity = equity
         pre_balance = realized_balance
         day_base = max(pre_balance, pre_equity)
         pnl = 0.0
         realized_delta = 0.0
         directions = {s.sid: s.direction for s in sleeves}
-        for sleeve in sorted(bar_sleeves, key=lambda s: s.sid):
-            i = int(sleeve.frame.index[sleeve.frame.date == ts][0])
+        is_thursday = ts.weekday() == 3
+        for sleeve, i in bar_entries:
             if i == 0:
                 continue
-            row, prev = sleeve.frame.iloc[i], sleeve.frame.iloc[i - 1]
-            q2u_open = float(sleeve.quote_to_usd.iloc[i - 1]) if sleeve.quote_to_usd is not None else 1.0
-            q2u_close = float(sleeve.quote_to_usd.iloc[i]) if sleeve.quote_to_usd is not None else 1.0
-            sleeve.mark = float(row.close)
+            (dates_list, n_bars, open_arr, high_arr, low_arr, close_arr,
+             sig_arr, atr_arr, q2u_arr, wf_ok, rf_ok) = s_meta[id(sleeve)]
+            row_open = float(open_arr[i])
+            row_high = float(high_arr[i])
+            row_low = float(low_arr[i])
+            row_close = float(close_arr[i])
+            prev_close = float(close_arr[i - 1])
+            q2u_open = float(q2u_arr[i - 1]) if q2u_arr is not None else 1.0
+            q2u_close = float(q2u_arr[i]) if q2u_arr is not None else 1.0
+            sleeve.mark = row_close
             sleeve.markq = q2u_close
 
             if i % KELLY_RECOMPUTE == 0:
@@ -584,25 +621,25 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             # simulating bar i's intrabar stop check and close mark. That way
             # new entries earn/risk bar i (and can stop out on bar i), and exits
             # do not linger one extra bar past the signal change.
-            bar_ref = float(prev.close)
-            target = int(sleeve.signal.iloc[i - 1])
+            bar_ref = prev_close
+            target = int(sig_arr[i - 1])
             flipped = sleeve.prev_target is None or target != sleeve.prev_target
             sleeve.prev_target = target
             if flipped and target != sleeve.direction:
                 if sleeve.direction:
-                    gap_move = sleeve.direction * (float(row.open) - float(prev.close)) * sleeve.units * q2u_open
+                    gap_move = sleeve.direction * (row_open - prev_close) * sleeve.units * q2u_open
                     pnl += gap_move
                     sleeve.pnl += gap_move
                     c_exit = 0.0
                     if in_evaluation:
                         sleeve.pnl_eval += gap_move
                     sleeve.closed_returns.append(
-                        sleeve.direction * (float(row.open) - sleeve.entry) / sleeve.entry)
+                        sleeve.direction * (row_open - sleeve.entry) / sleeve.entry)
                     if charge_spread:
                         sp = -_half_spread(sleeve.instrument, sleeve.units,
-                                           float(row.open), q2u_open)
+                                           row_open, q2u_open)
                         cm = -_commission(sleeve.instrument, sleeve.units,
-                                          float(row.open), q2u_open, venue, 1)
+                                          row_open, q2u_open, venue, 1)
                         c_exit = sp + cm
                         pnl += c_exit; sleeve.pnl += c_exit
                         if in_evaluation:
@@ -614,16 +651,17 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                 sleeve.units = sleeve.direction = 0
                 if target:
                     corr = 0.5 if any(directions.get(peer) == target for peer in sleeve.peers) else 1.0
-                    units = risk_units(pre_equity, sleeve.atr.iloc[i - 1], sleeve.stop_mult,
+                    atr_prev = float(atr_arr[i - 1])
+                    units = risk_units(pre_equity, atr_prev, sleeve.stop_mult,
                                        sleeve.weight_scale, corr, sleeve.kelly, sleeve.decay, risk, max_risk,
                                        q2u_open, sleeve.instrument,
                                        venue, skip_min_lot)
                     if units:
-                        sleeve.direction, sleeve.units, sleeve.entry = target, units, float(row.open)
-                        sleeve.stop = sleeve.entry - target * sleeve.stop_mult * sleeve.atr.iloc[i - 1]
+                        sleeve.direction, sleeve.units, sleeve.entry = target, units, row_open
+                        sleeve.stop = sleeve.entry - target * sleeve.stop_mult * atr_prev
                         sleeve.unrealized = 0.0
                         sleeve.entries += 1
-                        bar_ref = float(row.open)
+                        bar_ref = row_open
                         if charge_spread:
                             sp = -_half_spread(sleeve.instrument, sleeve.units,
                                                float(sleeve.entry), q2u_open)
@@ -641,13 +679,13 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
 
             if sleeve.direction:
                 stopped = False
-                exit_price = float(row.close)
-                if sleeve.direction > 0 and row.low <= sleeve.stop:
+                exit_price = row_close
+                if sleeve.direction > 0 and row_low <= sleeve.stop:
                     # Gap-through-stop fills at row.open, not the unachievable stop price.
-                    exit_price = min(float(row.open), float(sleeve.stop))
+                    exit_price = min(row_open, float(sleeve.stop))
                     stopped = True
-                elif sleeve.direction < 0 and row.high >= sleeve.stop:
-                    exit_price = max(float(row.open), float(sleeve.stop))
+                elif sleeve.direction < 0 and row_high >= sleeve.stop:
+                    exit_price = max(row_open, float(sleeve.stop))
                     stopped = True
                 move = sleeve.direction * (exit_price - bar_ref) * sleeve.units * q2u_close
                 pnl += move
@@ -683,9 +721,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
 
             # Calendar gap to THIS sleeve's next bar. Instruments do not share a
             # calendar, so it has to be per-sleeve rather than book-level.
-            nxt = (sleeve.frame.date.iloc[i + 1]
-                   if i + 1 < len(sleeve.frame) else None)
-            gap_days = int((nxt - ts).days) if nxt is not None else 0
+            gap_days = int((dates_list[i + 1] - ts).days) if i + 1 < n_bars else 0
 
             # WEEKEND FLAT. OANDA daily bars are stamped with the bar's START and
             # there is no Friday- or Saturday-stamped bar (verified: the daily
@@ -700,17 +736,15 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             # other arm — fix_runner.weekend_flat_reopen clears the sleeve to
             # FLAT(0) on the first pass of the new broker week — so --monday-reentry
             # is what matches the deployed book, and this branch is the rollback.
-            if (weekend_flat != "off" and sleeve.direction and ts.weekday() == 3
-                    and _weekend_flat_applies(weekend_flat,
-                                                 sleeve.instrument)):
+            if wf_ok and sleeve.direction and is_thursday:
                 sleeve.closed_returns.append(
-                    sleeve.direction * (row.close - sleeve.entry) / sleeve.entry)
+                    sleeve.direction * (row_close - sleeve.entry) / sleeve.entry)
                 c_wf = 0.0
                 if charge_spread:
                     sp = -_half_spread(sleeve.instrument, sleeve.units,
-                                       float(row.close), sleeve.markq)
+                                       row_close, sleeve.markq)
                     cm = -_commission(sleeve.instrument, sleeve.units,
-                                      float(row.close), sleeve.markq, venue, 1)
+                                      row_close, sleeve.markq, venue, 1)
                     c_wf = sp + cm
                     pnl += c_wf; sleeve.pnl += c_wf
                     if in_evaluation:
@@ -727,13 +761,11 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
             # position is never ON the books at the rollover instant and no swap
             # is charged. Closing and reopening across midnight also realizes
             # floating P&L into balance on the live venue.
-            if (roll_flat != "off" and charge_swap and sleeve.direction
-                    and sleeve.units
-                    and _roll_flat_applies(roll_flat, sleeve.instrument)):
+            if rf_ok and sleeve.direction and sleeve.units:
                 sp = -(2.0 * _half_spread(sleeve.instrument, sleeve.units,
-                                          float(row.close), sleeve.markq))
+                                          row_close, sleeve.markq))
                 cm = -_commission(sleeve.instrument, sleeve.units,
-                                  float(row.close), sleeve.markq, venue, 2)
+                                  row_close, sleeve.markq, venue, 2)
                 c = sp + cm
                 pnl += c; sleeve.pnl += c
                 if in_evaluation:
@@ -743,7 +775,7 @@ def simulate(sleeves, start, end, initial_equity=100000, risk=RISK, max_risk=MAX
                     sleeve.unrealized = 0.0
             # SWAP on whatever is still open, carried into the next bar.
             elif charge_swap and sleeve.direction and sleeve.units:
-                cost = swap_charge(sleeve.instrument, sleeve.units, float(row.close),
+                cost = swap_charge(sleeve.instrument, sleeve.units, row_close,
                                    sleeve.markq, gap_days, gap_days >= 3,
                                    tee_swap_free, swap_pct_override=swap_pct_override)
                 pnl += cost
