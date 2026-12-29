@@ -122,23 +122,15 @@ focus_slot_every: 10           # 1 focus slot per N non-wild iterations (~10% at
 
 avoid_instruments: [XPD_USD, XPT_USD, SOYBN_USD]   # RT cost 0.29%/0.14%/0.09%, 0 wins in 9,995 gens; re-add only with evidence
 
-timeframe_rotation: [D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D, D]
-# Daily only (2026-10-10). W dropped and H4 cut 20% -> 5% on 2026-08-09; W was
-# only reaching ~2.6% of slots because of an index-aliasing bug in
-# _build_batch_schedule, and fixing that raised it to ~7%, the wrong direction.
-# The surviving 1-in-20 H4 was kept as a sentinel — "enough to notice if
-# intraday ever starts working" — but it stopped firing altogether when the
-# weighted deal (2026-10-09) moved the slot positions: a rendered 31-slot batch
-# is D 28 + 3 wild-pinned, and the 363 candidates validated on the first night
-# of the new deal were 363/363 daily. A sentinel that never fires is not a
-# sentinel, it is a stale comment, so the entry is gone and the code default
-# (steering.DEFAULT_TIMEFRAME_ROTATION, still carrying H4 and W for the
-# no-file / malformed-file case) is what reintroduces it if the file is lost.
-# H4's evidence, era-split, is in the table at the top of this file: 1 pass in
-# 3,149 - and 1 in 11,452 for the honest era. If intraday is ever to be tested
-# again it should be a deliberate bounded arm with its own endpoint (IS-pass
-# rate at H4), not a rotation position that silently collides with pinned slots.
-# H1 stays out for the same reason it was dropped: 0.019% honest-era.
+timeframe_rotation: [D, D, D, D, H4, D, D, D, D, H4, D, D, D, D, H1, D, D, D, D, H4]
+# Re-enabled bounded intraday trial (2026-12-30: 15% H4, 5% H1, 80% D).
+# Historical H4/H1/M30 pass rates above were distorted by two validation bugs
+# fixed on 2026-12-30: (1) compute_gt_score + eval_stop_net_gt_c hardcoded 252
+# bars/year instead of 252*bars_per_day, dividing Sharpe/Sortino by sqrt(6)=2.45x
+# on H4, sqrt(24)=4.90x on H1, and sqrt(48)=6.93x on M30 even gross of costs;
+# (2) apply_trading_costs charged a full daily roll-flat round-trip on EVERY
+# intraday bar instead of amortizing by bars_per_day (6x/24x/48x carry overcharge
+# on the 12 ROLL_FLAT_SCOPE instruments). Measure post-fix pass rates fresh.
 
 bucket_weights_mode: baseline  # baseline = saturation divides; target = final weights
 bucket_weights:                # evidence-weighted baseline (2026-12-24 14d audit, n=22,206); every bucket >= 2

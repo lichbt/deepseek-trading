@@ -69,7 +69,7 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
         ctypes.c_int, ctypes.c_double, _c_dbl_p,
         ctypes.c_int, ctypes.c_int, ctypes.c_double, _c_dbl_p,
         ctypes.c_double, ctypes.c_double, _c_dbl_p,
-        ctypes.c_double,
+        ctypes.c_double, ctypes.c_double,
         _c_dbl_p,
     ]
     lib.eval_stop_net_gt_c.restype = ctypes.c_double
@@ -202,6 +202,7 @@ def eval_stop_net_gt_fast(
     gaps_c: Optional[np.ndarray],
     sortino_cap: float,
     net_buf: np.ndarray,
+    bars_per_year: float = 252.0,
 ) -> Optional[float]:
     """Fused ATR stop + trading costs + GT-Score in one allocation-free C call.
 
@@ -244,6 +245,7 @@ def eval_stop_net_gt_fast(
         float(short_swap),
         gaps_c.ctypes.data_as(_c_dbl_p) if gaps_c is not None else null_p,
         float(sortino_cap),
+        float(bars_per_year),
         net_buf.ctypes.data_as(_c_dbl_p),
     ))
 

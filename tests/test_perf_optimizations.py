@@ -341,8 +341,11 @@ class TestCFastKernelsParity:
     @pytest.mark.parametrize('instrument,granularity', [
         ('EUR_USD', 'D'),
         ('NAS100_USD', 'D'),
+        ('NAS100_USD', 'H4'),
+        ('EUR_USD', 'H1'),
         ('AU200_AUD', 'D'),
         ('EUR_JPY', 'H4'),
+        ('EUR_JPY', 'W'),
         ('UNKNOWN_PAIR', 'D'),  # exercises array half_spread_cost pip-model path
     ])
     def test_fused_eval_stop_net_gt_c_matches_unfused_bit_exact(self, instrument, granularity):
@@ -362,7 +365,7 @@ class TestCFastKernelsParity:
                 df, sig, instrument, granularity,
                 params={'stop_mult': stop_mult, 'atr_window': 14},
             )
-            ref_score = pu.compute_gt_score(ref_net)
+            ref_score = pu.compute_gt_score(ref_net, granularity=granularity)
 
             net_buf = np.empty(len(df) - 1, dtype=np.float64)
             fused_score = fk.eval_stop_net_gt_fast(
@@ -371,6 +374,7 @@ class TestCFastKernelsParity:
                 cache['commission_pct'], cache['in_roll_flat'], cache['rt'],
                 cache['daily_swap'], cache['short_swap'], cache['gaps'],
                 pu.SORTINO_CAP, net_buf,
+                bars_per_year=cache['bars_per_year'],
             )
             np.testing.assert_allclose(net_buf, ref_net.to_numpy(), rtol=0.0, atol=1e-15)
             assert fused_score == pytest.approx(ref_score, rel=0.0, abs=1e-13)

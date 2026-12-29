@@ -289,7 +289,7 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
 
     if np.any(held_same):
         if roll is None or instrument in roll:
-            net[held_same] -= 2.0 * side[held_same]
+            net[held_same] -= (2.0 * side[held_same]) / bars_per_day
         else:
             if daily:
                 gaps = np.ones(n - 1, dtype=float)
@@ -365,9 +365,11 @@ def _maxdd(r):
     return float((eq / eq.cummax() - 1).min())
 
 
-def metrics(sig, net):
+def metrics(sig, net, tf='D'):
+    import pipeline_utils as pu
+    bpy = pu._bars_per_year(tf or 'D')
     longs, shorts = int((sig > 0).sum()), int((sig < 0).sum())
-    ann, vol = net.mean() * 252, net.std() * np.sqrt(252)
+    ann, vol = net.mean() * bpy, net.std() * np.sqrt(bpy)
     yr = (1 + net).groupby(net.index.year).prod() - 1
     tot = (1 + net).prod() - 1
     top2 = yr.sort_values(ascending=False).iloc[:2].sum()
@@ -485,14 +487,14 @@ def hold_cap_check(sig, params):
             'verdict': 'BINDS' if over == 0 else 'DOES NOT BIND (entries chain)'}
 
 
-def recent_entry_decay(sig, net, baseline_gt):
+def recent_entry_decay(sig, net, baseline_gt, tf='D'):
     w = recent_decay_window(sig)
     if w['start'] is None or w['in_window'] < RECENT_DECAY_MIN_ENTRIES:
         return dict(status='INSUFFICIENT', entries=w['entries'],
                     in_window=w['in_window'], capped_by=w['capped_by'], threshold=None)
     start = w['start']
     recent = net.iloc[start:].dropna()
-    recent_gt = compute_gt_score(recent)
+    recent_gt = compute_gt_score(recent, granularity=tf or 'D')
     recent_ret = float((1 + recent).prod() - 1) if len(recent) else 0.0
     threshold = max(0.0, (baseline_gt or 0.0) * RECENT_DECAY_GT_FRACTION)
     decayed = recent_ret <= 0 or recent_gt < threshold
@@ -843,11 +845,11 @@ def entry_operator_arm(st, df, sig, net):
         if isinstance(sig_flipped, tuple):
             sig_flipped = sig_flipped[0]
         sig_flipped = pd.Series(np.asarray(sig_flipped), index=df.index).fillna(0)
-        flipped_metrics = metrics(sig_flipped, net_returns(st, df, sig_flipped))
+        flipped_metrics = metrics(sig_flipped, net_returns(st, df, sig_flipped), tf=st.get('tf', 'D'))
     except Exception as e:
         return {'status': 'n/a', 'reason': repr(e)[:120]}
     return {'status': 'ok', 'flipped_metrics': flipped_metrics,
-            'shipped_metrics': metrics(sig, net), 'src': new_code}
+            'shipped_metrics': metrics(sig, net, tf=st.get('tf', 'D')), 'src': new_code}
 
 
 def _fmt_entry_op(ec):
@@ -1011,8 +1013,8 @@ def main():
               f"run is {hc['max_run']} ({hc['over']}/{hc['runs']} runs over) -> {hc['verdict']}")
 
     print("\n-- reconstruction (full-history, at best_params + live stop) --")
-    m = metrics(sig, net)
-    decay = recent_entry_decay(sig, net, st['wf'])
+    m = metrics(sig, net, tf=st.get('tf', 'D'))
+    decay = recent_entry_decay(sig, net, st['wf'], tf=st.get('tf', 'D'))
     print(_fmt('CAND', m))
     print(_fmt_decay(decay))
     print("per-year:", {int(y): round(x * 100) for y, x in m['yr'].items()})
@@ -1037,7 +1039,7 @@ def main():
     if a.split:
         print("\n-- long/short split --")
         for name, ss in [('LONG', sig.where(sig > 0, 0)), ('SHORT', sig.where(sig < 0, 0))]:
-            print(_fmt(name, metrics(ss, net_returns(st, df, ss))))
+            print(_fmt(name, metrics(ss, net_returns(st, df, ss), tf=st.get('tf', 'D'))))
 
     inc = incumbents(st['inst'], a.sid, c)
     if inc and not a.book_corr:
@@ -1045,8 +1047,8 @@ def main():
         for iid in inc:
             ist = load(iid, c)
             idf = build_data(ist); isig = signal(ist, idf); inet = net_returns(ist, idf, isig)
-            print(_fmt(iid.split('_auto_')[0] + '/' + iid[-3:], metrics(isig, inet)))
-            print("       " + _fmt_decay(recent_entry_decay(isig, inet, ist['wf'])))
+            print(_fmt(iid.split('_auto_')[0] + '/' + iid[-3:], metrics(isig, inet, tf=ist.get('tf', 'D'))))
+            print("       " + _fmt_decay(recent_entry_decay(isig, inet, ist['wf'], tf=ist.get('tf', 'D'))))
             pc = pair_correlation(sig, net, isig, inet, min_both=10)
             print(f"       corr vs CAND: full {pc['full']:+.2f}  "
                   f"both-in-mkt {pc['both_in_mkt']:+.2f}  same-dir {pc['same_dir']:.0%}")

@@ -43,6 +43,7 @@ from pipeline_utils import (
     init_db,
     compute_net_strategy_returns,
     gt_score_zero_reason,
+    _bars_per_year,
     STOP_MULT_SWEEP,
     validator_hash,
 )
@@ -670,7 +671,7 @@ def validate_on_timeframe(dev_data, full_data, holdout_data, strategy_func, para
                 _sig = strategy_func(dev_data, best_params)
                 _ret = compute_net_strategy_returns(
                     dev_data, _sig, instrument, granularity, params=best_params)
-                _r = gt_score_zero_reason(_ret)
+                _r = gt_score_zero_reason(_ret, granularity=granularity)
                 if _r:
                     _why = f' [{_r}]'
             except Exception as _e:
@@ -727,7 +728,7 @@ def validate_on_timeframe(dev_data, full_data, holdout_data, strategy_func, para
     _wf_why = ''
     if wf_score == 0.0:
         try:
-            _r = gt_score_zero_reason(wf_result.get('all_oos_returns'))
+            _r = gt_score_zero_reason(wf_result.get('all_oos_returns'), granularity=granularity)
             if _r:
                 _wf_why = f' [{_r}]'
         except Exception:
@@ -911,10 +912,11 @@ def validate_on_timeframe(dev_data, full_data, holdout_data, strategy_func, para
         # Raw annualised holdout return. ho_score (a GT-Score) is floored at 0,
         # so a strategy that lost 0.5% and one that lost 40% both record HO=0.
         # The raw return preserves the magnitude so HO failures are analyzable.
-        ho_ann_return = float(ho_returns.mean() * 252) if len(ho_returns) else 0.0
+        _bpy = _bars_per_year(granularity)
+        ho_ann_return = float(ho_returns.mean() * _bpy) if len(ho_returns) else 0.0
         if len(ho_returns) >= 10:
             max_dd = compute_max_drawdown(ho_returns)
-            calmar = compute_calmar_ratio(ho_returns)
+            calmar = compute_calmar_ratio(ho_returns, periods_per_year=_bpy)
             ulcer = compute_ulcer_index(ho_returns)
             if max_dd > MAX_OOS_DRAWDOWN or calmar < MIN_CALMAR_RATIO:
                 stress_note = f' | Stress: DD={max_dd:.2%}, Calmar={calmar:.2f}, Ulcer={ulcer:.2f}'
@@ -935,7 +937,7 @@ def validate_on_timeframe(dev_data, full_data, holdout_data, strategy_func, para
         _ho_why = ''
         if ho_score == 0.0:
             try:
-                _r = gt_score_zero_reason(ho_returns)
+                _r = gt_score_zero_reason(ho_returns, granularity=granularity)
                 if _r:
                     _ho_why = f' [{_r}]'
             except Exception:
@@ -1110,7 +1112,7 @@ def run_torture_tests(
     try:
         real_sigs = strategy_func(dev_data, best_params)
         real_returns = compute_net_strategy_returns(dev_data, real_sigs, instrument, granularity, params=best_params)
-        real_score = compute_gt_score(real_returns)
+        real_score = compute_gt_score(real_returns, granularity=granularity)
 
         shuffled_scores = []
         sig_vals = real_sigs.values.copy()
@@ -1118,7 +1120,7 @@ def run_torture_tests(
             shuffled = np.random.permutation(sig_vals)
             s = pd.Series(shuffled, index=real_sigs.index)
             r = compute_net_strategy_returns(dev_data, s, instrument, granularity, params=best_params)
-            shuffled_scores.append(compute_gt_score(r))
+            shuffled_scores.append(compute_gt_score(r, granularity=granularity))
 
         pct90 = float(np.percentile(shuffled_scores, 90))
         fragile = real_score <= pct90
@@ -1194,7 +1196,7 @@ def run_torture_tests(
                     continue
                 peer_returns = compute_net_strategy_returns(
                     peer_data, peer_sigs, _leg1, granularity, params=best_params)
-                _sc = compute_gt_score(peer_returns)
+                _sc = compute_gt_score(peer_returns, granularity=granularity)
                 _scores.append(_sc)
                 print(f"  [Torture] Transfer ({_label}): score={_sc:.4f}", flush=True)
             except Exception as e:
@@ -1699,7 +1701,10 @@ def validate_strategy(candidate: dict, skip_insert: bool = False) -> tuple:
     if dsr is not None:
         pass_status += f" | DSR={dsr:.2f}(desc)"   # DESCRIPTIVE Sharpe-vs-search-max, NOT an
                                                    # overfit verdict — see DSR_MIN comment.
-    conc = _concentration(cand_ret)
+    conc = _concentration(
+        cand_ret,
+        bars_per_year=max(1, int(round(_bars_per_year(best_overall['granularity'])))),
+    )
     if conc is not None:
         pass_status += f" | conc={conc:.0%}"  # observe-only: top-2-year share of gains (regime-beta signal)
     record_validation(

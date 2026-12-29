@@ -1227,11 +1227,12 @@ def _category_guidance(name: str) -> str:
 # ── Inline fallbacks — byte-identical to the md CONSTRAINT blocks ───────────
 _FALLBACK_WILD = (
     "WILD MODE: Ignore conventional strategy families. Propose something "
-    "structurally different — non-standard entry logic, path/bar geometry, or "
-    "exotic exit rule. Choose timeframe `D` (preferred) or `W` ONLY (do NOT "
-    "choose `H1` or `H4`). On `W` bars, keep every rolling lookback `<= 16` "
-    "bars so walk-forward windows (~52 weekly bars) do not abort `[too_short]`, "
-    "and respect the instrument's measured weekly autocorrelation sign."
+    "structurally different — unusual timeframe (`H4`, `H1`, `D`, or `W`), "
+    "non-standard entry logic, path/bar geometry, or exotic exit rule. On `W` "
+    "bars, keep every rolling lookback `<= 16` bars so walk-forward windows "
+    "(~52 weekly bars) do not abort `[too_short]`, and respect the instrument's "
+    "measured weekly autocorrelation sign. On `H4`/`H1` bars, keep holding "
+    "periods multi-bar so spread does not dominate edge."
 )
 _FALLBACK_MACRO = (  # {instrument} {cols} {driver} tokens
     "MACRO MODE: build a strategy whose edge IS a macro relationship. "
@@ -3893,8 +3894,9 @@ def _wild_mode_for(visit: int) -> str:
     return (
         _WILD_CONSTRAINT
         + f"\n\nTHIS VISIT IS PINNED — be different in THIS direction: MECHANISM = "
-          f"{name}: {prose}. Pick timeframe D (preferred) or W ONLY — do NOT pick "
-          f"H1 or H4 (non-deployable on the daily/weekly prop runner). If you pick "
+          f"{name}: {prose}. Timeframe is free (D, H4, H1, or W — H4/H1 are open "
+          f"for exploration; keep intraday holds multi-bar so spread does not "
+          f"dominate edge). If you pick "
           f"W, keep ALL rolling lookbacks <= 16 bars so walk-forward windows (~52 "
           f"weekly bars) do not abort [too_short], and match the instrument's "
           f"measured weekly autocorrelation sign. Build this mechanism rather than "

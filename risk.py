@@ -408,7 +408,7 @@ def compute_portfolio_drawdown(
 # EQUITY CURVE RISK METRICS
 # ============================================================================
 
-def compute_calmar_ratio(returns: pd.Series) -> float:
+def compute_calmar_ratio(returns: pd.Series, periods_per_year: float = 252.0) -> float:
     """
     Calmar Ratio = annualized geometric return (CAGR) / max drawdown.
 
@@ -421,7 +421,7 @@ def compute_calmar_ratio(returns: pd.Series) -> float:
     total_growth = float((1.0 + returns).prod())
     if bool((returns <= -1.0).any()) or total_growth <= 0.0:
         return -1.0
-    ann_return = total_growth ** (252.0 / len(returns)) - 1.0
+    ann_return = total_growth ** (periods_per_year / len(returns)) - 1.0
     max_dd = compute_max_drawdown(returns)
     if max_dd < 1e-6:
         return 0.0

@@ -336,6 +336,62 @@ class TestSwapPerBarScaling:
         assert pu._bars_per_day('M30') == 48.0
         assert pu._bars_per_day('W')   == 0.2
 
+    def test_roll_flat_intraday_is_amortized_by_bars_per_day(self):
+        """Roll-flat happens once per day, not once per H4/H1/M30 bar."""
+        assert 'NAS100_USD' in pu.ROLL_FLAT_SCOPE
+        data = self._flat_data(50)
+        sigs = self._all_long(50)
+        raw = pu.compute_strategy_returns(data, sigs)
+        net_d = pu.apply_trading_costs(raw, sigs, 'NAS100_USD', granularity='D')
+        per_bar_d = float(raw.iloc[5] - net_d.iloc[5])
+        for tf, bpd in (('H4', 6.0), ('H1', 24.0), ('M30', 48.0)):
+            net_tf = pu.apply_trading_costs(raw, sigs, 'NAS100_USD', granularity=tf)
+            per_bar_tf = float(raw.iloc[5] - net_tf.iloc[5])
+            assert per_bar_tf == pytest.approx(per_bar_d / bpd, rel=1e-12)
+            # Cached grid-eval path must match uncached path exactly
+            cache = pu._build_grid_eval_cache(data, 'NAS100_USD', tf)
+            net_cached = pu.apply_trading_costs(
+                raw, sigs, 'NAS100_USD', granularity=tf, data=data, _cache=cache
+            )
+            np.testing.assert_allclose(net_cached.to_numpy(), net_tf.to_numpy(), atol=1e-15)
+
+    def test_gt_score_annualizes_by_granularity(self):
+        """Equal annualized Sharpe/Sortino across D/H4/H1/M30/W must not be crushed on intraday."""
+        # Construct a clean alternating return stream with fixed per-bar mean/std
+        base = np.array([0.012, -0.006] * 50, dtype=np.float64)
+        gt_d = pu.compute_gt_score(base, granularity='D')
+        # Scale per-bar returns by 1/sqrt(bpd) for mean and vol -> wait: to keep
+        # SAME annualized Sharpe S = (mu/sigma)*sqrt(ann), scale mu by 1/sqrt(k)
+        # while keeping sigma fixed? Even simpler: keep same win rate & scale
+        # mean/std ratio by 1/sqrt(ann/252) -> exact Sharpe & Sortino parity.
+        for tf, bpy in (('H4', 252.0 * 6.0), ('H1', 252.0 * 24.0), ('M30', 252.0 * 48.0), ('W', 52.0)):
+            assert pu._bars_per_year(tf) == pytest.approx(bpy)
+            gt_tf = pu.compute_gt_score(base, granularity=tf)
+            if bpy > 252.0:
+                assert gt_tf > gt_d, f'{tf} should score higher than unscaled D on identical per-bar ratio'
+            else:
+                assert gt_tf < gt_d, 'W should not be inflated by sqrt(252/52)'
+        # Exact ratio check: same per-bar series has Sharpe scaled by sqrt(bpy/252)
+        neg_base = -base
+        assert pu.compute_gt_score(neg_base, granularity='H4') == 0.0
+        reason = pu.gt_score_zero_reason(pd.Series(neg_base), granularity='H4')
+        assert reason is not None and reason.startswith(pu.GT_ZERO_CLAMPED)
+
+    def test_calmar_and_evaluate_strategy_intraday_scaling(self):
+        import risk
+        import evaluate_strategy as es
+        r = pd.Series([0.001, -0.0004] * 100)
+        c_d = risk.compute_calmar_ratio(r, periods_per_year=252.0)
+        c_h4 = risk.compute_calmar_ratio(r, periods_per_year=252.0 * 6.0)
+        assert c_h4 > c_d
+
+        idx = pd.date_range('2024-01-01', periods=200, freq='4h')
+        net = pd.Series([0.001, -0.0004] * 100, index=idx)
+        sig = pd.Series(1, index=idx)
+        m_d = es.metrics(sig, net, tf='D')
+        m_h4 = es.metrics(sig, net, tf='H4')
+        assert m_h4['sharpe'] == pytest.approx(m_d['sharpe'] * np.sqrt(6.0), rel=1e-12)
+
 
 class TestComputeNetStrategyReturns:
     def test_combined_pipeline(self):
