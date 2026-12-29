@@ -2649,18 +2649,46 @@ def deferred_drain(sleeves, state, adapters, live, now=None):
             continue
 
 
+def _fetch_open_pos_ids(adapters, tries=3, delay=2.0, sleep=time.sleep):
+    """Fetch {pos_id: signed_units} from the broker with short retries.
+
+    Returns None (NEVER {}) if every attempt fails so callers skip broker-absence
+    reconciliation instead of treating a transient read timeout as 'every open
+    position is gone' and cancelling every broker stop.
+    """
+    fix_map = (adapters or {}).get('fix') or {}
+    if not fix_map:
+        return {}
+    ad = next(iter(fix_map.values()))
+    last_exc = None
+    for attempt in range(max(1, int(tries))):
+        try:
+            cl = getattr(ad, 'client', None)
+            if cl is not None and hasattr(cl, 'start'):
+                cl.start()
+            return ad.open_pos_ids()
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < tries:
+                wait = delay * (attempt + 1)
+                print(f"  [reconcile] open_pos_ids failed (attempt {attempt + 1}/{tries}): "
+                      f"{exc} — retrying in {wait:.1f}s", flush=True)
+                sleep(wait)
+    print(f"  [reconcile] failed after {tries} attempts: {last_exc} "
+          f"— skipping broker-absence reconcile this pass", flush=True)
+    return None
+
+
 def run_once(sleeves, state, live, adapters, trade=True):
     """trade=True: full pass (reconcile + stops + open/close on signal change).
     trade=False: stop-only backstop (reconcile + software stop, NO entries) — used
     for the hourly safety net between daily-close evals when --at is set."""
     _refresh_marks(adapters)                       # feed live px + quote->USD so equity() is USD-correct
     equity = adapters['equity']() if adapters else FIX_START_EQUITY
-    open_ids = {}
-    if adapters:                                   # fresh broker snapshot for reconciliation
-        try: open_ids = next(iter(adapters['fix'].values())).open_pos_ids()
-        except Exception as e: print(f"  [reconcile] failed: {e}")
+    open_ids = _fetch_open_pos_ids(adapters) if adapters else {}
+    n_pos = len(open_ids) if open_ids is not None else 'UNAVAILABLE'
     print(f"[{datetime.utcnow().isoformat()}] {'LIVE' if live else 'DRY-RUN'}  equity={equity:.2f}  "
-          f"sleeves={len(sleeves)}  broker_positions={len(open_ids)}")
+          f"sleeves={len(sleeves)}  broker_positions={n_pos}")
     # A latched halt must block the PASS, not just new ticks. Without this the
     # 21:15 trigger would re-open the whole book minutes after the guard flattened
     # it — the breaker would look like it fired and changed nothing.
@@ -2692,7 +2720,9 @@ def run_once(sleeves, state, live, adapters, trade=True):
             min_units, min_spec, min_implied = min_lot_implied_risk(s, atr, equity)
 
             # (1) RECONCILE: broker no longer holds our position -> broker stop fired or manual close.
-            if live and st.get('pos_id') and st['pos_id'] not in open_ids:
+            # Guard on `open_ids is not None`: a failed broker snapshot must never look
+            # like "zero positions at broker" and cancel every attached stop.
+            if live and open_ids is not None and st.get('pos_id') and st['pos_id'] not in open_ids:
                 # Cancel the protective stop too: if the stop FIRED it's already filled (cancel is a
                 # harmless no-op); if the position was closed manually/by reset, the stop is still
                 # pending and would orphan -> a later trigger opens an unwanted hedge.
@@ -3140,14 +3170,16 @@ def dump_venue_symbols(cl):
         return []
 
 
-def dump_venue_cost_card(cl, syms, out_path=None):
-    """Capture swap & commission fields for all mapped symbols on boot.
+def dump_venue_cost_card(cl, syms, out_path=None, active_insts=None):
+    """Capture swap, commission, tradingMode & schedule fields for all mapped
+    symbols on boot.
 
     Reuses the already-authenticated cTrader client (`cl`) with a single
     batch `ProtoOASymbolByIdReq` and writes atomically to `ctrader_cost_card.json`
     so `ctrader_costs` / `book_simulator` / `risk_model_sim` automatically price
     new instruments (e.g. LTC_USD, CN50_USD) without manual dict edits or a
-    second broker session. Never raises.
+    second broker session. Also flags any symbol whose venue `tradingMode` is not
+    ENABLED or disallows short selling. Never raises.
     """
     try:
         from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASymbolByIdReq
@@ -3179,6 +3211,21 @@ def dump_venue_cost_card(cl, syms, out_path=None):
         _cc.clear_cost_card_cache()
         print(f"VENUE=ctrader — wrote cost card for {len(parsed)} symbols -> {dest}",
               flush=True)
+        active = set(active_insts or ())
+        for inst in sorted(parsed):
+            row = parsed[inst]
+            tm = row.get('trading_mode')
+            ess = row.get('enable_short_selling')
+            if (tm is not None and tm != 0) or ess is False:
+                tag = ' [LIVE BOOK]' if inst in active else ''
+                sched = row.get('schedule') or []
+                tz = row.get('schedule_timezone') or '?'
+                print(
+                    f"VENUE=ctrader — ⚠️  {inst}{tag} (symbol {row.get('symbol_id')}) "
+                    f"trading_mode={row.get('trading_mode_name')} ({tm}) "
+                    f"enable_short_selling={ess} schedule={len(sched)} intervals ({tz})",
+                    flush=True,
+                )
         return parsed
     except Exception as e:                      # noqa: BLE001 - diagnostic only
         print(f"VENUE=ctrader — cost card dump FAILED ({type(e).__name__}: {e})",
@@ -3186,10 +3233,32 @@ def dump_venue_cost_card(cl, syms, out_path=None):
         return {}
 
 
-def _ctrader_nav(cl):
-    """Live cTrader equity (balance + net unrealized P&L), falling back to balance
-    only if the unrealized PnL query fails transiently."""
-    bal = float(cl.get_trader()['balance'])
+def _ctrader_nav(cl, tries=3, delay=2.0, sleep=time.sleep):
+    """Live cTrader equity (balance + net unrealized P&L).
+
+    Retries transient read timeouts (and calls `cl.start()` so a transport
+    discarded after REQUEST_REBUILD_AFTER consecutive timeouts rebuilds) rather
+    than letting one 10s blip abort the daily pass after `trade_now` was
+    already consumed. Falls back to balance if only the unrealized PnL query
+    fails transiently.
+    """
+    bal = None
+    last_exc = None
+    for attempt in range(max(1, int(tries))):
+        try:
+            if hasattr(cl, 'start'):
+                cl.start()
+            bal = float(cl.get_trader()['balance'])
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < tries:
+                wait = delay * (attempt + 1)
+                print(f"  [equity] get_trader failed (attempt {attempt + 1}/{tries}): "
+                      f"{exc} — retrying in {wait:.1f}s", file=sys.stderr, flush=True)
+                sleep(wait)
+    if bal is None:
+        raise last_exc
     try:
         pnl = cl.get_unrealized_pnl()
         return bal + sum(v['net'] for v in pnl.values())
@@ -3222,7 +3291,7 @@ def build_live_adapters(sleeves):
         print(f"VENUE=ctrader — execution over Open API, stops attached to positions",
               flush=True)
         dump_venue_symbols(_cl)
-        dump_venue_cost_card(_cl, _syms)
+        dump_venue_cost_card(_cl, _syms, active_insts=insts)
         return {'fix': fix, 'price': price,
                 'equity': lambda: _ctrader_nav(_cl)}
     os.environ['BROKER'] = 'fix'
