@@ -73,10 +73,10 @@ def _f(v, nd=3):
 
 
 LIVE_INITIAL_EQUITY = 100_000.0
-# Production carry policy (read from ds81 /srv/ctrader/env 2026-12-16). Env still
+# Production carry policy (read from ds81 /srv/ctrader/env 2026-12-29). Env still
 # wins so the dashboard can follow the next scope change without a code edit.
-_LIVE_ROLL_FLAT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
-                   "SPX500_USD,WTICO_USD")
+_LIVE_ROLL_FLAT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,"
+                   "SPX500_USD,WTICO_USD,LTC_USD")
 _LIVE_WEEKEND_FLAT = ("NAS100_USD,DE30_EUR,XAU_USD,XAG_USD,AU200_AUD,"
                       "SPX500_USD,WTICO_USD")
 

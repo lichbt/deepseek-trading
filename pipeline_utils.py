@@ -805,6 +805,7 @@ CTRADER_SPREAD_PCT = {
     'GBP_JPY':    0.0001069,
     'BTC_USD':    0.0000806,
     'ETH_USD':    0.0002413,
+    'LTC_USD':    0.0031657,  # measured 2026-12-29 02:19Z (5 ticks, mid 39.6819, spread $0.12562)
 }
 
 # Instruments the POD closes before the daily rollover, so no swap is charged and
