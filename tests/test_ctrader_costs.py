@@ -184,3 +184,73 @@ def test_book_simulator_facade_exports():
     assert callable(BS.config_from)
     assert S.SWAP_PER_UNIT_DAY is CC.SWAP_PER_UNIT_DAY
     assert S.CTRADER_COMMISSION is CC.CTRADER_COMMISSION
+
+
+def test_parse_symbol_cost_payload_captures_trading_mode_schedule_and_holidays():
+    sym = SimpleNamespace(
+        symbolId=124, pipPosition=2, lotSize=100,
+        swapLong=-2.43, swapShort=-2.76,
+        swapCalculationType=0, swapRollover3Days=5,
+        commission=0, commissionType=1,
+        tradingMode=1,
+        enableShortSelling=False,
+        scheduleTimeZone='America/New_York',
+        schedule=[SimpleNamespace(startSecond=3600, endSecond=7200)],
+        holiday=[SimpleNamespace(
+            name='New Year', holidayDate=20454, isRecurring=True,
+            startSecond=0, endSecond=86400, scheduleTimeZone='UTC',
+        )],
+    )
+    row = CC.parse_symbol_cost_payload(sym)
+    assert row['trading_mode'] == 1
+    assert row['trading_mode_name'] == 'DISABLED_WITHOUT_PENDINGS_EXECUTION'
+    assert row['enable_short_selling'] is False
+    assert row['schedule_timezone'] == 'America/New_York'
+    assert row['schedule'] == [[3600, 7200]]
+    assert row['holidays'] == [{
+        'name': 'New Year',
+        'date_days': 20454,
+        'recurring': True,
+        'start_second': 0,
+        'end_second': 86400,
+        'timezone': 'UTC',
+    }]
+
+
+def test_dump_venue_cost_card_warns_on_disabled_or_no_short_symbol(monkeypatch, tmp_path, capsys):
+    class _FakeReq:
+        def __init__(self):
+            self.ctidTraderAccountId = None
+            self.symbolId = []
+
+    fake_pb2 = SimpleNamespace(ProtoOASymbolByIdReq=_FakeReq)
+    monkeypatch.setitem(sys.modules, 'ctrader_open_api', SimpleNamespace())
+    monkeypatch.setitem(sys.modules, 'ctrader_open_api.messages', SimpleNamespace())
+    monkeypatch.setitem(sys.modules, 'ctrader_open_api.messages.OpenApiMessages_pb2', fake_pb2)
+
+    class _FakeClient:
+        account_id = 48171893
+
+        def send(self, req, timeout=15):
+            return SimpleNamespace(symbol=[
+                SimpleNamespace(
+                    symbolId=124, pipPosition=2, lotSize=100,
+                    swapLong=-2.43, swapShort=-2.76,
+                    swapCalculationType=0, swapRollover3Days=5,
+                    commission=0, commissionType=1,
+                    tradingMode=3, enableShortSelling=True,
+                    scheduleTimeZone='America/New_York',
+                    schedule=[SimpleNamespace(startSecond=100, endSecond=200)],
+                ),
+            ])
+
+    out_path = tmp_path / 'ctrader_cost_card.json'
+    syms = {'instruments': {'CN50_USD': {'symbol_id': 124, 'pip_position': 2, 'lot_size': 100}}}
+    got = fix_runner.dump_venue_cost_card(
+        _FakeClient(), syms, out_path=out_path, active_insts={'CN50_USD'},
+    )
+    assert got['CN50_USD']['trading_mode'] == 3
+    assert got['CN50_USD']['trading_mode_name'] == 'CLOSE_ONLY_MODE'
+    out = capsys.readouterr().out
+    assert 'CN50_USD [LIVE BOOK]' in out
+    assert 'CLOSE_ONLY_MODE' in out

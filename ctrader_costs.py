@@ -192,8 +192,17 @@ def decode_commission(raw: Any, commission_type: Any,
     return None
 
 
+TRADING_MODES: Dict[int, str] = {
+    0: 'ENABLED',
+    1: 'DISABLED_WITHOUT_PENDINGS_EXECUTION',
+    2: 'DISABLED_WITH_PENDINGS_EXECUTION',
+    3: 'CLOSE_ONLY_MODE',
+}
+
+
 def parse_symbol_cost_payload(sym: Any, spec: Optional[dict] = None) -> dict:
-    """Extract normalized swap & commission fields from a `ProtoOASymbol`."""
+    """Extract normalized swap, commission, and tradability/schedule fields from
+    a `ProtoOASymbol`."""
     spec = spec or {}
     pip = getattr(sym, 'pipPosition', None)
     if pip is None:
@@ -205,6 +214,26 @@ def parse_symbol_cost_payload(sym: Any, spec: Optional[dict] = None) -> dict:
     roll3 = getattr(sym, 'swapRollover3Days', None)
     comm_raw = getattr(sym, 'commission', None)
     comm_type = getattr(sym, 'commissionType', None)
+    tm = getattr(sym, 'tradingMode', None)
+    ess = getattr(sym, 'enableShortSelling', None)
+    sched_tz = getattr(sym, 'scheduleTimeZone', None) or None
+    raw_sched = getattr(sym, 'schedule', None)
+    schedule = ([[int(iv.startSecond), int(iv.endSecond)] for iv in raw_sched]
+                if raw_sched else None)
+    raw_holidays = getattr(sym, 'holiday', None)
+    holidays = None
+    if raw_holidays:
+        holidays = [
+            {
+                'name': getattr(h, 'name', '') or '',
+                'date_days': int(getattr(h, 'holidayDate', 0)),
+                'recurring': bool(getattr(h, 'isRecurring', False)),
+                'start_second': int(getattr(h, 'startSecond', 0)),
+                'end_second': int(getattr(h, 'endSecond', 0)),
+                'timezone': getattr(h, 'scheduleTimeZone', None) or None,
+            }
+            for h in raw_holidays
+        ]
 
     swap_per_unit_day_quote: Optional[float] = None
     swap_pct_notional_day: Optional[float] = None
@@ -230,6 +259,12 @@ def parse_symbol_cost_payload(sym: Any, spec: Optional[dict] = None) -> dict:
         'commission_raw': float(comm_raw) if comm_raw is not None else None,
         'commission_type': int(comm_type) if comm_type is not None else None,
         'commission': list(comm) if comm is not None else None,
+        'trading_mode': int(tm) if tm is not None else None,
+        'trading_mode_name': TRADING_MODES.get(int(tm), str(tm)) if tm is not None else None,
+        'enable_short_selling': bool(ess) if ess is not None else None,
+        'schedule_timezone': str(sched_tz) if sched_tz else None,
+        'schedule': schedule,
+        'holidays': holidays,
     }
 
 
