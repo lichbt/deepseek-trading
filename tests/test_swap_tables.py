@@ -104,3 +104,18 @@ def test_wtico_still_matches_the_accrual_that_validated_the_xcu_roll():
     # 4720224 held 1 unit and took exactly -0.70 on the same 2026-08-27 roll
     assert S.SWAP_PER_UNIT_DAY['WTICO_USD'] == pytest.approx(-0.70, rel=1e-9)
     assert 'WTICO_USD' not in S.SWAP_DERIVED
+
+
+def test_hk33_is_measured_not_derived():
+    """HK33_HKD left SWAP_DERIVED on 2026-12-29 after live accrual confirmation.
+
+    Position 5742792 (hk33hkd_auto_20260907_173717_i12, 5.64u short) held from
+    2026-12-24T02:15Z to 2026-12-29T03:43Z (5 charge-days: Thu 1 + Fri 3x + Mon 1)
+    accrued -$0.85 USD vs card -$0.859 (1.0% error), confirming the low ~0.9%/yr
+    long / ~0.38%/yr short rate. Live cTrader spread sampled 6.57 pts / 22,647.18
+    mid = 0.0002901 (2.90 bps RT).
+    """
+    import pipeline_utils as pu
+    assert 'HK33_HKD' not in S.SWAP_DERIVED
+    assert 'HK33_HKD' in S.SWAP_PCT_NOTIONAL_DAY
+    assert pu.CTRADER_SPREAD_PCT['HK33_HKD'] == pytest.approx(0.0002901, rel=1e-6)
