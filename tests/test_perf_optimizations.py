@@ -1,0 +1,340 @@
+"""Tests for the pure-Python performance optimizations in pipeline_utils and
+oanda_book_simulator: grid_search stop_mult signal caching + safety guards,
+precomputed cost/ATR cache parity, NumPy compute_gt_score parity, and
+pre-indexed book simulator edge cases.
+"""
+import numpy as np
+import pandas as pd
+import pytest
+
+import oanda_book_simulator as obs
+import pipeline_utils as pu
+
+
+def _ohlc_df(n=120, seed=42):
+    rng = np.random.default_rng(seed)
+    rets = rng.normal(0.0005, 0.01, size=n)
+    close = 100.0 * np.cumprod(1.0 + rets)
+    high = close * (1.0 + rng.uniform(0.001, 0.012, size=n))
+    low = close * (1.0 - rng.uniform(0.001, 0.012, size=n))
+    open_ = np.roll(close, 1)
+    open_[0] = close[0]
+    return pd.DataFrame({
+        'date': pd.date_range('2020-01-01', periods=n, freq='B'),
+        'open': open_,
+        'high': high,
+        'low': low,
+        'close': close,
+    })
+
+
+def _ref_pandas_gt_score(returns: pd.Series) -> float:
+    """Reference pandas implementation of compute_gt_score."""
+    if len(returns) < 2:
+        return 0.0
+    returns = returns.dropna()
+    if len(returns) < 2:
+        return 0.0
+    active = returns[returns != 0]
+    if len(active) < 20:
+        return 0.0
+    annual_ret = returns.mean() * 252
+    annual_vol = returns.std() * np.sqrt(252)
+    if annual_vol < 1e-6:
+        return 0.0
+    sharpe = annual_ret / annual_vol
+    downside = returns[returns < 0]
+    if len(downside) >= 2:
+        dd = downside.std() * np.sqrt(252)
+    elif len(downside) == 1:
+        dd = abs(downside.iloc[0]) * np.sqrt(252)
+    else:
+        dd = 0.0
+    sortino = annual_ret / dd if dd > 1e-8 else sharpe
+    sortino = max(-pu.SORTINO_CAP, min(pu.SORTINO_CAP, sortino))
+    win_rate = (active > 0).sum() / len(active)
+    return float(max(0.0, (sharpe + 2 * sortino + 2 * (win_rate - 0.5)) / 3.0))
+
+
+class TestGridSearchStopMultSignalCache:
+    def test_caches_signals_when_strategy_ignores_stop_mult(self):
+        df = _ohlc_df(120)
+        calls = []
+
+        def strat(data, params):
+            lb = params['lb']
+            calls.append(lb)
+            ma = data['close'].rolling(lb).mean()
+            sig = pd.Series(0, index=data.index)
+            sig[data['close'] > ma] = 1
+            sig[data['close'] < ma] = -1
+            return sig
+
+        grid = {'lb': [5, 10], 'stop_mult': [3.0, 2.0, 1.5]}
+        best_p, best_s = pu.grid_search(df, strat, grid, instrument='EUR_USD', granularity='D')
+        # 2 lb values × 3 stop_mult = 6 combos, but only 2 strategy_func calls
+        assert len(calls) == 2
+        assert 'stop_mult' in best_p
+        assert best_s >= 0.0
+
+    def test_does_not_cache_when_strategy_reads_stop_mult_statically(self):
+        df = _ohlc_df(120)
+        calls = []
+
+        def strat_reads_stop(data, params):
+            calls.append(params['stop_mult'])
+            s = pd.Series(1 if params['stop_mult'] >= 2.0 else -1, index=data.index)
+            return s
+
+        grid = {'lb': [5, 10], 'stop_mult': [3.0, 2.0, 1.5]}
+        pu.grid_search(df, strat_reads_stop, grid, instrument='EUR_USD', granularity='D')
+        assert len(calls) == 6
+
+    def test_spy_catches_dynamic_stop_mult_lookup(self):
+        df = _ohlc_df(120)
+        calls = []
+
+        def strat_dynamic(data, params):
+            key = 'stop' + '_mult'
+            val = params.get(key, 2.0)
+            calls.append(val)
+            return pd.Series(1 if val > 2.0 else -1, index=data.index)
+
+        grid = {'lb': [5, 10], 'stop_mult': [3.0, 2.0, 1.5]}
+        pu.grid_search(df, strat_dynamic, grid, instrument='EUR_USD', granularity='D')
+        assert len(calls) == 6
+
+    def test_spy_catches_dict_iteration_and_kwargs_unpacking(self):
+        df = _ohlc_df(120)
+        calls_iter = []
+        calls_kw = []
+
+        def strat_iter(data, params):
+            calls_iter.append(dict(params.items()))
+            return pd.Series(1, index=data.index)
+
+        def _inner(**kw):
+            return kw.get('stop_mult', 2.0)
+
+        def strat_kw(data, params):
+            calls_kw.append(_inner(**params))
+            return pd.Series(1, index=data.index)
+
+        grid = {'lb': [5, 10], 'stop_mult': [3.0, 2.0, 1.5]}
+        pu.grid_search(df, strat_iter, grid, instrument='EUR_USD', granularity='D')
+        pu.grid_search(df, strat_kw, grid, instrument='EUR_USD', granularity='D')
+        assert len(calls_iter) == 6
+        assert len(calls_kw) == 6
+
+
+class TestGridEvalCacheParity:
+    @pytest.mark.parametrize('instrument,granularity', [
+        ('EUR_USD', 'D'),
+        ('NAS100_USD', 'D'),
+        ('AU200_AUD', 'D'),
+        ('EUR_JPY', 'H4'),
+    ])
+    def test_cached_net_returns_match_uncached_bit_exact(self, instrument, granularity):
+        df = _ohlc_df(200, seed=7)
+        ma = df['close'].rolling(10).mean()
+        sig = pd.Series(0, index=df.index)
+        sig[df['close'] > ma] = 1
+        sig[df['close'] < ma] = -1
+
+        cache = pu._build_grid_eval_cache(df, instrument, granularity)
+        for stop_mult in (3.0, 2.0, 1.5):
+            params = {'stop_mult': stop_mult, 'atr_window': 14}
+            uncached = pu.compute_net_strategy_returns(
+                df, sig, instrument, granularity, params=params
+            )
+            cached_arr = pu.compute_net_strategy_returns(
+                df, sig, instrument, granularity, params=params,
+                _cache=cache, _return_array=True,
+            )
+            np.testing.assert_allclose(cached_arr, uncached.to_numpy(), rtol=0.0, atol=1e-15)
+
+
+class TestComputeGtScoreParity:
+    @pytest.mark.parametrize('vals', [
+        [],
+        [0.01],
+        [0.01] * 15,
+        [0.0] * 40,
+        [0.01] * 30,                                      # zero losses
+        [0.01] * 25 + [-0.005] + [0.01] * 5,             # 1 loss
+        [0.01, -0.005] * 25,                              # 2+ losses
+        [-0.02, 0.001] * 25,                              # negative clamped to 0
+        [np.nan, 0.01, -0.005, 0.0, 0.02] * 15,           # NaNs + zeros mixed
+    ])
+    def test_matches_pandas_reference(self, vals):
+        s = pd.Series(vals, dtype=float)
+        ref = _ref_pandas_gt_score(s)
+        assert pu.compute_gt_score(s) == pytest.approx(ref, rel=0.0, abs=1e-14)
+        assert pu.compute_gt_score(s.to_numpy()) == pytest.approx(ref, rel=0.0, abs=1e-14)
+
+
+class TestSimulatorPreindexEdgeCases:
+    def test_handles_quote_to_usd_none_and_duplicate_dates(self):
+        dates = pd.to_datetime(['2026-01-01', '2026-01-02', '2026-01-02', '2026-01-05'])
+        frame = pd.DataFrame({
+            'date': dates,
+            'open': [100.0, 100.0, 999.0, 102.0],
+            'high': [100.0, 103.0, 999.0, 104.0],
+            'low': [100.0, 99.0, 999.0, 101.0],
+            'close': [100.0, 102.0, 999.0, 103.0],
+        })
+        sleeve = obs.Sleeve(
+            's', 'EUR_USD', frame, pd.Series([1, 1, 1, 1]), pd.Series([1.0] * 4),
+            1.0, set(), 100.0, None, units=10.0, direction=1, entry=100.0, stop=0.0,
+        )
+        res = obs.simulate([sleeve], dates[1], dates[-1])
+        # First occurrence of 2026-01-02 (close=102, not 999) must win
+        assert len(res) == 2
+        assert res.pnl.iloc[0] == pytest.approx(20.0)
+
+
+class TestCFastKernelsParity:
+    def test_c_kernel_compiles_and_loads(self):
+        import fast_kernels as fk
+        assert fk.load_kernels() is not None
+
+    def test_compute_returns_with_stop_c_matches_python_bit_exact(self, monkeypatch):
+        import fast_kernels as fk
+        assert fk.load_kernels() is not None
+        df = _ohlc_df(500, seed=123)
+        rng = np.random.default_rng(99)
+        sig = pd.Series(rng.choice([-1, 0, 1], size=len(df)), index=df.index)
+
+        for stop_mult in (1.0, 1.5, 2.0, 3.0):
+            # C path
+            g_c, h_c = pu.compute_returns_with_stop(df, sig, stop_mult=stop_mult, atr_window=14)
+            # Pure-Python fallback
+            monkeypatch.setattr(pu, '_stop_loop_fast', None)
+            g_py, h_py = pu.compute_returns_with_stop(df, sig, stop_mult=stop_mult, atr_window=14)
+            monkeypatch.undo()
+            np.testing.assert_allclose(g_c.to_numpy(), g_py.to_numpy(), rtol=0.0, atol=1e-15)
+            np.testing.assert_allclose(h_c.to_numpy(), h_py.to_numpy(), rtol=0.0, atol=0.0)
+
+    @pytest.mark.parametrize('guard_mode', ['none', 'perfect', 'slipped', 'leaky'])
+    @pytest.mark.parametrize('total_mode', ['underwater', 'static', 'step'])
+    @pytest.mark.parametrize('post_halt_flat', [0, 1, 2])
+    def test_mc_guarded_replay_matches_python_run_step_bit_exact(
+        self, guard_mode, total_mode, post_halt_flat
+    ):
+        import ctypes
+        import sys
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        import fast_kernels as fk
+        lib = fk.load_kernels()
+        assert lib is not None
+
+        scripts_dir = str(Path(__file__).resolve().parent.parent / 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import prop_guarded_mc as pg
+
+        rng = np.random.default_rng(42)
+        n = 60
+        rets = rng.normal(0.001, 0.015, size=n)
+        rets[5] = -0.026   # between caught_at (-0.028) and halt (-0.024)
+        rets[12] = -0.045  # deep breach
+        intra = rets - rng.uniform(0.0, 0.008, size=n)
+        intra_eq = intra - rng.uniform(0.0, 0.004, size=n)
+
+        n_steps = 80
+        indices = rng.integers(0, n, size=n_steps, dtype=np.int64)
+        shock_draws = rng.random(size=n_steps)
+        miss_draws = rng.random(size=n_steps)
+
+        class _ReplayRng:
+            def __init__(self):
+                self.k = 0
+                self.cur_day = -1
+
+            def integers(self, lo, hi):
+                self.cur_day = self.k
+                v = int(indices[self.k])
+                self.k += 1
+                return v
+
+            def random(self):
+                # First draw on a day is shock (if shock_p > 0), next is miss (if leaky)
+                if self._used_shock_on == self.cur_day:
+                    return float(miss_draws[self.cur_day])
+                self._used_shock_on = self.cur_day
+                return float(shock_draws[self.cur_day])
+
+        rr = _ReplayRng()
+        rr._used_shock_on = -999
+        shock_p = 0.05
+        a = SimpleNamespace(
+            mode=guard_mode, halt=-0.024, slip=0.004, p_miss=0.35,
+            post_halt_flat=post_halt_flat, daily=-0.03, total=-0.10,
+            total_mode=total_mode, consistency=0.50, max_days=n_steps,
+            block=1, bootstrap='moving', tail_shock_prob=shock_p, tail_shock_mult=1.5,
+        )
+        acct_py = pg._Acct()
+        step_total = -0.09 if total_mode == 'static' else -0.10
+        out_py, days_py = pg.run_step(
+            0.08, rets, rr, a, total=step_total, acct=acct_py,
+            intraday=intra, intraday_eq=intra_eq,
+        )
+
+        worst_obs = min(float(rets.min()), float(intra.min()), float(intra_eq.min()))
+        shock_ret = max(-0.99, min(0.0, worst_obs) * 1.5)
+        acct_io = np.array([1.0, 1.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float64)
+        days_c = ctypes.c_int64(0)
+        rc = lib.mc_guarded_replay_step_c(
+            n_steps,
+            indices.ctypes.data_as(fk._c_i64_p),
+            rets.ctypes.data_as(fk._c_dbl_p),
+            intra.ctypes.data_as(fk._c_dbl_p),
+            intra_eq.ctypes.data_as(fk._c_dbl_p),
+            shock_draws.ctypes.data_as(fk._c_dbl_p),
+            miss_draws.ctypes.data_as(fk._c_dbl_p),
+            0.08, step_total, -0.10,
+            fk._TOTAL_MODE_MAP[total_mode],
+            fk._GUARD_MODE_MAP[guard_mode],
+            -0.024, 0.004, 0.35, post_halt_flat, -0.03, 0.50, n_steps,
+            shock_p, shock_ret,
+            acct_io.ctypes.data_as(fk._c_dbl_p),
+            ctypes.byref(days_c),
+        )
+        code_to_name = {0: 'pass', 1: 'daily', 2: 'total', 3: 'timeout'}
+        assert code_to_name[rc] == out_py
+        assert days_c.value == days_py
+        assert acct_io[0] == pytest.approx(acct_py.equity, abs=1e-14)
+        assert acct_io[1] == pytest.approx(acct_py.peak, abs=1e-14)
+        assert acct_io[2] == pytest.approx(acct_py.max_dd, abs=1e-14)
+        assert acct_io[3] == pytest.approx(acct_py.low, abs=1e-14)
+        assert acct_io[4] == pytest.approx(acct_py.gain, abs=1e-14)
+        assert acct_io[5] == pytest.approx(acct_py.loss, abs=1e-14)
+
+    def test_mc_batch_c_matches_python_distribution(self):
+        import fast_kernels as fk
+        rng = np.random.default_rng(7)
+        rets = rng.normal(0.0006, 0.0055, size=1000)
+
+        # Deterministic check on realsim
+        always_pass = fk.mc_realsim_batch_fast(np.full(50, 0.01), 100, 30, 5, -0.03, -0.10, 0.10, 1)
+        assert always_pass['counts']['pass'] == 100
+        always_daily = fk.mc_realsim_batch_fast(np.full(50, -0.04), 100, 30, 5, -0.03, -0.10, 0.10, 1)
+        assert always_daily['counts']['daily'] == 100
+
+        # Statistical agreement on realistic distribution (50k C vs 5k Python)
+        import sys
+        from pathlib import Path
+        scripts_dir = str(Path(__file__).resolve().parent.parent / 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import prop_realsim_mc as prm
+
+        c_res = fk.mc_realsim_batch_fast(rets, 50000, 252, 10, prm.DAILY, prm.TOTAL, prm.PROFIT, 777)
+        py_rng = np.random.default_rng(777)
+        py_outs = [prm.classify(prm.sample_block(py_rng, rets, 252, 10)) for _ in range(4000)]
+        py_pass = sum(1 for o in py_outs if o[0] == 'pass') / 4000
+        c_pass = c_res['counts']['pass'] / 50000
+        assert abs(c_pass - py_pass) < 0.025
+
