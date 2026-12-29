@@ -113,7 +113,7 @@ def _historical_crypto_swap():
     """
     import pipeline_utils as pu
 
-    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD")}
+    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD", "LTC_USD")}
 
 def backtest(sid, con=None):
     """Live-account replay of one sleeve, using oanda_book_simulator's sizing.

@@ -210,12 +210,12 @@ def live_carry_scopes():
 def historical_swap_pct_override():
     """Crypto carry as fraction of notional for multi-year historical replay.
 
-    The measured per-unit BTC -60 / ETH -4 USD/unit/day cards were sampled at
-    2026 prices; at BTC ~$500 in 2016 they bill ~12%/day of notional and wipe
-    the sleeve. pipeline_utils has the fraction-of-notional rates.
+    The per-unit BTC -60 / ETH -4 / LTC -0.76 USD/unit/day cards were sampled
+    at 2026 prices; applied to historical prices they distort notional carry.
+    pipeline_utils has the fraction-of-notional rates.
     """
     import pipeline_utils as pu
-    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD")}
+    return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD", "LTC_USD")}
 
 # _half_spread, _commission, and swap_charge live in `ctrader_costs.py`
 # and are imported at the top of this module.

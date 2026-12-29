@@ -67,8 +67,8 @@ def test_broker_cost_card_fills_uncosted_instruments_without_overriding_measured
 ):
     card_path = tmp_path / 'ctrader_cost_card.json'
     doc = CC.build_cost_card_document({
-        'LTC_USD': {
-            'symbol_id': 127,
+        'SOL_USD': {
+            'symbol_id': 133,
             'swap_per_unit_day_quote': -0.04,
             'swap_pct_notional_day': None,
             'commission': ['pct_notional', 3e-4],
@@ -97,16 +97,16 @@ def test_broker_cost_card_fills_uncosted_instruments_without_overriding_measured
     monkeypatch.setenv('CTRADER_COST_CARD_PATH', str(card_path))
     CC.clear_cost_card_cache()
 
-    assert CC.is_swap_costed('LTC_USD')
-    assert CC.is_commission_costed('LTC_USD')
+    assert CC.is_swap_costed('SOL_USD')
+    assert CC.is_commission_costed('SOL_USD')
     assert CC.is_swap_costed('CN50_USD')
     assert CC.is_commission_costed('CN50_USD')
     assert not CC.is_swap_costed('TOTALLY_UNKNOWN')
     assert not CC.is_commission_costed('TOTALLY_UNKNOWN')
 
-    # LTC_USD (USD-quoted per-unit from card)
-    assert S.swap_charge('LTC_USD', 10.0, 50.0, 1.0, 2, False) == pytest.approx(-0.8)
-    assert S._commission('LTC_USD', 10.0, 50.0, 1.0, venue='ctrader', sides=1) == pytest.approx(0.15)
+    # SOL_USD (USD-quoted per-unit from card)
+    assert S.swap_charge('SOL_USD', 10.0, 50.0, 1.0, 2, False) == pytest.approx(-0.8)
+    assert S._commission('SOL_USD', 10.0, 50.0, 1.0, venue='ctrader', sides=1) == pytest.approx(0.15)
 
     # CN50_USD (pct-notional from card)
     assert S.swap_charge('CN50_USD', 2.0, 13000.0, 1.0, 1, False) == pytest.approx(-5.2)
@@ -161,6 +161,18 @@ def test_dump_venue_cost_card_writes_atomically_and_never_raises(monkeypatch, tm
             raise RuntimeError('broker timeout')
 
     assert fix_runner.dump_venue_cost_card(_BoomClient(), syms, out_path=tmp_path / 'x.json') == {}
+
+
+def test_ltcusd_hardcoded_costs_without_cost_card():
+    assert CC.is_swap_costed('LTC_USD')
+    assert CC.is_commission_costed('LTC_USD')
+    assert 'LTC_USD' in CC.SWAP_DERIVED
+    assert 'LTC_USD' in CC.SWAP_SEVEN_DAY_NO_TRIPLE
+    # Card 2026-12-28: swapLong/Short -7600 @pip 4 -> -0.76 USD/LTC/day
+    assert S.swap_charge('LTC_USD', 10.0, 41.655, 1.0, 1, False) == pytest.approx(-7.6)
+    # Card 2026-12-28 & live fill pos 5755192: 3e-4 per side ($0.7058 on 56.48u @ $41.655)
+    assert S._commission('LTC_USD', 56.48, 41.655, 1.0, venue='ctrader', sides=1) == pytest.approx(0.70580232)
+    assert S.historical_swap_pct_override()['LTC_USD'] == pytest.approx(-0.0095010)
 
 
 def test_book_simulator_facade_exports():

@@ -957,6 +957,11 @@ DAILY_SWAP_RATE = {
     # --- Crypto: measured per-unit rate / 2024+ mean close ---
     'BTC_USD':    -0.00074264,   # -60.0 USD/unit / 80793.12    -> 27.1%/yr
     'ETH_USD':    -0.0014146,    #  -4.0 USD/unit / 2827.66     -> 51.6%/yr
+    # LTC_USD: DERIVED 2026-12-28 from live broker card (symbol_id 127):
+    # swapLong = swapShort = -7600.0 @pipPosition 4 -> -0.76 USD/unit/day /
+    # 79.9920 (2024-01-01..2026-09-01 mean close) = -0.0095010/day (~346.8%/yr).
+    # Provisional until a live broker_swap accrual confirms the rate.
+    'LTC_USD':    -0.0095010,    # -0.76 USD/unit / 79.9920     -> 346.8%/yr
 
     # --- Equity indices ---
     # NAS100 is the MEASURED anchor (-35.875 USD/unit/day from a real Friday
@@ -1013,7 +1018,6 @@ SWAP_UNSOURCED = frozenset({
     'CORN_USD',    # grains are unroutable on The5ers, so no card row exists
     'SOYBN_USD',
     'WHEAT_USD',   # the simulator's -0.00012 is a labelled placeholder, not a source
-    'LTC_USD',     # not on the broker card
 })
 
 
@@ -1111,7 +1115,7 @@ SWAP_SHORT_RATIO = {
     'XCU_USD': 0.5800, 'NATGAS_USD': 0.6731, 'EUR_GBP': 0.8060, 'AUD_USD': 0.8367,
     'BTC_USD': 0.8721, 'XAG_USD': 0.9231, 'GBP_USD': 0.9524, 'NAS100_USD': 0.9617,
     'USD_JPY': 0.9855, 'EUR_USD': 0.9899, 'DE30_EUR': 1.0, 'ETH_USD': 1.0,
-    'SPX500_USD': 1.0, 'XAU_USD': 1.0, 'GBP_JPY': 1.0978, 'EUR_JPY': 1.1169,
+    'LTC_USD': 1.0, 'SPX500_USD': 1.0, 'XAU_USD': 1.0, 'GBP_JPY': 1.0978, 'EUR_JPY': 1.1169,
     'USD_CHF': 1.1327,
 }
 
