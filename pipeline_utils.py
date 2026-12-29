@@ -902,7 +902,8 @@ DAILY_SWAP_RATE = {
     'SPX500_USD': -0.0001881,    #  6.9%/yr  (0.150x NAS100)
     'DE30_EUR':   -0.0002306,    #  8.4%/yr  (0.184x NAS100)
     'AU200_AUD':  -0.0003112,    # 11.4%/yr  (card 2026-08-18)
-    'HK33_HKD':   -0.0000251,    #  0.9%/yr  (card 2026-08-18; a genuine outlier,
+    'HK33_HKD':   -0.0000251,    #  0.9%/yr  (confirmed 2026-12-29 live accrual: pos 5742792,
+                                 #  5.64u short, 5 charge-days -$0.85 vs card -$0.859, 1.0% err)
     # NZD_USD, DERIVED 2026-09-21 from the live broker card (swap_card rule:
     # swapLong / 10**pipPosition, then / price for a notional fraction). Card read
     # -0.27 at pipPosition 4 -> -2.70e-05 USD/NZD/day / 0.572 = -4.72e-05 (~1.72%/yr);
@@ -910,7 +911,6 @@ DAILY_SWAP_RATE = {
     # via SWAP_UNSOURCED, so every NZD backtest predating this was carry-free BY
     # OMISSION (the 2026-09-20 nzdusd_i20 re-cost moved the sleeve 0.724 -> 0.665).
     'NZD_USD': -0.0000472,
-                                 #  derived not measured — treat as provisional)
     # UK100_GBP, DERIVED 2026-11-25 from the venue ProtoOASymbol payload
     # (id 107): swapLong -1.8 @pipPosition 0 = -1.8 GBP/unit/day, / 9161.2 mean
     # close = -0.00019648/day (~7.17%/yr). Symmetric (swapShort -1.8 too).
@@ -976,6 +976,7 @@ CTRADER_SPREAD_PCT = {
     'SPX500_USD': 0.0001004,
     'XCU_USD':    0.0003451,
     'AU200_AUD':  0.0002385,
+    'HK33_HKD':   0.0002901,  # measured 2026-12-29 03:43 UTC (5 ticks, 6.57 pts / 22,647.18 mid)
     'EUR_USD':    0.0000345,
     'GBP_USD':    0.0000297,
     'AUD_USD':    0.0000614,

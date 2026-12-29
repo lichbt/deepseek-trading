@@ -46,7 +46,7 @@ SWAP_PER_UNIT_DAY: Dict[str, float] = {
 # Rates produced by the published-card rule rather than confirmed by a live
 # accrual. `scripts/swap_log.py --report` highlights these.
 SWAP_DERIVED = {
-    'NATGAS_USD', 'AU200_AUD', 'HK33_HKD',
+    'NATGAS_USD', 'AU200_AUD',
     'EUR_JPY', 'GBP_JPY', 'GBP_USD', 'USD_JPY', 'NZD_USD',
 }
 
@@ -54,7 +54,7 @@ SWAP_PCT_NOTIONAL_DAY: Dict[str, float] = {
     'DE30_EUR':   -0.0002306,  # verified vs card 2026-09-07 (0.7% at 25,828)
     'SPX500_USD': -0.0001881,  # confirmed 2026-09-03 accrual (0.4% err)
     'AU200_AUD':  -0.0003112,  # card: swapLong -26.0 @pip 1 / 8353.5
-    'HK33_HKD':   -0.0000251,  # card: swapLong -61.76 @pip 2 / ~24600
+    'HK33_HKD':   -0.0000251,  # confirmed 2026-12-29 accrual (pos 5742792, 5.64u short, 5d -$0.85 vs card -$0.859, 1.0% err)
     'UK100_GBP':  -0.00019648, # card: swapLong -1.8 @pip 0 / 9161.2
     'NZD_USD':    -0.0000472,  # card: swapLong -0.27 @pip 4 / 0.572
     'EUR_JPY':    -0.0001011,  # card: swapLong -1.728 @pip 2 / 170.871
