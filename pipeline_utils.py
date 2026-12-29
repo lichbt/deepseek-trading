@@ -96,8 +96,28 @@ def _strategy_timeout():
 SORTINO_CAP = 5.0
 _SQRT_252 = float(np.sqrt(252.0))
 
+# Average bars per trading year for annualising bar-level return streams.
+# Intraday uses 252 * bars_per_day; weekly uses 52.
+_BARS_PER_YEAR = {
+    'M30': 252.0 * 48.0,
+    'H1':  252.0 * 24.0,
+    'H4':  252.0 * 6.0,
+    'D':   252.0,
+    'W':   52.0,
+}
 
-def compute_gt_score(returns: pd.Series) -> float:
+
+def _bars_per_year(granularity: str = 'D') -> float:
+    """Return the annualisation factor (bars per year) for a granularity."""
+    if not granularity:
+        return 252.0
+    val = _BARS_PER_YEAR.get(granularity)
+    if val is not None:
+        return val
+    return 252.0 * _bars_per_day(granularity)
+
+
+def compute_gt_score(returns: pd.Series, granularity: str = 'D') -> float:
     """
     Compute GT-Score for a return series.
 
@@ -108,6 +128,11 @@ def compute_gt_score(returns: pd.Series) -> float:
 
     Returns 0.0 when there are fewer than 20 active (non-zero return) bars —
     too few trades for any ratio to be statistically meaningful.
+
+    Annualisation scales with `granularity` (252 for 'D', 252*6 for 'H4',
+    252*24 for 'H1', 252*48 for 'M30', 52 for 'W') so intraday strategies are
+    not under-scored by sqrt(bars_per_day) and weekly strategies are not
+    over-scored by sqrt(252/52).
 
     Typical range: 0.5–3.0 for genuine strategies.
     """
@@ -129,8 +154,15 @@ def compute_gt_score(returns: pd.Series) -> float:
         return 0.0
 
     # 2. Annualised return and volatility (ddof=1 matches pandas Series.std)
-    annual_ret = float(arr.mean()) * 252.0
-    annual_vol = float(arr.std(ddof=1)) * _SQRT_252
+    if granularity == 'D' or not granularity:
+        ann_factor = 252.0
+        sqrt_ann = _SQRT_252
+    else:
+        ann_factor = _bars_per_year(granularity)
+        sqrt_ann = float(np.sqrt(ann_factor))
+
+    annual_ret = float(arr.mean()) * ann_factor
+    annual_vol = float(arr.std(ddof=1)) * sqrt_ann
 
     if annual_vol < 1e-6:
         return 0.0
@@ -145,10 +177,10 @@ def compute_gt_score(returns: pd.Series) -> float:
     downside = arr[arr < 0.0]
     n_down = downside.size
     if n_down >= 2:
-        downside_dev = float(downside.std(ddof=1)) * _SQRT_252
+        downside_dev = float(downside.std(ddof=1)) * sqrt_ann
     elif n_down == 1:
         # Single loss: treat its magnitude as the downside dev
-        downside_dev = abs(float(downside[0])) * _SQRT_252
+        downside_dev = abs(float(downside[0])) * sqrt_ann
     else:
         downside_dev = 0.0
 
@@ -184,7 +216,7 @@ GT_ZERO_CLAMPED     = 'negative_clamped'  # real score was NEGATIVE, floored to 
 GT_ZERO_EXACT       = 'genuinely_zero'    # computed to 0.0 without clamping
 
 
-def gt_score_zero_reason(returns) -> Optional[str]:
+def gt_score_zero_reason(returns, granularity: str = 'D') -> Optional[str]:
     """Classify WHY compute_gt_score returned 0.0. None if it did not.
 
     Mirrors the guards in compute_gt_score deliberately rather than refactoring
@@ -205,17 +237,20 @@ def gt_score_zero_reason(returns) -> Optional[str]:
     if len(active) < 20:
         return f'{GT_ZERO_FEW_ACTIVE}:{len(active)}'
 
-    annual_vol = returns.std() * np.sqrt(252)
+    ann_factor = _bars_per_year(granularity)
+    sqrt_ann = np.sqrt(ann_factor)
+
+    annual_vol = returns.std() * sqrt_ann
     if annual_vol < 1e-6:
         return GT_ZERO_NO_VOL
 
-    annual_ret = returns.mean() * 252
+    annual_ret = returns.mean() * ann_factor
     sharpe = annual_ret / annual_vol
     downside = returns[returns < 0]
     if len(downside) >= 2:
-        dd = downside.std() * np.sqrt(252)
+        dd = downside.std() * sqrt_ann
     elif len(downside) == 1:
-        dd = abs(downside.iloc[0]) * np.sqrt(252)
+        dd = abs(downside.iloc[0]) * sqrt_ann
     else:
         dd = 0.0
     sortino = (annual_ret / dd) if dd > 1e-8 else sharpe
@@ -337,7 +372,9 @@ def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str
     commission_pct = commission / prev_close
     in_roll_flat = instrument in ROLL_FLAT_SCOPE
     gaps = _gap_days(data, n - 1) if (granularity == 'D' and n >= 2) else None
-    rt = (full_spread_cost + commission_pct) if in_roll_flat else None
+    # Roll-flat occurs once per trading day (at daily rollover), so amortize
+    # per bar exactly like daily_swap / bpd on intraday/weekly granularities.
+    rt = ((full_spread_cost + commission_pct) / bpd) if in_roll_flat else None
 
     return {
         'n': n,
@@ -356,6 +393,7 @@ def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str
         'daily_swap': daily_swap,
         'short_swap': short_swap,
         'gaps': np.ascontiguousarray(gaps, dtype=np.float64) if gaps is not None else None,
+        'bars_per_year': _bars_per_year(granularity),
         'net_buf': np.empty(max(n - 1, 0), dtype=np.float64),
     }
 
@@ -515,6 +553,7 @@ def grid_search(
                         eval_cache['gaps'],
                         SORTINO_CAP,
                         eval_cache['net_buf'],
+                        bars_per_year=eval_cache['bars_per_year'],
                     )
                     if score is not None:
                         returns = eval_cache['net_buf']
@@ -529,9 +568,9 @@ def grid_search(
                     returns = compute_strategy_returns(data, signals)
 
                 if metric == 'gt_score':
-                    score = compute_gt_score(returns)
+                    score = compute_gt_score(returns, granularity=granularity)
                 else:
-                    score = returns.mean() * 252  # Fallback: annualized return
+                    score = returns.mean() * _bars_per_year(granularity)  # Fallback: annualized return
 
             if score > best_score:
                 best_score = score
@@ -687,7 +726,7 @@ def walk_forward(
                         test_returns = compute_net_strategy_returns(test_data, test_signals, instrument, granularity, params=best_params)
                     else:
                         test_returns = compute_strategy_returns(test_data, test_signals)
-                    test_score = compute_gt_score(test_returns)
+                    test_score = compute_gt_score(test_returns, granularity=granularity)
 
                     per_window_scores.append(test_score)
                     per_window_trade_counts.append(num_trades)
@@ -714,7 +753,7 @@ def walk_forward(
 
     if all_oos_returns:
         combined_oos = pd.concat(all_oos_returns, ignore_index=True)
-        combined_score = compute_gt_score(combined_oos)
+        combined_score = compute_gt_score(combined_oos, granularity=granularity)
         # min_window_score: only consider NEGATIVE windows (actual losses)
         # Breakeven (0.0) or positive windows don't fail the min threshold
         negative_scores = [s for s in per_window_scores if s < 0]
@@ -778,7 +817,7 @@ def evaluate_on_data(
             returns = compute_net_strategy_returns(data, signals, instrument, granularity, params=params)
         else:
             returns = compute_strategy_returns(data, signals)
-        score = compute_gt_score(returns)
+        score = compute_gt_score(returns, granularity=granularity)
         return score
     except Exception as e:
         return 0.0
@@ -1357,7 +1396,7 @@ def apply_trading_costs(
 
     # 4. Carry while in position — and WHICH carry depends on the pod's policy.
     if in_roll_flat:
-        rt = _cache['rt'] if use_cache else (full_spread_cost + commission_pct)
+        rt = _cache['rt'] if use_cache else ((full_spread_cost + commission_pct) / _bars_per_day(granularity))
         rt_hold = rt[hold_mask] if isinstance(rt, np.ndarray) else rt
         net_vals[hold_mask] -= rt_hold
     else:

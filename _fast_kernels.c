@@ -163,6 +163,7 @@ double eval_stop_net_gt_c(
     double short_swap,
     const double *gaps,             /* len n-1 or NULL */
     double sortino_cap,
+    double bars_per_year,
     double *net_out                 /* caller-owned buffer len n-1 */
 ) {
     if (n < 3) return 0.0;
@@ -291,17 +292,18 @@ double eval_stop_net_gt_c(
         }
     }
 
-    const double sqrt_252 = sqrt(252.0);
-    const double annual_ret = mean_all * 252.0;
-    const double annual_vol = sqrt(sq_all / (double)(n_valid - 1)) * sqrt_252;
+    const double ann = (bars_per_year > 0.0) ? bars_per_year : 252.0;
+    const double sqrt_ann = sqrt(ann);
+    const double annual_ret = mean_all * ann;
+    const double annual_vol = sqrt(sq_all / (double)(n_valid - 1)) * sqrt_ann;
     if (annual_vol < 1e-6) return 0.0;
 
     const double sharpe = annual_ret / annual_vol;
     double downside_dev = 0.0;
     if (n_down >= 2) {
-        downside_dev = sqrt(sq_down / (double)(n_down - 1)) * sqrt_252;
+        downside_dev = sqrt(sq_down / (double)(n_down - 1)) * sqrt_ann;
     } else if (n_down == 1) {
-        downside_dev = fabs(single_down) * sqrt_252;
+        downside_dev = fabs(single_down) * sqrt_ann;
     }
 
     double sortino = (downside_dev > 1e-8) ? (annual_ret / downside_dev) : sharpe;
