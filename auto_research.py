@@ -5309,7 +5309,107 @@ def _generate_thesis_batch(
 
 
 
-def _validate_code(code: str) -> tuple:
+_TIMEOUT_PARAM_KEYS = frozenset({'max_bars', 'max_hold', 'hold_bars', 'maxb'})
+
+
+def _ast_pos_to_index(code: str, lineno: int, col_offset: int) -> int:
+    """Convert Python AST (1-based lineno, UTF-8 byte col_offset) to str index."""
+    lines = code.splitlines(keepends=True)
+    idx = sum(len(lines[i]) for i in range(lineno - 1))
+    line_bytes = lines[lineno - 1].encode('utf-8')
+    idx += len(line_bytes[:col_offset].decode('utf-8'))
+    return idx
+
+
+def _rewrite_to_numpy_calls(code: str) -> str:
+    """Rewrite zero-arg `<expr>.to_numpy()` calls to `np.asarray(<expr>)`.
+
+    Models frequently call `.to_numpy()` on outputs of `np.where`/`np.sign`
+    which are already `np.ndarray`, causing `AttributeError: 'numpy.ndarray'
+    object has no attribute 'to_numpy'` at signal check. `np.asarray(...)`
+    accepts both pandas Series/Index and numpy arrays identically.
+    """
+    import ast
+    cur = code
+    for _ in range(5):
+        try:
+            tree = ast.parse(cur)
+        except SyntaxError:
+            return cur
+        spans = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == 'to_numpy'
+                    and not node.args and not node.keywords):
+                s = _ast_pos_to_index(cur, node.lineno, node.col_offset)
+                e = _ast_pos_to_index(cur, node.end_lineno, node.end_col_offset)
+                rs = _ast_pos_to_index(cur, node.func.value.lineno, node.func.value.col_offset)
+                re_ = _ast_pos_to_index(cur, node.func.value.end_lineno, node.func.value.end_col_offset)
+                spans.append((s, e, cur[rs:re_]))
+        if not spans:
+            break
+        # Keep only outermost non-overlapping spans for this pass.
+        spans.sort(key=lambda t: (t[0], -t[1]))
+        outer = []
+        last_e = -1
+        for s, e, recv in spans:
+            if s >= last_e:
+                outer.append((s, e, recv))
+                last_e = e
+        for s, e, recv in reversed(outer):
+            cur = cur[:s] + f'np.asarray({recv})' + cur[e:]
+    return cur
+
+
+def _check_and_repair_param_keys(code: str, param_grid: Optional[dict]) -> tuple:
+    """Check `params['k']` reads in `generate_signals` against `param_grid`.
+
+    Deterministically rewrites undeclared secondary-timeout reads
+    (`params['max_bars']` -> `params.get('max_bars', 20)`) at zero LLM cost.
+    Returns `(missing_keys_list, updated_code)` for any other undeclared keys.
+    """
+    if not isinstance(param_grid, dict) or not param_grid:
+        return ([], code)
+    import ast
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return ([], code)
+    gs_fn = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == 'generate_signals':
+            gs_fn = node
+            break
+    if gs_fn is None or len(gs_fn.args.args) < 2:
+        return ([], code)
+    param_arg = gs_fn.args.args[1].arg
+    declared = set(param_grid.keys())
+    timeout_spans = []
+    other_missing = set()
+    for node in ast.walk(gs_fn):
+        if (isinstance(node, ast.Subscript)
+                and isinstance(node.ctx, ast.Load)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == param_arg
+                and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)):
+            key = node.slice.value
+            if key not in declared:
+                if key in _TIMEOUT_PARAM_KEYS:
+                    s = _ast_pos_to_index(code, node.lineno, node.col_offset)
+                    e = _ast_pos_to_index(code, node.end_lineno, node.end_col_offset)
+                    timeout_spans.append((s, e, key))
+                else:
+                    other_missing.add(key)
+    updated = code
+    if timeout_spans:
+        for s, e, key in sorted(timeout_spans, key=lambda t: t[0], reverse=True):
+            updated = updated[:s] + f"{param_arg}.get({key!r}, 20)" + updated[e:]
+    return (sorted(other_missing), updated)
+
+
+def _validate_code(code: str, param_grid: Optional[dict] = None) -> tuple:
     """Validate strategy code before execution. Returns (error_str_or_None, cleaned_code)."""
     if not code or 'generate_signals' not in code:
         return ('missing generate_signals function', code)
@@ -5404,8 +5504,10 @@ def _validate_code(code: str) -> tuple:
             if is_series_context:
                 return (f'line {i}: uses Python "and"/"or" between expressions (use "&" and "|" with parentheses)', code)
 
-    # Also reject mixed bitwise + logical operators without explicit parens
-    if re.search(r'&\s*(and|or)|(and|or)\s*&', code_clean):
+    # Also reject mixed bitwise + logical operators without explicit parens.
+    # Require word boundaries around and/or so identifiers ending in "and"/"or"
+    # (e.g. `in_band & regime`, `above_floor & gate`, `prior & ok`) never trigger.
+    if re.search(r'&\s*(and|or)\b|\b(and|or)\s*&', code_clean):
         return ('mixed "&" and "and"/"or" without parentheses (precedence ambiguous; wrap in parens)', code)
 
     try:
@@ -5413,6 +5515,20 @@ def _validate_code(code: str) -> tuple:
         ast.parse(code_clean)
     except SyntaxError as e:
         return (f'Invalid Python syntax: {e}', code)
+
+    # Zero-token safety rewrites:
+    # 1. Replace zero-arg `.to_numpy()` with `np.asarray(...)` so ndarray inputs
+    #    (from np.where/np.sign/etc.) never crash with AttributeError.
+    code_clean = _rewrite_to_numpy_calls(code_clean)
+    # 2. Catch undeclared `params['k']` reads (auto-defaulting secondary timeout
+    #    keys like `max_bars` to 20; returning a repairable error for all others).
+    missing_params, code_clean = _check_and_repair_param_keys(code_clean, param_grid)
+    if missing_params:
+        return (
+            f'reads undeclared params keys not in param_grid: {missing_params} '
+            f'(add to param_grid or hard-code the constant)',
+            code,
+        )
 
     if 'shift(-1)' in code_clean:
         return ('uses look-ahead bias (shift(-1))', code)
@@ -8070,7 +8186,8 @@ class AutoResearcher:
 
                 # Step 5b: Validate code quality (with simple strategy enforcement)
                 # Retry with SAME thesis anchored (prevents drift to new ideas)
-                code_err, cleaned_code = _validate_code(candidate['code'])
+                code_err, cleaned_code = _validate_code(
+                    candidate['code'], param_grid=candidate.get('param_grid'))
                 if code_err:
                     # Retry once with feedback - keep same thesis
                     print(f"  ! Code issue: {code_err}, retrying...")
@@ -8148,7 +8265,8 @@ THESIS (DO NOT CHANGE):
                             print(f"  ✗ Retry grid error: {grid_err_cv}")
                             results['errors'] += 1
                             continue
-                        code_err, cleaned_code = _validate_code(candidate['code'])
+                        code_err, cleaned_code = _validate_code(
+                            candidate['code'], param_grid=candidate.get('param_grid'))
                         if code_err:
                             print(f"  ✗ Retry failed: {code_err}")
                             results['errors'] += 1
@@ -8266,7 +8384,8 @@ MANDATORY FIX:
                             results['errors'] += 1
                             continue
                         # Re-check code quality
-                        code_err2, cleaned_code2 = _validate_code(candidate['code'])
+                        code_err2, cleaned_code2 = _validate_code(
+                            candidate['code'], param_grid=candidate.get('param_grid'))
                         if code_err2:
                             print(f"  ✗ Signal retry code error: {code_err2}")
                             results['errors'] += 1
