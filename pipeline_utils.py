@@ -28,9 +28,13 @@ except ImportError:
     _classify_reason = None
 
 try:
-    from fast_kernels import compute_returns_with_stop_fast as _stop_loop_fast
+    from fast_kernels import (
+        compute_returns_with_stop_fast as _stop_loop_fast,
+        eval_stop_net_gt_fast as _eval_stop_net_gt_fast,
+    )
 except ImportError:
     _stop_loop_fast = None
+    _eval_stop_net_gt_fast = None
 
 # Suppress noisy FutureWarnings from pandas fillna/ffill downcasting (cosmetic, not
 # functional). NB: do NOT restrict module= — these warnings are raised from inside
@@ -333,24 +337,26 @@ def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str
     commission_pct = commission / prev_close
     in_roll_flat = instrument in ROLL_FLAT_SCOPE
     gaps = _gap_days(data, n - 1) if (granularity == 'D' and n >= 2) else None
+    rt = (full_spread_cost + commission_pct) if in_roll_flat else None
 
     return {
         'n': n,
-        'close': close,
-        'low': low,
-        'high': high,
+        'close': np.ascontiguousarray(close, dtype=np.float64) if close is not None else None,
+        'low': np.ascontiguousarray(low, dtype=np.float64) if low is not None else None,
+        'high': np.ascontiguousarray(high, dtype=np.float64) if high is not None else None,
         'tr': tr,
         'atr_by_window': {},
-        'half_spread_cost': half_spread_cost,
-        'full_spread_cost': full_spread_cost,
-        'commission_pct': commission_pct,
+        'half_spread_cost': np.ascontiguousarray(half_spread_cost, dtype=np.float64) if isinstance(half_spread_cost, np.ndarray) else half_spread_cost,
+        'full_spread_cost': np.ascontiguousarray(full_spread_cost, dtype=np.float64) if isinstance(full_spread_cost, np.ndarray) else full_spread_cost,
+        'commission_pct': np.ascontiguousarray(commission_pct, dtype=np.float64) if isinstance(commission_pct, np.ndarray) else commission_pct,
         'is_array': isinstance(half_spread_cost, np.ndarray),
         'comm_is_array': isinstance(commission_pct, np.ndarray),
         'in_roll_flat': in_roll_flat,
-        'rt': (full_spread_cost + commission_pct) if in_roll_flat else None,
+        'rt': np.ascontiguousarray(rt, dtype=np.float64) if isinstance(rt, np.ndarray) else rt,
         'daily_swap': daily_swap,
         'short_swap': short_swap,
-        'gaps': gaps,
+        'gaps': np.ascontiguousarray(gaps, dtype=np.float64) if gaps is not None else None,
+        'net_buf': np.empty(max(n - 1, 0), dtype=np.float64),
     }
 
 
@@ -444,6 +450,7 @@ def grid_search(
             )
         try:
             signals = None
+            s_c = None
             cache_key = None
             if can_cache_signals:
                 try:
@@ -451,7 +458,7 @@ def grid_search(
                 except TypeError:
                     cache_key = None
                 if cache_key is not None and cache_key in signal_cache:
-                    signals = signal_cache[cache_key]
+                    signals, s_c = signal_cache[cache_key]
 
             if signals is None:
                 # Run with timeout — infinite loops in AI-generated code raise TimeoutError
@@ -463,22 +470,68 @@ def grid_search(
                             can_cache_signals = False
                             signal_cache.clear()
                         else:
-                            signal_cache[cache_key] = signals
+                            if eval_cache is not None and eval_cache['tr'] is not None:
+                                s_raw = signals.to_numpy(dtype=np.float64, copy=False) if isinstance(signals, pd.Series) else np.asarray(signals, dtype=np.float64)
+                                s_c = np.ascontiguousarray(s_raw, dtype=np.float64)
+                            signal_cache[cache_key] = (signals, s_c)
                     else:
                         signals = strategy_func(data, params)
 
-            if apply_costs:
-                returns = compute_net_strategy_returns(
-                    data, signals, instrument, granularity, params=params,
-                    _cache=eval_cache, _return_array=(metric == 'gt_score'),
-                )
-            else:
-                returns = compute_strategy_returns(data, signals)
+            # Fast fused C99 path: stop replay + trading costs + GT-Score in one
+            # allocation-free call when evaluating stop_mult under gt_score.
+            score = None
+            returns = None
+            stop_mult = params.get('stop_mult') if apply_costs else None
+            if (stop_mult and metric == 'gt_score'
+                    and _eval_stop_net_gt_fast is not None
+                    and eval_cache is not None
+                    and eval_cache['tr'] is not None):
+                if s_c is None:
+                    s_raw = signals.to_numpy(dtype=np.float64, copy=False) if isinstance(signals, pd.Series) else np.asarray(signals, dtype=np.float64)
+                    s_c = np.ascontiguousarray(s_raw, dtype=np.float64)
+                if len(s_c) == eval_cache['n']:
+                    w = int(params.get('atr_window', DEFAULT_ATR_WINDOW))
+                    atr_c = eval_cache['atr_by_window'].get(w)
+                    if atr_c is None:
+                        atr_c = np.ascontiguousarray(
+                            pd.Series(eval_cache['tr']).rolling(w).mean().to_numpy(dtype=np.float64, copy=False),
+                            dtype=np.float64,
+                        )
+                        eval_cache['atr_by_window'][w] = atr_c
+                    score = _eval_stop_net_gt_fast(
+                        s_c,
+                        eval_cache['close'],
+                        eval_cache['low'],
+                        eval_cache['high'],
+                        atr_c,
+                        stop_mult,
+                        eval_cache['half_spread_cost'],
+                        eval_cache['full_spread_cost'],
+                        eval_cache['commission_pct'],
+                        eval_cache['in_roll_flat'],
+                        eval_cache['rt'],
+                        eval_cache['daily_swap'],
+                        eval_cache['short_swap'],
+                        eval_cache['gaps'],
+                        SORTINO_CAP,
+                        eval_cache['net_buf'],
+                    )
+                    if score is not None:
+                        returns = eval_cache['net_buf']
 
-            if metric == 'gt_score':
-                score = compute_gt_score(returns)
-            else:
-                score = returns.mean() * 252  # Fallback: annualized return
+            if score is None:
+                if apply_costs:
+                    returns = compute_net_strategy_returns(
+                        data, signals, instrument, granularity, params=params,
+                        _cache=eval_cache, _return_array=(metric == 'gt_score'),
+                    )
+                else:
+                    returns = compute_strategy_returns(data, signals)
+
+                if metric == 'gt_score':
+                    score = compute_gt_score(returns)
+                else:
+                    score = returns.mean() * 252  # Fallback: annualized return
 
             if score > best_score:
                 best_score = score
@@ -538,7 +591,8 @@ def walk_forward(
     instrument: str = 'EUR_USD',
     granularity: str = 'D',
     apply_costs: bool = True,
-    min_valid_windows: int = 3  # Minimum windows that must have trades
+    min_valid_windows: int = 3,  # Minimum windows that must have trades
+    min_windows_with_edge: int = 0,  # >0 enables lossless early-abort once target is unreachable
 ) -> Dict[str, Any]:
     """
     Multi-window walk-forward analysis.
@@ -590,6 +644,11 @@ def walk_forward(
     total_windows_attempted = 0
 
     stride = test_len  # Non-overlapping test windows
+    planned_windows = sum(
+        1 for w in range(n_windows)
+        if (w * stride + train_len + test_len) <= total_bars
+    )
+    edge_so_far = 0
 
     for window_idx in range(n_windows):
         train_start = window_idx * stride
@@ -606,43 +665,49 @@ def walk_forward(
 
         total_windows_attempted += 1
 
-        if len(train_data) < 10 or len(test_data) < 10:
-            continue
+        if len(train_data) >= 10 and len(test_data) >= 10:
+            try:
+                # Grid search on train (TimeoutError propagates up if strategy hangs)
+                best_params, train_score = grid_search(
+                    train_data, strategy_func, param_grid, metric=metric,
+                    instrument=instrument, granularity=granularity, apply_costs=apply_costs
+                )
 
-        try:
-            # Grid search on train (TimeoutError propagates up if strategy hangs)
-            best_params, train_score = grid_search(
-                train_data, strategy_func, param_grid, metric=metric,
-                instrument=instrument, granularity=granularity, apply_costs=apply_costs
-            )
+                # Evaluate best params on test (OOS) — also guarded against hangs
+                with _strategy_timeout():
+                    test_signals = strategy_func(test_data, best_params)
 
-            # Evaluate best params on test (OOS) — also guarded against hangs
-            with _strategy_timeout():
-                test_signals = strategy_func(test_data, best_params)
+                # Count non-zero signals (actual trades, not just flat)
+                num_trades = (test_signals != 0).sum()
 
-            # Count non-zero signals (actual trades, not just flat)
-            num_trades = (test_signals != 0).sum()
+                # Skip windows with ZERO trades - these don't provide valid signal
+                # "No trades" means "strategy stayed flat", not "strategy failed"
+                if num_trades > 0:
+                    if apply_costs:
+                        test_returns = compute_net_strategy_returns(test_data, test_signals, instrument, granularity, params=best_params)
+                    else:
+                        test_returns = compute_strategy_returns(test_data, test_signals)
+                    test_score = compute_gt_score(test_returns)
 
-            # Skip windows with ZERO trades - these don't provide valid signal
-            # "No trades" means "strategy stayed flat", not "strategy failed"
-            if num_trades == 0:
-                continue
+                    per_window_scores.append(test_score)
+                    per_window_trade_counts.append(num_trades)
+                    per_window_best_params.append(best_params)
+                    all_oos_returns.append(test_returns)
+                    if test_score > 0:
+                        edge_so_far += 1
 
-            if apply_costs:
-                test_returns = compute_net_strategy_returns(test_data, test_signals, instrument, granularity, params=best_params)
-            else:
-                test_returns = compute_strategy_returns(test_data, test_signals)
-            test_score = compute_gt_score(test_returns)
+            except TimeoutError:
+                raise  # Propagate up — frozen strategy kills entire walk-forward
+            except Exception:
+                pass
 
-            per_window_scores.append(test_score)
-            per_window_trade_counts.append(num_trades)
-            per_window_best_params.append(best_params)
-            all_oos_returns.append(test_returns)
-
-        except TimeoutError:
-            raise  # Propagate up — frozen strategy kills entire walk-forward
-        except Exception:
-            pass
+        # Lossless early-abort: once remaining windows cannot possibly satisfy
+        # min_valid_windows or min_windows_with_edge, skip the rest of WF.
+        if min_windows_with_edge > 0:
+            remaining = planned_windows - total_windows_attempted
+            if (len(per_window_scores) + remaining < min_valid_windows
+                    or edge_so_far + remaining < min_windows_with_edge):
+                break
 
     # Combine all OOS returns (only from windows that had trades)
     num_valid_windows = len(per_window_scores)

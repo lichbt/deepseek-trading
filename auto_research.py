@@ -6924,6 +6924,7 @@ def _extract_json(text: str):
 # Hybrid validation: keep Mac as coordinator + single DB writer, send a share
 # of pure validation calls to the ds81 worker (HTTP via SSH localhost tunnel).
 REMOTE_VALIDATE_RATIO = float(os.getenv('REMOTE_VALIDATE_RATIO', '0.45'))
+REMOTE_VALIDATE_CONCURRENCY = max(1, int(os.getenv('REMOTE_VALIDATE_CONCURRENCY', '3')))
 DS81_WORKER_URL = os.getenv('DS81_WORKER_URL', 'http://127.0.0.1:20229/validate')
 DS81_WORKER_TOKEN = os.getenv('RESEARCH_WORKER_TOKEN', '')
 DS81_WORKER_TIMEOUT = int(os.getenv('DS81_WORKER_TIMEOUT', '600'))
@@ -8473,7 +8474,7 @@ MANDATORY FIX:
                 if _use_remote:
                     if _remote_executor is None:
                         from concurrent.futures import ThreadPoolExecutor
-                        _remote_executor = ThreadPoolExecutor(max_workers=2)
+                        _remote_executor = ThreadPoolExecutor(max_workers=REMOTE_VALIDATE_CONCURRENCY)
                     print(f"  [Remote] dispatched to ds81 worker", flush=True)
                     _pending_remote.append(
                         (_remote_executor.submit(self._remote_validate_call,

@@ -696,6 +696,7 @@ def validate_on_timeframe(dev_data, full_data, holdout_data, strategy_func, para
             instrument=instrument,
             granularity=granularity,
             apply_costs=True,
+            min_windows_with_edge=MIN_WINDOWS_WITH_EDGE,
         )
     except TimeoutError:
         return {

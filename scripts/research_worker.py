@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 
 PORT = int(os.getenv('RESEARCH_WORKER_PORT', '20229'))
 TOKEN = os.getenv('RESEARCH_WORKER_TOKEN', '')
-CONCURRENCY = max(1, int(os.getenv('RESEARCH_WORKER_CONCURRENCY', '2')))
+CONCURRENCY = max(1, int(os.getenv('RESEARCH_WORKER_CONCURRENCY', '3')))
 MAX_BODY_BYTES = int(os.getenv('RESEARCH_WORKER_MAX_BODY', str(2 * 1024 * 1024)))
 # Outer hard ceiling per validation subprocess (kept below Mac DS81_WORKER_TIMEOUT=600s
 # so a hung job is killed cleanly and frees its slot before the client gives up).
@@ -341,7 +341,7 @@ def main():
     os.environ['RESEARCH_WORKER_READONLY'] = '1'
     PORT = int(os.getenv('RESEARCH_WORKER_PORT', '20229'))
     TOKEN = os.getenv('RESEARCH_WORKER_TOKEN', '')
-    CONCURRENCY = max(1, int(os.getenv('RESEARCH_WORKER_CONCURRENCY', '2')))
+    CONCURRENCY = max(1, int(os.getenv('RESEARCH_WORKER_CONCURRENCY', '3')))
     MAX_BODY_BYTES = int(os.getenv('RESEARCH_WORKER_MAX_BODY', str(2 * 1024 * 1024)))
     JOB_TIMEOUT = max(5, int(os.getenv('RESEARCH_WORKER_JOB_TIMEOUT', '540')))
     MAX_CHILD_FILE_BYTES = int(os.getenv('RESEARCH_WORKER_MAX_CHILD_FILE_BYTES', str(16 * 1024 * 1024)))

@@ -61,6 +61,19 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
     ]
     lib.compute_returns_with_stop_c.restype = None
 
+    lib.eval_stop_net_gt_c.argtypes = [
+        ctypes.c_int64,
+        _c_dbl_p, _c_dbl_p, _c_dbl_p, _c_dbl_p, _c_dbl_p,
+        ctypes.c_double,
+        ctypes.c_int, ctypes.c_double, ctypes.c_double, _c_dbl_p, _c_dbl_p,
+        ctypes.c_int, ctypes.c_double, _c_dbl_p,
+        ctypes.c_int, ctypes.c_int, ctypes.c_double, _c_dbl_p,
+        ctypes.c_double, ctypes.c_double, _c_dbl_p,
+        ctypes.c_double,
+        _c_dbl_p,
+    ]
+    lib.eval_stop_net_gt_c.restype = ctypes.c_double
+
     lib.mc_guarded_replay_step_c.argtypes = [
         ctypes.c_int64, _c_i64_p,
         _c_dbl_p, _c_dbl_p, _c_dbl_p, _c_dbl_p, _c_dbl_p,
@@ -170,6 +183,69 @@ def compute_returns_with_stop_fast(
         held.ctypes.data_as(_c_dbl_p),
     )
     return out, held
+
+
+def eval_stop_net_gt_fast(
+    s_c: np.ndarray,
+    close_c: np.ndarray,
+    low_c: np.ndarray,
+    high_c: np.ndarray,
+    atr_c: np.ndarray,
+    stop_mult: float,
+    half_spread,
+    full_spread,
+    commission_pct,
+    in_roll_flat: bool,
+    rt,
+    daily_swap: float,
+    short_swap: float,
+    gaps_c: Optional[np.ndarray],
+    sortino_cap: float,
+    net_buf: np.ndarray,
+) -> Optional[float]:
+    """Fused ATR stop + trading costs + GT-Score in one allocation-free C call.
+
+    Populates `net_buf` (len n-1) in place and returns GT-Score, or None if C
+    kernels are unavailable. All array inputs must be C-contiguous float64.
+    """
+    lib = load_kernels()
+    if lib is None:
+        return None
+    n = len(close_c)
+    if n < 3 or len(s_c) != n or len(net_buf) != n - 1:
+        return None
+
+    spread_is_arr = isinstance(half_spread, np.ndarray)
+    comm_is_arr = isinstance(commission_pct, np.ndarray)
+    rt_is_arr = in_roll_flat and isinstance(rt, np.ndarray)
+
+    null_p = _c_dbl_p()
+    return float(lib.eval_stop_net_gt_c(
+        n,
+        s_c.ctypes.data_as(_c_dbl_p),
+        close_c.ctypes.data_as(_c_dbl_p),
+        low_c.ctypes.data_as(_c_dbl_p),
+        high_c.ctypes.data_as(_c_dbl_p),
+        atr_c.ctypes.data_as(_c_dbl_p),
+        float(stop_mult),
+        1 if spread_is_arr else 0,
+        0.0 if spread_is_arr else float(half_spread),
+        0.0 if spread_is_arr else float(full_spread),
+        half_spread.ctypes.data_as(_c_dbl_p) if spread_is_arr else null_p,
+        full_spread.ctypes.data_as(_c_dbl_p) if spread_is_arr else null_p,
+        1 if comm_is_arr else 0,
+        0.0 if comm_is_arr else float(commission_pct),
+        commission_pct.ctypes.data_as(_c_dbl_p) if comm_is_arr else null_p,
+        1 if in_roll_flat else 0,
+        1 if rt_is_arr else 0,
+        (0.0 if (not in_roll_flat or rt_is_arr) else float(rt)),
+        rt.ctypes.data_as(_c_dbl_p) if rt_is_arr else null_p,
+        float(daily_swap),
+        float(short_swap),
+        gaps_c.ctypes.data_as(_c_dbl_p) if gaps_c is not None else null_p,
+        float(sortino_cap),
+        net_buf.ctypes.data_as(_c_dbl_p),
+    ))
 
 
 _BOOTSTRAP_MAP = {"moving": 0, "circular": 1, "stationary": 2}

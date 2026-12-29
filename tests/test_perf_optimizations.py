@@ -338,3 +338,86 @@ class TestCFastKernelsParity:
         c_pass = c_res['counts']['pass'] / 50000
         assert abs(c_pass - py_pass) < 0.025
 
+    @pytest.mark.parametrize('instrument,granularity', [
+        ('EUR_USD', 'D'),
+        ('NAS100_USD', 'D'),
+        ('AU200_AUD', 'D'),
+        ('EUR_JPY', 'H4'),
+        ('UNKNOWN_PAIR', 'D'),  # exercises array half_spread_cost pip-model path
+    ])
+    def test_fused_eval_stop_net_gt_c_matches_unfused_bit_exact(self, instrument, granularity):
+        import fast_kernels as fk
+        assert fk.load_kernels() is not None
+        df = _ohlc_df(300, seed=55)
+        rng = np.random.default_rng(11)
+        sig = pd.Series(rng.choice([-1, 0, 1], size=len(df)), index=df.index)
+        s_c = np.ascontiguousarray(sig.to_numpy(dtype=np.float64))
+
+        cache = pu._build_grid_eval_cache(df, instrument, granularity)
+        atr_c = np.ascontiguousarray(
+            pd.Series(cache['tr']).rolling(14).mean().to_numpy(dtype=np.float64)
+        )
+        for stop_mult in (3.0, 2.0, 1.5):
+            ref_net = pu.compute_net_strategy_returns(
+                df, sig, instrument, granularity,
+                params={'stop_mult': stop_mult, 'atr_window': 14},
+            )
+            ref_score = pu.compute_gt_score(ref_net)
+
+            net_buf = np.empty(len(df) - 1, dtype=np.float64)
+            fused_score = fk.eval_stop_net_gt_fast(
+                s_c, cache['close'], cache['low'], cache['high'], atr_c,
+                stop_mult, cache['half_spread_cost'], cache['full_spread_cost'],
+                cache['commission_pct'], cache['in_roll_flat'], cache['rt'],
+                cache['daily_swap'], cache['short_swap'], cache['gaps'],
+                pu.SORTINO_CAP, net_buf,
+            )
+            np.testing.assert_allclose(net_buf, ref_net.to_numpy(), rtol=0.0, atol=1e-15)
+            assert fused_score == pytest.approx(ref_score, rel=0.0, abs=1e-13)
+
+
+class TestWalkForwardEarlyAbort:
+    def test_early_aborts_when_edge_target_unreachable(self):
+        # Monotonically falling series: always-long loses every window (GT=0.0)
+        n = 400
+        close = 100.0 * np.cumprod(np.full(n, 0.998))
+        df = pd.DataFrame({
+            'date': pd.date_range('2020-01-01', periods=n, freq='B'),
+            'open': close, 'high': close * 1.001, 'low': close * 0.999, 'close': close,
+        })
+        grid_calls = []
+
+        def always_long(data, params):
+            grid_calls.append(len(data))
+            return pd.Series(1, index=data.index)
+
+        wf_full = pu.walk_forward(df, always_long, {'p': [1]}, n_windows=5, min_windows_with_edge=0)
+        assert wf_full['total_windows'] == 5
+
+        grid_calls.clear()
+        wf_early = pu.walk_forward(df, always_long, {'p': [1]}, n_windows=5, min_windows_with_edge=3)
+        # After 3 losing windows, 0 + 2 remaining < 3 -> aborts at 3 windows
+        assert wf_early['total_windows'] == 3
+        assert wf_early['windows_with_edge'] == 0
+
+    def test_does_not_abort_winning_strategy(self):
+        # Rising series: always-long wins every window
+        n = 400
+        rng = np.random.default_rng(7)
+        rets = rng.normal(0.005, 0.002, size=n)
+        close = 100.0 * np.cumprod(1.0 + rets)
+        df = pd.DataFrame({
+            'date': pd.date_range('2020-01-01', periods=n, freq='B'),
+            'open': close, 'high': close * 1.001, 'low': close * 0.999, 'close': close,
+        })
+
+        def always_long(data, params):
+            return pd.Series(1, index=data.index)
+
+        wf_full = pu.walk_forward(df, always_long, {'p': [1]}, n_windows=5, min_windows_with_edge=0)
+        wf_early = pu.walk_forward(df, always_long, {'p': [1]}, n_windows=5, min_windows_with_edge=3)
+        assert wf_early['total_windows'] == 5
+        assert wf_early['combined_gt_score'] == pytest.approx(wf_full['combined_gt_score'], abs=1e-14)
+        assert wf_early['windows_with_edge'] == wf_full['windows_with_edge']
+
+
