@@ -34,6 +34,7 @@ SWAP_PER_UNIT_DAY: Dict[str, float] = {
     'EUR_GBP':    -0.000090,
     'EUR_USD':    -0.000097,
     'GBP_USD':    -0.000084,   # card: swapLong -0.84 @pip 4
+    'LTC_USD':    -0.76,       # card 2026-12-28: swapLong/Short -7600.0 @pip 4 (provisional; ~347%/yr @$80)
     'NAS100_USD': -3.577,      # measured 2026-09-04 (card -3.575, 0.06% err)
     'USD_CHF':    -0.000140,
     'WTICO_USD':  -0.70,       # measured 2026-08-27
@@ -47,7 +48,7 @@ SWAP_PER_UNIT_DAY: Dict[str, float] = {
 # accrual. `scripts/swap_log.py --report` highlights these.
 SWAP_DERIVED = {
     'NATGAS_USD', 'AU200_AUD',
-    'EUR_JPY', 'GBP_JPY', 'GBP_USD', 'USD_JPY', 'NZD_USD',
+    'EUR_JPY', 'GBP_JPY', 'GBP_USD', 'USD_JPY', 'NZD_USD', 'LTC_USD',
 }
 
 SWAP_PCT_NOTIONAL_DAY: Dict[str, float] = {
@@ -87,6 +88,7 @@ CTRADER_COMMISSION: Dict[str, Tuple[str, float]] = {
     'XCU_USD': ('pct_notional', 1e-5), 'XPT_USD': ('pct_notional', 1e-5),
     'XPD_USD': ('pct_notional', 1e-5),
     'BTC_USD': ('pct_notional', 3e-4), 'ETH_USD': ('pct_notional', 3e-4),
+    'LTC_USD': ('pct_notional', 3e-4),
     'WTICO_USD': ('pct_notional', 3e-4), 'NATGAS_USD': ('pct_notional', 3e-4),
     'NAS100_USD': ('pct_notional', 0.0), 'DE30_EUR': ('pct_notional', 0.0),
     'SPX500_USD': ('pct_notional', 0.0), 'AU200_AUD': ('pct_notional', 0.0),

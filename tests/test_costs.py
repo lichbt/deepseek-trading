@@ -42,6 +42,9 @@ class TestCostConfig:
         # -0.00003 -> -8.8368e-05 and BTC_USD stopped being carry-free.
         assert pu.get_daily_swap('EUR_USD') == pytest.approx(-0.000088368)
         assert pu.get_daily_swap('BTC_USD') == pytest.approx(-0.00074264)
+        assert pu.get_daily_swap('LTC_USD') == pytest.approx(-0.0095010)
+        assert pu.get_daily_swap('LTC_USD', -1) == pytest.approx(-0.0095010)
+        assert 'LTC_USD' not in pu.SWAP_UNSOURCED
 
     def test_every_pooled_instrument_is_rated_or_declared(self):
         """No instrument may be carry-free by silent omission.
@@ -443,6 +446,8 @@ class TestCTraderCommissionCard:
     def test_crypto_is_thirty_dollars_per_100k_notional(self):
         # BTC_USD 0.01 lots = 0.01 BTC @ ~64,700 -> $647 notional -> 0.19
         assert abs(self._c('BTC_USD', 0.01, 64700) - 0.19) < 0.01
+        # LTC_USD 56.48 LTC @ $41.655 -> $2,352.67 notional -> $0.7058 (live fill pos 5755192: -$0.70)
+        assert abs(self._c('LTC_USD', 56.48, 41.655) - 0.7058) < 0.01
 
     def test_indices_are_commission_free(self):
         # NAS100 0.08 lots = 8 units @ 29,730 -> the broker showed 0.00
