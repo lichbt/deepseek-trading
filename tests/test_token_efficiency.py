@@ -350,7 +350,7 @@ class TestDirectBatchGeneration:
                          '27–48 combos', 'NEVER 4 params × 4 values',
                          '.rolling(w)', 'Do NOT use bare `.ffill()`',
                          'for i in range(n):', 'low.rolling(N).min().shift(1)',
-                         'secondary max-bars timeout'):
+                         'np.asarray(...)', "params['max_bars']"):
             assert required in tmpl, f'missing {required!r} in direct_codegen.md'
 
     def test_default_direct_batch_size_splits_31_slots_into_six_small_chunks(self):
@@ -634,4 +634,85 @@ class TestDeadParamGridPruning:
         err = ar._validate_basic_signals(code, grid, instrument='EUR_USD', prune_grid=True)
         assert err is not None and 'of 30 param combos' in err
         assert grid == orig
+
+
+class TestValidateCodeZeroTokenSafetyRewrites:
+    """Zero-token AST guards for .to_numpy(), undeclared params keys, and &/and regex."""
+
+    def test_rewrites_to_numpy_on_ndarray_so_np_where_runs_cleanly(self):
+        import numpy as np
+        import pandas as pd
+        code = (
+            "def generate_signals(df, params):\n"
+            "    raw = np.where(df['close'] > df['close'].rolling(params['w']).mean(), 1, -1)\n"
+            "    arr = raw.to_numpy()\n"
+            "    return pd.Series(arr, index=df.index, dtype=int)\n"
+        )
+        err, cleaned = ar._validate_code(code, param_grid={'w': [5, 10]})
+        assert err is None, err
+        assert 'np.asarray(raw)' in cleaned
+        assert '.to_numpy()' not in cleaned
+        ns = {}
+        exec(cleaned, ns)
+        df = pd.DataFrame({'close': np.linspace(1.0, 2.0, 30)})
+        out = ns['generate_signals'](df, {'w': 5})
+        assert len(out) == 30
+
+    def test_auto_defaults_undeclared_max_bars_and_flags_other_missing_keys(self):
+        import numpy as np
+        import pandas as pd
+        code_timeout = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    mb = int(params['max_bars'])\n"
+            "    w = int(params['w'])\n"
+            "    return (df['close'] > df['close'].rolling(w).mean()).astype(int) * (mb > 0)\n"
+        )
+        err, cleaned = ar._validate_code(code_timeout, param_grid={'w': [5, 10]})
+        assert err is None, err
+        assert "params.get('max_bars', 20)" in cleaned
+        ns = {}
+        exec(cleaned, ns)
+        df = pd.DataFrame({'close': np.linspace(1.0, 2.0, 20)})
+        assert len(ns['generate_signals'](df, {'w': 5})) == 20
+
+        # Declared max_bars is preserved untouched
+        err_decl, cleaned_decl = ar._validate_code(
+            code_timeout, param_grid={'w': [5, 10], 'max_bars': [10, 20]})
+        assert err_decl is None
+        assert "params['max_bars']" in cleaned_decl
+
+        # Non-timeout undeclared keys return a repairable error naming the key
+        code_missing = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    w = int(params['w'])\n"
+            "    vw = int(params['vol_w'])\n"
+            "    return (df['close'].rolling(w).mean() > df['close'].rolling(vw).mean()).astype(int)\n"
+        )
+        err_miss, _ = ar._validate_code(code_missing, param_grid={'w': [5, 10]})
+        assert err_miss is not None and "'vol_w'" in err_miss
+
+    def test_mixed_and_regex_allows_identifiers_ending_in_and_or(self):
+        code = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    in_band = df['close'] > df['close'].rolling(params['w']).mean()\n"
+            "    above_floor = df['close'] > df['low'].rolling(params['w']).min().shift(1)\n"
+            "    order_ok = df['close'] > 0\n"
+            "    sig = (in_band & above_floor & order_ok).astype(int)\n"
+            "    return sig\n"
+        )
+        err, _ = ar._validate_code(code, param_grid={'w': [10, 20]})
+        assert err is None, err
+
+        bad = (
+            "import numpy as np\nimport pandas as pd\n"
+            "def generate_signals(df, params):\n"
+            "    if a & and b:\n"
+            "        pass\n"
+            "    return (df['close'] > 0).astype(int)\n"
+        )
+        err_bad, _ = ar._validate_code(bad, param_grid={'w': [10, 20]})
+        assert err_bad is not None and 'mixed "&"' in err_bad
 
