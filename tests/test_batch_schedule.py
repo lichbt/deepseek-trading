@@ -552,6 +552,7 @@ class TestFallbackSharesTheBatchSchedule:
             return real_build(*a, **k)
         monkeypatch.setattr(ar, '_build_batch_schedule', spy)
         monkeypatch.setattr(ar, '_fp_compact', lambda *a, **k: '')
+        monkeypatch.setattr(ar.time, 'sleep', lambda _s: None)
         monkeypatch.setattr(ar, 'call_openrouter',
                             lambda **kw: {'success': False, 'error': 'x', 'candidate': None})
         ar._generate_thesis_batch(['EUR_USD'] * 20, 20, schedule=s_built)

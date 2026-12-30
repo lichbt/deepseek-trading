@@ -10,6 +10,17 @@ import hourly_report
 from hourly_report import _telegram_safe_html as S
 
 
+def _empty_research_db(tmp_path):
+    db = tmp_path / 'pipeline.db'
+    conn = sqlite3.connect(db)
+    conn.execute(
+        'CREATE TABLE validation_results(strategy_id TEXT, is_gt_score REAL,'
+        ' walk_forward_gt_score REAL, final_status TEXT, tested_at TEXT)'
+    )
+    conn.close()
+    return db
+
+
 def test_preserves_bold_tags():
     assert S("<b>Status</b>") == "<b>Status</b>"
 
@@ -75,12 +86,15 @@ class TestReportTargetsTheFundedAccount:
         assert "PROP_GUARD_VENUE" in src and "'ctrader'" in src
         assert 'importlib.reload' in src, 'no guard against an earlier import'
 
-    def test_incubation_and_live_equity_are_not_assembled(self, monkeypatch):
+    def test_incubation_and_live_equity_are_not_assembled(self, tmp_path, monkeypatch):
         """Behavioural, not textual. A first cut grepped the source and failed on
         the comment that RECORDS why these were dropped — the explanation is not
         the thing under test. Inject sections that shout, and assert silence.
         """
         import sys, types
+
+        monkeypatch.setattr(hourly_report, 'DB_PATH', _empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
 
         incub = types.ModuleType('incubation')
         incub.report_section = lambda: 'INCUB_MARKER'
@@ -181,23 +195,13 @@ class TestStandbyPodGuardIsNotTheFundedAccount:
         assert 'ds81_probe.sh' in src
         assert 'run_probe()' not in src, 'bare run_probe probes the scaled-to-0 pod'
 
-    def _empty_research_db(self, tmp_path):
-        db = tmp_path / 'pipeline.db'
-        conn = sqlite3.connect(db)
-        conn.execute(
-            'CREATE TABLE validation_results(strategy_id TEXT, is_gt_score REAL,'
-            ' walk_forward_gt_score REAL, final_status TEXT, tested_at TEXT)'
-        )
-        conn.close()
-        return db
-
     def test_probe_failure_reports_unreachable_not_frozen(self, tmp_path, monkeypatch):
         """When SSH to ds81 fails, _pod_guard_state returns (None, err).
         Reporting 'guard snapshot frozen at unknown timestamp (n/a)' blames the
         runner for a local network/SSH failure and hides the actual error."""
         import sys, types
 
-        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'DB_PATH', _empty_research_db(tmp_path))
         monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
         monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
         monkeypatch.setattr(
@@ -218,7 +222,7 @@ class TestStandbyPodGuardIsNotTheFundedAccount:
     def test_missing_guard_file_on_ds81_is_distinct_from_frozen(self, tmp_path, monkeypatch):
         import sys, types
 
-        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'DB_PATH', _empty_research_db(tmp_path))
         monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
         monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
         monkeypatch.setattr(hourly_report, '_pod_guard_state', lambda: (None, None))
@@ -235,7 +239,7 @@ class TestStandbyPodGuardIsNotTheFundedAccount:
     def test_stale_snapshot_still_reports_frozen(self, tmp_path, monkeypatch):
         import sys, types
 
-        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'DB_PATH', _empty_research_db(tmp_path))
         monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
         monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
         monkeypatch.setattr(
@@ -255,7 +259,7 @@ class TestStandbyPodGuardIsNotTheFundedAccount:
     def test_unreachable_reason_escapes_html_characters(self, tmp_path, monkeypatch):
         import sys, types
 
-        monkeypatch.setattr(hourly_report, 'DB_PATH', self._empty_research_db(tmp_path))
+        monkeypatch.setattr(hourly_report, 'DB_PATH', _empty_research_db(tmp_path))
         monkeypatch.setattr(hourly_report, 'FIX_STATE_PATH', tmp_path / 'missing.json')
         monkeypatch.setenv('CTRADER_NO_REFRESH', '1')
         monkeypatch.setattr(

@@ -578,7 +578,12 @@ def _request_reload(signum, frame):
 
 def _sleep_interruptible(seconds):
     """Sleep, but wake promptly when SIGHUP asks for a book reload."""
-    deadline = time.monotonic() + max(0, seconds)
+    if _RELOAD:
+        return
+    if seconds <= 0:
+        time.sleep(0)
+        return
+    deadline = time.monotonic() + seconds
     while not _RELOAD:
         left = deadline - time.monotonic()
         if left <= 0:

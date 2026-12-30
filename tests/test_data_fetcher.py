@@ -26,7 +26,7 @@ class TestParseNaiveDatetime:
         """OANDA-style 'Z'-suffixed ISO strings → TZ-naive datetime64."""
         s = pd.Series(['2019-01-01T00:00:00Z', '2019-01-02T00:00:00Z'])
         out = _parse_naive_datetime(s)
-        assert out.dtype == 'datetime64[ns]'
+        assert pd.api.types.is_datetime64_dtype(out.dtype)
         assert getattr(out.dtype, 'tz', None) is None
 
     def test_explicit_utc_offset_stripped(self):
@@ -38,7 +38,7 @@ class TestParseNaiveDatetime:
         """Already-naive strings parse fine and stay naive."""
         s = pd.Series(['2019-01-01', '2019-01-02'])
         out = _parse_naive_datetime(s)
-        assert out.dtype == 'datetime64[ns]'
+        assert pd.api.types.is_datetime64_dtype(out.dtype)
         assert getattr(out.dtype, 'tz', None) is None
 
     def test_values_usable_as_numpy_dtype(self):

@@ -15,7 +15,7 @@ import pytest
 import data_fetcher
 
 
-def _bars(start, periods, freq='4H'):
+def _bars(start, periods, freq='4h'):
     idx = pd.date_range(start, periods=periods, freq=freq)
     return pd.DataFrame({
         'date': idx,
@@ -31,7 +31,7 @@ def straddling_chunks(monkeypatch):
         s, e = pd.Timestamp(start).tz_localize(None), pd.Timestamp(end).tz_localize(None)
         # bars offset from midnight, as OANDA's NY-close-aligned H4 bars are
         all_bars = _bars('2020-01-01 21:00', 4000)
-        m = (all_bars['date'] >= s - pd.Timedelta('4H')) & (all_bars['date'] < e)
+        m = (all_bars['date'] >= s - pd.Timedelta('4h')) & (all_bars['date'] < e)
         return all_bars[m].reset_index(drop=True)
 
     monkeypatch.setattr(data_fetcher, 'get_candles', fake_get_candles)
