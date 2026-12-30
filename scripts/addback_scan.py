@@ -95,11 +95,11 @@ def scan_one(sid, conn, book, years):
     n2, s2 = net[net.index >= cut], sig[sig.index >= cut]
     if len(n2) < 100:
         return None
-    m2 = E.metrics(s2, n2)
-    mf = E.metrics(sig, net)
+    m2 = E.metrics(s2, n2, tf=st['tf'])
+    mf = E.metrics(sig, net, tf=st['tf'])
 
     s6, s12 = tail_sharpe(net, 183), tail_sharpe(net, 365)
-    decay = E.recent_entry_decay(sig, net, st['wf'])
+    decay = E.recent_entry_decay(sig, net, st['wf'], tf=st['tf'])
     full, both, who = corr_vs_book(sig, net, book)
     entries = len(E.distinct_entry_indices(s2))
     rec = dict(

@@ -392,6 +392,106 @@ class TestSwapPerBarScaling:
         m_h4 = es.metrics(sig, net, tf='H4')
         assert m_h4['sharpe'] == pytest.approx(m_d['sharpe'] * np.sqrt(6.0), rel=1e-12)
 
+    def test_short_session_intraday_effective_cadence_and_c_parity(self):
+        """Short-session markets (e.g. 14 H1 bars/day) must not be over-scored or undercharged."""
+        import fast_kernels as fk
+        # Build 1 full year of Mon-Fri 14-hour sessions (like HK33_HKD / DE30_EUR)
+        bdays = pd.bdate_range('2023-01-02', '2023-12-29')
+        stamps = [d + pd.Timedelta(hours=h) for d in bdays for h in range(1, 15)]
+        n = len(stamps)
+        rng = np.random.default_rng(7)
+        rets = rng.normal(0.0001, 0.002, size=n)
+        close = 100.0 * np.cumprod(1.0 + rets)
+        df = pd.DataFrame({
+            'date': stamps,
+            'open': close,
+            'high': close * 1.002,
+            'low': close * 0.998,
+            'close': close,
+        })
+        eff_bpd = pu._effective_bars_per_day('H1', df)
+        eff_bpy = pu._effective_bars_per_year('H1', df)
+        assert eff_bpd == pytest.approx(14.0, abs=0.2)
+        assert eff_bpy == pytest.approx(len(stamps), rel=0.03)
+        assert eff_bpy < 4000.0  # well below nominal 6048
+
+        sig = pd.Series(rng.choice([-1, 0, 1], size=n), index=df.index)
+        # Test both roll-flat (NAS100_USD) and swap-accruing (XCU_USD) instruments
+        for inst in ('NAS100_USD', 'XCU_USD'):
+            cache = pu._build_grid_eval_cache(df, inst, 'H1')
+            assert cache['bars_per_year'] == pytest.approx(eff_bpy, rel=1e-12)
+            ref_net = pu.compute_net_strategy_returns(
+                df, sig, inst, 'H1', params={'stop_mult': 2.0, 'atr_window': 14}
+            )
+            cached_net = pu.compute_net_strategy_returns(
+                df, sig, inst, 'H1', params={'stop_mult': 2.0, 'atr_window': 14}, _cache=cache
+            )
+            np.testing.assert_allclose(cached_net.to_numpy(), ref_net.to_numpy(), atol=1e-15)
+            if fk.load_kernels() is not None:
+                s_c = np.ascontiguousarray(sig.to_numpy(dtype=np.float64))
+                atr_c = np.ascontiguousarray(
+                    pd.Series(cache['tr']).rolling(14).mean().to_numpy(dtype=np.float64)
+                )
+                net_buf = np.empty(n - 1, dtype=np.float64)
+                fused_score = fk.eval_stop_net_gt_fast(
+                    s_c, cache['close'], cache['low'], cache['high'], atr_c,
+                    2.0, cache['half_spread_cost'], cache['full_spread_cost'],
+                    cache['commission_pct'], cache['in_roll_flat'], cache['rt'],
+                    cache['daily_swap'], cache['short_swap'], cache['gaps'],
+                    pu.SORTINO_CAP, net_buf, bars_per_year=cache['bars_per_year'],
+                )
+                ref_score = pu.compute_gt_score(ref_net, granularity='H1', bars_per_year=eff_bpy)
+                np.testing.assert_allclose(net_buf, ref_net.to_numpy(), atol=1e-15)
+                assert fused_score == pytest.approx(ref_score, abs=1e-13)
+
+    def test_intraday_swap_charges_weekend_calendar_days(self):
+        """Holding a non-roll-flat H4 position across a full week accrues 7 calendar days of swap."""
+        # 2 weeks of realistic 24/5 H4 bars (Sun 22:00 .. Fri 18:00 UTC)
+        stamps = []
+        for week_start in (pd.Timestamp('2024-01-07 22:00'), pd.Timestamp('2024-01-14 22:00')):
+            for k in range(30):  # 5 days * 6 H4 bars
+                stamps.append(week_start + pd.Timedelta(hours=4 * k))
+        df = pd.DataFrame({'date': stamps, 'close': [1.0] * len(stamps)})
+        sigs = pd.Series([1] * len(stamps))
+        raw = pu.compute_strategy_returns(df, sigs)
+        net = pu.apply_trading_costs(raw, sigs, 'XCU_USD', granularity='H4', data=df)
+        # Slice bars 1..30 (exact 1 full week including the weekend gap bar)
+        week_swap = float((net.iloc[1:31] - raw.iloc[1:31]).sum())
+        expected_7d = pu.get_daily_swap('XCU_USD') * 7.0
+        assert week_swap == pytest.approx(expected_7d, rel=1e-6)
+
+    def test_cross_timeframe_pair_correlation_resamples_to_trading_day(self):
+        """H4 vs D sleeves holding the same direction on NY trading days correlate cleanly."""
+        import evaluate_strategy as es
+        rng = np.random.default_rng(42)
+        bdays = pd.bdate_range('2024-01-02', periods=60)
+        # Daily bars stamped at 22:00 UTC the evening before (OANDA convention)
+        d_idx = pd.DatetimeIndex([d - pd.Timedelta(hours=2) for d in bdays])
+        # 6 H4 bars per trading day matching those exact NY sessions
+        h4_stamps = [t + pd.Timedelta(hours=4 * k) for t in d_idx for k in range(6)]
+        h4_idx = pd.DatetimeIndex(h4_stamps)
+
+        h4_bar_ret = rng.normal(0.0, 0.004, size=len(h4_idx))
+        day_dir = rng.choice([-1, 0, 1], size=len(d_idx), p=[0.4, 0.2, 0.4])
+        h4_dir = np.repeat(day_dir, 6)
+
+        sig_h4 = pd.Series(h4_dir, index=h4_idx, dtype=float)
+        net_h4 = pd.Series(h4_dir * h4_bar_ret, index=h4_idx, dtype=float)
+
+        # Daily series has the exact compounded return of those 6 H4 bars
+        d_ret = np.array([
+            np.prod(1.0 + net_h4.iloc[6 * i: 6 * (i + 1)].to_numpy()) - 1.0
+            for i in range(len(d_idx))
+        ])
+        sig_d = pd.Series(day_dir, index=d_idx, dtype=float)
+        net_d = pd.Series(d_ret, index=d_idx, dtype=float)
+
+        pc = es.pair_correlation(sig_h4, net_h4, sig_d, net_d, min_both=10)
+        assert pc['full'] == pytest.approx(1.0, abs=1e-12)
+        assert pc['both_in_mkt'] == pytest.approx(1.0, abs=1e-12)
+        assert pc['same_dir'] == pytest.approx(1.0, abs=1e-12)
+        assert pc['n_both'] == int((day_dir != 0).sum())
+
 
 class TestComputeNetStrategyReturns:
     def test_combined_pipeline(self):
