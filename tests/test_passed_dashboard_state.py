@@ -166,6 +166,7 @@ def test_passed_dashboard_backtest_drops_stale_flat_bars_preventing_atr_spike(mo
 
     bt = pdash.backtest("btcusd_test_stale", con=object())
     assert bt is not None
+    assert bt["venue"] == "ctrader"
     # Without stale-bar removal, ATR collapses to ~$5.7 -> huge position -> +300% spike.
     # With stale-bar removal, realized vol never collapses to 0 and equity stays sane.
     assert bt["tot"] < 0.5
@@ -190,3 +191,53 @@ def test_equity_curve_anchors_to_first_bar_not_global_start():
     sun_curve = pdash._build_equity_curve(sun_res, start="2015-01-01", initial_equity=100_000.0)
     assert sun_curve[0] == ["2020-01-04", 1.0]
     assert sun_curve[1][0] == "2020-01-05"
+
+
+def test_wheat_unroutable_falls_back_to_oanda_venue_for_equity_curve(monkeypatch):
+    import pandas as pd
+    import evaluate_strategy as E
+
+    assert pdash._replay_venue("WHEAT_USD") == "oanda"
+    assert pdash._replay_venue("EUR_USD") == "ctrader"
+
+    dates = pd.bdate_range("2023-01-02", periods=60)
+    rows = []
+    for i, d in enumerate(dates):
+        c = 5.50 + i * 0.02 + (0.05 if i % 3 == 0 else -0.02)
+        rows.append({
+            "date": d,
+            "open": c - 0.03,
+            "high": c + 0.08,
+            "low": c - 0.08,
+            "close": c,
+        })
+    raw = pd.DataFrame(rows)
+
+    code = (
+        "import pandas as pd\n"
+        "def generate_signals(df, params):\n"
+        "    sig = pd.Series(0, index=df.index)\n"
+        "    sig.iloc[20:45] = 1\n"
+        "    return sig\n"
+    )
+    st = {
+        "id": "wheatusd_test_oanda_fallback",
+        "code": code,
+        "tf": "D",
+        "arch": "standard",
+        "instrument2": None,
+        "inst": "WHEAT_USD",
+        "params": {"atr_window": 14, "stop_mult": 2.0},
+    }
+    monkeypatch.setattr(E, "FULL_START", "2023-01-02")
+    monkeypatch.setattr(E, "FULL_END", "2023-04-30")
+    monkeypatch.setattr(E, "load", lambda sid, con: st)
+    monkeypatch.setattr(E, "build_data", lambda _st: raw.set_index("date", drop=False))
+    monkeypatch.setattr(pdash, "_live_state", lambda: ({}, 1, {}, {}))
+
+    bt = pdash.backtest("wheatusd_test_oanda_fallback", con=object())
+    assert bt is not None
+    assert bt["venue"] == "oanda"
+    assert bt["entries"] > 0
+    assert bt["inmkt"] > 0
+    assert any(p[1] != 1.0 for p in bt["curve"])
