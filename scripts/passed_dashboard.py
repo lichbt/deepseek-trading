@@ -115,6 +115,23 @@ def _historical_crypto_swap():
 
     return {inst: pu.get_daily_swap(inst) for inst in ("BTC_USD", "ETH_USD", "LTC_USD")}
 
+def _build_equity_curve(result, start, initial_equity=LIVE_INITIAL_EQUITY):
+    """Downsampled weekly equity multiple anchored one day before the first bar."""
+    import pandas as pd
+
+    valid = result["equity"].dropna()
+    eq = (valid / initial_equity).resample("W").last().dropna()
+    first_ts = valid.index[0].normalize() if len(valid) else pd.Timestamp(start)
+    anchor = first_ts - pd.Timedelta(days=1)
+    eq = pd.concat([pd.Series([1.0], index=[anchor]), eq])
+    step = max(1, len(eq) // 400)
+    curve = [[d.strftime("%Y-%m-%d"), _f(v, 4)] for d, v in eq.iloc[::step].items()]
+    curve = [p for p in curve if p[1] is not None]
+    if curve and curve[-1][0] != eq.index[-1].strftime("%Y-%m-%d"):
+        curve.append([eq.index[-1].strftime("%Y-%m-%d"), _f(eq.iloc[-1], 4)])
+    return curve
+
+
 def backtest(sid, con=None):
     """Live-account replay of one sleeve, using oanda_book_simulator's sizing.
 
@@ -181,13 +198,7 @@ def backtest(sid, con=None):
     m = E.metrics(sig_eval, net)
     m["inmkt"] = (sleeve.bars_held / sleeve.bars_seen) if sleeve.bars_seen else 0.0
 
-    eq = (result["equity"] / LIVE_INITIAL_EQUITY).resample("W").last().dropna()
-    eq = pd.concat([pd.Series([1.0], index=[pd.Timestamp(start) - pd.Timedelta(days=1)]), eq])
-    step = max(1, len(eq) // 400)
-    curve = [[d.strftime("%Y-%m-%d"), _f(v, 4)] for d, v in eq.iloc[::step].items()]
-    curve = [p for p in curve if p[1] is not None]
-    if curve and curve[-1][0] != eq.index[-1].strftime("%Y-%m-%d"):
-        curve.append([eq.index[-1].strftime("%Y-%m-%d"), _f(eq.iloc[-1], 4)])
+    curve = _build_equity_curve(result, start, LIVE_INITIAL_EQUITY)
     years = {str(y): _f((1 + g).prod() - 1, 4) for y, g in net.groupby(net.index.year)}
     return {
         "sharpe": _f(m["sharpe"]),
