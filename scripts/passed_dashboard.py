@@ -132,15 +132,24 @@ def _build_equity_curve(result, start, initial_equity=LIVE_INITIAL_EQUITY):
     return curve
 
 
+def _replay_venue(instrument):
+    """Use cTrader for routable instruments; fall back to OANDA for instruments
+    not offered on cTrader (e.g. WHEAT_USD) so their equity curves still render."""
+    import oanda_book_simulator as S
+
+    return "ctrader" if instrument in S._ct_spec() else "oanda"
+
+
 def backtest(sid, con=None):
     """Live-account replay of one sleeve, using oanda_book_simulator's sizing.
 
     Not evaluate_strategy's flat standalone return stream: this applies the book's
     portfolio weight, risk-budget sizing (incl. MAXRISK and fixed-$ if enabled),
-    cTrader min/step lots and min-lot open skip, state decay, spread+commission,
-    measured swap, and the live roll-flat / weekend-flat policy. Equity is the
-    account-currency P&L expressed as a multiple of LIVE_INITIAL_EQUITY (starts at
-    1.0), sampled weekly.
+    cTrader min/step lots and min-lot open skip (or OANDA sizing/costs for
+    instruments absent from cTrader, such as WHEAT_USD), state decay,
+    spread+commission, measured swap, and the live roll-flat / weekend-flat
+    policy. Equity is the account-currency P&L expressed as a multiple of
+    LIVE_INITIAL_EQUITY (starts at 1.0), sampled weekly.
 
     `con` lets a row be replayed from ANOTHER DB: deployed sleeves live in the book
     DB only, so their code is replayed from that same snapshot.
@@ -183,9 +192,11 @@ def backtest(sid, con=None):
         state_decay=float(state_decay.get(sid, 1.0)),
     )
     risk, max_risk, roll, weekend = _live_config()
+    venue = _replay_venue(st["inst"])
     result = S.simulate(
         [sleeve], start, end, initial_equity=LIVE_INITIAL_EQUITY,
-        risk=risk, max_risk=max_risk, venue="ctrader", skip_min_lot=True,
+        risk=risk, max_risk=max_risk, venue=venue,
+        skip_min_lot=(venue == "ctrader"),
         charge_swap=True, weekend_flat=weekend, monday_reentry=True,
         charge_spread=True, roll_flat=roll, respect_state_decay=True,
         swap_pct_override=_historical_crypto_swap(),
@@ -201,6 +212,7 @@ def backtest(sid, con=None):
     curve = _build_equity_curve(result, start, LIVE_INITIAL_EQUITY)
     years = {str(y): _f((1 + g).prod() - 1, 4) for y, g in net.groupby(net.index.year)}
     return {
+        "venue": venue,
         "sharpe": _f(m["sharpe"]),
         "tot": _f(m["tot"]),
         "maxdd": _f(m["maxdd"]),
@@ -456,6 +468,7 @@ function detail(r){
       <div><span>entries</span><b>${b.entries}</b></div>
       <div><span>L/S</span><b>${b.longs}/${b.shorts}</b></div>
       <div><span>deploy</span><b>${r.runtime?'LIVE'+(r.weight?' '+(r.weight*100).toFixed(1)+'%':''):'not live'}</b></div>
+      <div><span>venue</span><b>${b.venue||'ctrader'}</b></div>
     </div>
     <div class="chart">${chart(b.curve)}</div></div>
     <div class="years">${years}</div>
@@ -531,7 +544,7 @@ def render(data):
 <title>Passed sleeves — deepseek-oanda-trading</title>
 <style>{CSS}</style></head><body>
 <header><h1>Passed sleeves</h1>
-<div class="sub">deepseek-oanda-trading · recent = passed, unreviewed (click a row for the live-account replay) · passed = marked done, undo returns it · deploy = book · book membership from portfolio_state.json · replay = book sizing/weights, cTrader min lots, swap+spread, roll/weekend-flat · <span id="count"></span></div></header>
+<div class="sub">deepseek-oanda-trading · recent = passed, unreviewed (click a row for the live-account replay) · passed = marked done, undo returns it · deploy = book · book membership from portfolio_state.json · replay = book sizing/weights, cTrader min lots (OANDA fallback for unroutable), swap+spread, roll/weekend-flat · <span id="count"></span></div></header>
 <div class="tiles">{tiles}</div>
 <div class="tabs" id="tabs"></div>
 <div class="bar">
