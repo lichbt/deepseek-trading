@@ -170,3 +170,23 @@ def test_passed_dashboard_backtest_drops_stale_flat_bars_preventing_atr_spike(mo
     # With stale-bar removal, realized vol never collapses to 0 and equity stays sane.
     assert bt["tot"] < 0.5
     assert max(p[1] for p in bt["curve"]) < 1.5
+
+
+def test_equity_curve_anchors_to_first_bar_not_global_start():
+    import numpy as np
+    import pandas as pd
+
+    # Newer instrument (e.g. LTC_USD starting 2020-01-02) with a leading NaN bar
+    idx = pd.date_range("2020-01-01", periods=21, freq="D")
+    eq = [np.nan] + [100_000.0 + i * 100.0 for i in range(20)]
+    result = pd.DataFrame({"equity": eq}, index=idx)
+    curve = pdash._build_equity_curve(result, start="2015-01-01", initial_equity=100_000.0)
+    assert curve[0] == ["2020-01-01", 1.0]
+    assert curve[1][0] > "2020-01-01"
+
+    # Sunday first bar still gets an anchor strictly before the first weekly label
+    sun_idx = pd.date_range("2020-01-05", periods=10, freq="D")
+    sun_res = pd.DataFrame({"equity": [100_000.0] * len(sun_idx)}, index=sun_idx)
+    sun_curve = pdash._build_equity_curve(sun_res, start="2015-01-01", initial_equity=100_000.0)
+    assert sun_curve[0] == ["2020-01-04", 1.0]
+    assert sun_curve[1][0] == "2020-01-05"
