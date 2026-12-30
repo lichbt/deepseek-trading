@@ -226,16 +226,15 @@ Step 1 reads `portfolio_state.json`, so it reflects the **current** book — reg
 that file first if you have just deployed or retired anything (`deploy.md`).
 Start at 2024-01-01 for an OOS-ish window; sleeves were fit on earlier data.
 
-## Do NOT size from the reconstruction scripts
+## Do NOT size from retracted reconstruction scripts
 
-`scripts/prop_daily_breach_mc.py` and `scripts/prop_pass_curve_mc.py` rebuild the book
-as `raw_return × portfolio_weight` rather than the real risk-budgeted position sizing.
-That **understates the book roughly 8×**. They produced the retracted "safe 2.5× /
-best 3.5×" recommendation; on the real book that same 3.5× turns a −2.79% worst day
-into −9.8% — instant DQ. They remain in the repo for the correlation-structure
-question they were written for; **never quote them for sizing.**
+The legacy `scripts/prop_daily_breach_mc.py` and `scripts/prop_pass_curve_mc.py` scripts
+(removed in PR `#82`) rebuilt the book as `raw_return × portfolio_weight` rather than the
+real risk-budgeted position sizing. That **understated the book roughly 8×** and produced
+the retracted "safe 2.5× / best 3.5×" recommendation; on the real book that same 3.5×
+turns a −2.79% worst day into −9.8% — instant DQ.
 
-If a run of theirs is already in context, ignore its `scale` column entirely.
+If a historical run of theirs is already in context, ignore its `scale` column entirely.
 
 ## Reading the output
 
