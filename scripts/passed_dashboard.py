@@ -148,6 +148,7 @@ def backtest(sid, con=None):
     else:
         data = df.rename_axis("date").reset_index()
         data["date"] = pd.to_datetime(data["date"])
+    data = S._drop_stale_flat_bars(data)
     data = S._add_quote_to_usd(data, st["inst"], start, end, st["tf"])
     raw_sig = E.create_strategy_function(st["code"])(data.copy(), st["params"])
     if isinstance(raw_sig, tuple):
