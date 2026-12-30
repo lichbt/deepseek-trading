@@ -36,8 +36,8 @@ def scan_one(sid, conn):
     df = E.build_data(st)
     sig = E.signal(st, df)
     net = E.net_returns(st, df, sig)
-    m = E.metrics(sig, net)
-    d = E.recent_entry_decay(sig, net, st['wf'])
+    m = E.metrics(sig, net, tf=st['tf'])
+    d = E.recent_entry_decay(sig, net, st['wf'], tf=st['tf'])
     return {
         'id': sid,
         'status': st['status'],

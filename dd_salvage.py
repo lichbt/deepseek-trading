@@ -226,7 +226,10 @@ def main():
                 raise ValueError("too few returns")
             dates = pd.to_datetime(oos['date'])
             rr = pd.Series(np.asarray(ret), index=dates.iloc[len(oos) - len(ret):].values)
-            calmar = compute_calmar_ratio(vol_target(ret, tf, tgt))
+            calmar = compute_calmar_ratio(
+                vol_target(ret, tf, tgt),
+                periods_per_year=float(BARS_PER_YEAR.get(tf, 252)),
+            )
             dirn = directionality(sig); hs = holding(sig); top2 = top2year_share(rr)
             ho_meas = holdout_was_measured(r['fs'])
             is_edge, reasons = screen(dirn, hs, top2, len(sig), tf, calmar,

@@ -108,7 +108,7 @@ _BARS_PER_YEAR = {
 
 
 def _bars_per_year(granularity: str = 'D') -> float:
-    """Return the annualisation factor (bars per year) for a granularity."""
+    """Return the nominal annualisation factor (bars per year) for a granularity."""
     if not granularity:
         return 252.0
     val = _BARS_PER_YEAR.get(granularity)
@@ -117,7 +117,83 @@ def _bars_per_year(granularity: str = 'D') -> float:
     return 252.0 * _bars_per_day(granularity)
 
 
-def compute_gt_score(returns: pd.Series, granularity: str = 'D') -> float:
+def _extract_timestamps(data) -> Optional[pd.Series]:
+    """Return a datetime64 Series of timestamps from a DataFrame/Series/Index, or None."""
+    if data is None:
+        return None
+    if isinstance(data, pd.DatetimeIndex):
+        return pd.Series(data) if len(data) >= 2 else None
+    if hasattr(data, 'columns') and 'date' in getattr(data, 'columns', ()):
+        if len(data) < 2:
+            return None
+        return pd.to_datetime(data['date'])
+    idx = getattr(data, 'index', None)
+    if isinstance(idx, pd.DatetimeIndex) and len(idx) >= 2:
+        return pd.Series(idx)
+    return None
+
+
+def _is_intraday_granularity(granularity: str) -> bool:
+    return bool(granularity) and granularity not in ('D', 'W') and _bars_per_day(granularity) > 1.0
+
+
+def _effective_bars_per_day(granularity: str = 'D', data=None) -> float:
+    """Actual bars per trading day for intraday frames, falling back to nominal.
+
+    Short-session markets (e.g. HK33_HKD ~14.4 H1/day, DE30_EUR ~15.3 H1/day)
+    have far fewer intraday bars per trading day than 24/5 FX (~24). Measuring
+    the cadence from the dated frame prevents undercharging amortized daily
+    roll-flat carry on short-session markets while keeping undated / synthetic
+    fixtures on the exact nominal `_bars_per_day` table.
+    """
+    nominal = _bars_per_day(granularity)
+    if not _is_intraday_granularity(granularity):
+        return nominal
+    ts = _extract_timestamps(data)
+    if ts is None or len(ts) < 20:
+        return nominal
+    diffs = ts.diff().dt.total_seconds().to_numpy()[1:] / 86400.0
+    valid = diffs[np.isfinite(diffs) & (diffs > 0)]
+    if valid.size == 0 or float(np.median(valid)) >= 0.5:
+        return nominal  # not real intraday timestamps (e.g. synthetic daily fixture)
+    # Shift +3h so NY rollover (21:00/22:00 UTC) groups with its trading day.
+    trading_days = int((ts + pd.Timedelta(hours=3)).dt.normalize().nunique())
+    if trading_days < 10:
+        return nominal
+    actual = float(len(ts)) / float(trading_days)
+    return float(max(1.0, min(nominal, actual)))
+
+
+def _effective_bars_per_year(granularity: str = 'D', data=None) -> float:
+    """Actual bars per year for intraday frames, falling back to `_bars_per_year`.
+
+    Prevents Sharpe/Sortino inflation on short-session intraday markets (e.g.
+    HK33_HKD 3,551 H1/yr vs nominal 6,048 -> 1.31x over-scoring; DE30_EUR
+    3,873 H1/yr -> 1.25x) while keeping `D` (252), `W` (52), undated series,
+    and short/synthetic frames on exact nominal constants.
+    """
+    nominal = _bars_per_year(granularity)
+    if not _is_intraday_granularity(granularity):
+        return nominal
+    ts = _extract_timestamps(data)
+    if ts is None or len(ts) < 20:
+        return nominal
+    diffs = ts.diff().dt.total_seconds().to_numpy()[1:] / 86400.0
+    valid = diffs[np.isfinite(diffs) & (diffs > 0)]
+    if valid.size == 0 or float(np.median(valid)) >= 0.5:
+        return nominal
+    span_days = float((ts.iloc[-1] - ts.iloc[0]).total_seconds()) / 86400.0
+    if span_days < 90.0:
+        return nominal
+    actual = float(len(ts) - 1) / (span_days / 365.25)
+    return float(max(0.25 * nominal, min(1.5 * nominal, actual)))
+
+
+def compute_gt_score(
+    returns: pd.Series,
+    granularity: str = 'D',
+    bars_per_year: Optional[float] = None,
+) -> float:
     """
     Compute GT-Score for a return series.
 
@@ -129,10 +205,10 @@ def compute_gt_score(returns: pd.Series, granularity: str = 'D') -> float:
     Returns 0.0 when there are fewer than 20 active (non-zero return) bars —
     too few trades for any ratio to be statistically meaningful.
 
-    Annualisation scales with `granularity` (252 for 'D', 252*6 for 'H4',
-    252*24 for 'H1', 252*48 for 'M30', 52 for 'W') so intraday strategies are
-    not under-scored by sqrt(bars_per_day) and weekly strategies are not
-    over-scored by sqrt(252/52).
+    Annualisation scales with `bars_per_year` (when supplied) or `granularity`
+    (252 for 'D', 252*6 for 'H4', 252*24 for 'H1', 252*48 for 'M30', 52 for 'W')
+    so intraday strategies are not under-scored by sqrt(bars_per_day) and weekly
+    strategies are not over-scored by sqrt(252/52).
 
     Typical range: 0.5–3.0 for genuine strategies.
     """
@@ -154,7 +230,10 @@ def compute_gt_score(returns: pd.Series, granularity: str = 'D') -> float:
         return 0.0
 
     # 2. Annualised return and volatility (ddof=1 matches pandas Series.std)
-    if granularity == 'D' or not granularity:
+    if bars_per_year is not None and bars_per_year > 0.0:
+        ann_factor = float(bars_per_year)
+        sqrt_ann = _SQRT_252 if ann_factor == 252.0 else float(np.sqrt(ann_factor))
+    elif granularity == 'D' or not granularity:
         ann_factor = 252.0
         sqrt_ann = _SQRT_252
     else:
@@ -216,7 +295,11 @@ GT_ZERO_CLAMPED     = 'negative_clamped'  # real score was NEGATIVE, floored to 
 GT_ZERO_EXACT       = 'genuinely_zero'    # computed to 0.0 without clamping
 
 
-def gt_score_zero_reason(returns, granularity: str = 'D') -> Optional[str]:
+def gt_score_zero_reason(
+    returns,
+    granularity: str = 'D',
+    bars_per_year: Optional[float] = None,
+) -> Optional[str]:
     """Classify WHY compute_gt_score returned 0.0. None if it did not.
 
     Mirrors the guards in compute_gt_score deliberately rather than refactoring
@@ -237,7 +320,11 @@ def gt_score_zero_reason(returns, granularity: str = 'D') -> Optional[str]:
     if len(active) < 20:
         return f'{GT_ZERO_FEW_ACTIVE}:{len(active)}'
 
-    ann_factor = _bars_per_year(granularity)
+    ann_factor = (
+        float(bars_per_year)
+        if (bars_per_year is not None and bars_per_year > 0.0)
+        else _bars_per_year(granularity)
+    )
     sqrt_ann = np.sqrt(ann_factor)
 
     annual_vol = returns.std() * sqrt_ann
@@ -359,8 +446,16 @@ def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str
     pip_val = get_pip_value(instrument)
     commission = get_commission(instrument)
     bpd = _bars_per_day(granularity)
-    daily_swap = get_daily_swap(instrument) / bpd
-    short_swap = get_daily_swap(instrument, -1) / bpd
+    eff_bpd = _effective_bars_per_day(granularity, data)
+    gaps = _gap_days(data, n - 1, granularity=granularity) if n >= 2 else None
+    if gaps is not None:
+        # `gaps` holds elapsed calendar days per bar (including weekends &
+        # overnight gaps on real intraday data), so multiply raw daily swap.
+        daily_swap = get_daily_swap(instrument)
+        short_swap = get_daily_swap(instrument, -1)
+    else:
+        daily_swap = get_daily_swap(instrument) / bpd
+        short_swap = get_daily_swap(instrument, -1) / bpd
     spread_pips = get_spread_pips(instrument)
     cost_price_units = spread_pips * pip_val
     prev_close = close[:-1] if (close is not None and n >= 2) else 1.0
@@ -371,10 +466,9 @@ def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str
     full_spread_cost = cost_pct
     commission_pct = commission / prev_close
     in_roll_flat = instrument in ROLL_FLAT_SCOPE
-    gaps = _gap_days(data, n - 1) if (granularity == 'D' and n >= 2) else None
     # Roll-flat occurs once per trading day (at daily rollover), so amortize
-    # per bar exactly like daily_swap / bpd on intraday/weekly granularities.
-    rt = ((full_spread_cost + commission_pct) / bpd) if in_roll_flat else None
+    # by the actual bars per trading day on intraday granularities.
+    rt = ((full_spread_cost + commission_pct) / eff_bpd) if in_roll_flat else None
 
     return {
         'n': n,
@@ -393,7 +487,7 @@ def _build_grid_eval_cache(data: pd.DataFrame, instrument: str, granularity: str
         'daily_swap': daily_swap,
         'short_swap': short_swap,
         'gaps': np.ascontiguousarray(gaps, dtype=np.float64) if gaps is not None else None,
-        'bars_per_year': _bars_per_year(granularity),
+        'bars_per_year': _effective_bars_per_year(granularity, data),
         'net_buf': np.empty(max(n - 1, 0), dtype=np.float64),
     }
 
@@ -567,10 +661,11 @@ def grid_search(
                 else:
                     returns = compute_strategy_returns(data, signals)
 
+                eff_bpy = eval_cache['bars_per_year'] if eval_cache is not None else _effective_bars_per_year(granularity, data)
                 if metric == 'gt_score':
-                    score = compute_gt_score(returns, granularity=granularity)
+                    score = compute_gt_score(returns, granularity=granularity, bars_per_year=eff_bpy)
                 else:
-                    score = returns.mean() * _bars_per_year(granularity)  # Fallback: annualized return
+                    score = returns.mean() * eff_bpy  # Fallback: annualized return
 
             if score > best_score:
                 best_score = score
@@ -683,6 +778,7 @@ def walk_forward(
     total_windows_attempted = 0
 
     stride = test_len  # Non-overlapping test windows
+    wf_bpy = _effective_bars_per_year(granularity, data)
     planned_windows = sum(
         1 for w in range(n_windows)
         if (w * stride + train_len + test_len) <= total_bars
@@ -726,7 +822,9 @@ def walk_forward(
                         test_returns = compute_net_strategy_returns(test_data, test_signals, instrument, granularity, params=best_params)
                     else:
                         test_returns = compute_strategy_returns(test_data, test_signals)
-                    test_score = compute_gt_score(test_returns, granularity=granularity)
+                    test_score = compute_gt_score(
+                        test_returns, granularity=granularity, bars_per_year=wf_bpy
+                    )
 
                     per_window_scores.append(test_score)
                     per_window_trade_counts.append(num_trades)
@@ -753,7 +851,9 @@ def walk_forward(
 
     if all_oos_returns:
         combined_oos = pd.concat(all_oos_returns, ignore_index=True)
-        combined_score = compute_gt_score(combined_oos, granularity=granularity)
+        combined_score = compute_gt_score(
+            combined_oos, granularity=granularity, bars_per_year=wf_bpy
+        )
         # min_window_score: only consider NEGATIVE windows (actual losses)
         # Breakeven (0.0) or positive windows don't fail the min threshold
         negative_scores = [s for s in per_window_scores if s < 0]
@@ -817,7 +917,8 @@ def evaluate_on_data(
             returns = compute_net_strategy_returns(data, signals, instrument, granularity, params=params)
         else:
             returns = compute_strategy_returns(data, signals)
-        score = compute_gt_score(returns, granularity=granularity)
+        eff_bpy = _effective_bars_per_year(granularity, data)
+        score = compute_gt_score(returns, granularity=granularity, bars_per_year=eff_bpy)
         return score
     except Exception as e:
         return 0.0
@@ -1167,22 +1268,33 @@ SWAP_SHORT_RATIO = {
 DEFAULT_GAP_DAYS = 1.0
 
 
-def _gap_days(data, n):
-    """Calendar days spanned by each of the n return bars, or None if undated."""
-    if data is None:
+def _gap_days(data, n, granularity: str = 'D'):
+    """Calendar days spanned by each of the n return bars, or None if undated.
+
+    Daily bars clip to [1.0, 4.0] (Fri->Mon = 3.0). Intraday bars (H4/H1/M30)
+    use actual elapsed calendar days clipped to [1/bpd, 4.0] when real intraday
+    timestamps are present (median delta < 12h), so overnight session closures
+    and weekend holds accrue true calendar-day swap instead of losing 2/7 of
+    weekly carry. Weekly bars return None (scaled via `_bars_per_day('W')`).
+    """
+    if data is None or granularity == 'W':
         return None
-    idx = None
-    if hasattr(data, 'columns') and 'date' in getattr(data, 'columns', ()):
-        idx = pd.to_datetime(data['date'])
-    elif isinstance(getattr(data, 'index', None), pd.DatetimeIndex):
-        idx = pd.Series(data.index)
+    idx = _extract_timestamps(data)
     if idx is None or len(idx) < 2:
         return None
     gaps = idx.diff().dt.total_seconds().to_numpy()[1:] / 86400.0
     if len(gaps) != n:
         return None
-    # A zero or absurd gap is a data defect, not a free night.
-    return np.clip(np.nan_to_num(gaps, nan=DEFAULT_GAP_DAYS), 1.0, 4.0)
+    if granularity == 'D' or not granularity:
+        # A zero or absurd gap is a data defect, not a free night.
+        return np.clip(np.nan_to_num(gaps, nan=DEFAULT_GAP_DAYS), 1.0, 4.0)
+    if _is_intraday_granularity(granularity):
+        valid = gaps[np.isfinite(gaps) & (gaps > 0)]
+        if valid.size == 0 or float(np.median(valid)) >= 0.5:
+            return None  # synthetic daily-dated fixture — keep nominal 1/bpd
+        min_gap = 1.0 / _bars_per_day(granularity)
+        return np.clip(np.nan_to_num(gaps, nan=min_gap), min_gap, 4.0)
+    return None
 
 
 def get_spread_pct(instrument: str, price=None):
@@ -1396,7 +1508,7 @@ def apply_trading_costs(
 
     # 4. Carry while in position — and WHICH carry depends on the pod's policy.
     if in_roll_flat:
-        rt = _cache['rt'] if use_cache else ((full_spread_cost + commission_pct) / _bars_per_day(granularity))
+        rt = _cache['rt'] if use_cache else ((full_spread_cost + commission_pct) / _effective_bars_per_day(granularity, data))
         rt_hold = rt[hold_mask] if isinstance(rt, np.ndarray) else rt
         net_vals[hold_mask] -= rt_hold
     else:
@@ -1405,8 +1517,14 @@ def apply_trading_costs(
             short_swap = _cache['short_swap']
             gaps = _cache['gaps']
         else:
-            short_swap = get_daily_swap(instrument, -1) / _bars_per_day(granularity)
-            gaps = _gap_days(data, len(s_cur)) if granularity == 'D' else None
+            gaps = _gap_days(data, len(s_cur), granularity=granularity)
+            if gaps is not None:
+                daily_swap = get_daily_swap(instrument)
+                short_swap = get_daily_swap(instrument, -1)
+            else:
+                bpd = _bars_per_day(granularity)
+                daily_swap = get_daily_swap(instrument) / bpd
+                short_swap = get_daily_swap(instrument, -1) / bpd
         swap_arr = np.where(s_cur < 0, short_swap, daily_swap).astype(np.float64, copy=False)
         if gaps is not None:
             swap_arr = swap_arr * gaps

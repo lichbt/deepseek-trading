@@ -132,7 +132,9 @@ for i, r in enumerate(rows, 1):
         wf_s = wf.get('combined_gt_score')
         oos = wf.get('all_oos_returns')
 
-        zr = pu.gt_score_zero_reason(oos)
+        zr = pu.gt_score_zero_reason(
+            oos, granularity=tf, bars_per_year=pu._effective_bars_per_year(tf, full)
+        )
         cause = (R.classify(r['status'], r['reason'] or '', zero_reason=zr)
                  if zr is not None else None)
 

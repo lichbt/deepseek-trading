@@ -63,8 +63,8 @@ def main():
             df = E.build_data(st)
             sig = E.signal(st, df)
             net = E.net_returns(st, df, sig)
-            m = E.metrics(sig, net)
-            d = E.recent_entry_decay(sig, net, st['wf'])
+            m = E.metrics(sig, net, tf=st['tf'])
+            d = E.recent_entry_decay(sig, net, st['wf'], tf=st['tf'])
             flags = []
             if abs(m['maxdd']) > DD_LIMIT:
                 flags.append(f"DD{abs(m['maxdd'])*100:.0f}%")

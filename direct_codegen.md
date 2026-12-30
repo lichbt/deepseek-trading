@@ -15,7 +15,7 @@ For `archetype: "pair"` strategies, also include `"instrument2"` set to a VALID 
 No prose outside the blocks.
 
 DESIGN RULES:
-- Follow each slot's CONSTRAINT, TIMEFRAME (if given; else pick one of D, H4, H1, M30, W), and REGIME DETECTOR (if given).
+- Follow each slot's CONSTRAINT, TIMEFRAME (if given; else pick one of D, H4, H1, M30, W), and REGIME DETECTOR (if given). Scale lookbacks and hold periods to the timeframe: on `H4`/`H1`, keep holds multi-bar so spread does not dominate edge; on `W`, keep rolling lookbacks `<= 16` bars so walk-forward windows do not abort `[too_short]`.
 - Use the slot's `STRUCTURE[...]` stats: do NOT fade strong trending series (`ac1 > 0` / high ER) and do NOT trend-follow choppy low-ER series; lean on measured vol clustering, skew, or calendar effects.
 - Single timeframe only: approximate higher-TF context with longer rolling windows (e.g. 200D ≈ 40W).
 - Vary entry primitives across items in the chunk; do not repeat Donchian/channel breakouts for >25% of items.

@@ -236,6 +236,7 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
     weekend = S.weekend_flat_scope(weekend_spec)
     swaps = S.historical_swap_pct_override()
     bars_per_day = pu._bars_per_day(tf or 'D')
+    eff_bars_per_day = pu._effective_bars_per_day(tf or 'D', df)
     daily = (tf or 'D') == 'D'
 
     # Weekend-flat: close at Thursday-stamped Friday close, stay flat over the
@@ -289,7 +290,7 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
 
     if np.any(held_same):
         if roll is None or instrument in roll:
-            net[held_same] -= (2.0 * side[held_same]) / bars_per_day
+            net[held_same] -= (2.0 * side[held_same]) / eff_bars_per_day
         else:
             if daily:
                 gaps = np.ones(n - 1, dtype=float)
@@ -301,7 +302,11 @@ def _live_cost_net(df, gross, held, instrument, tf, params):
                 if instrument in cc.SWAP_SEVEN_DAY_PLUS_TRIPLE:
                     days[gaps >= 3.0] += 2.0
             else:
-                days = np.full(n - 1, 1.0 / bars_per_day, dtype=float)
+                intraday_gaps = pu._gap_days(df, n - 1, granularity=tf or 'D')
+                if intraday_gaps is not None:
+                    days = intraday_gaps.copy()
+                else:
+                    days = np.full(n - 1, 1.0 / bars_per_day, dtype=float)
 
             # Resolve swap formula once per instrument (exact match to ctrader_costs.swap_charge)
             pct_override = (swaps or {}).get(instrument)
@@ -367,7 +372,7 @@ def _maxdd(r):
 
 def metrics(sig, net, tf='D'):
     import pipeline_utils as pu
-    bpy = pu._bars_per_year(tf or 'D')
+    bpy = pu._effective_bars_per_year(tf or 'D', net)
     longs, shorts = int((sig > 0).sum()), int((sig < 0).sum())
     ann, vol = net.mean() * bpy, net.std() * np.sqrt(bpy)
     yr = (1 + net).groupby(net.index.year).prod() - 1
@@ -488,13 +493,15 @@ def hold_cap_check(sig, params):
 
 
 def recent_entry_decay(sig, net, baseline_gt, tf='D'):
+    import pipeline_utils as pu
     w = recent_decay_window(sig)
     if w['start'] is None or w['in_window'] < RECENT_DECAY_MIN_ENTRIES:
         return dict(status='INSUFFICIENT', entries=w['entries'],
                     in_window=w['in_window'], capped_by=w['capped_by'], threshold=None)
     start = w['start']
     recent = net.iloc[start:].dropna()
-    recent_gt = compute_gt_score(recent, granularity=tf or 'D')
+    bpy = pu._effective_bars_per_year(tf or 'D', net)
+    recent_gt = compute_gt_score(recent, granularity=tf or 'D', bars_per_year=bpy)
     recent_ret = float((1 + recent).prod() - 1) if len(recent) else 0.0
     threshold = max(0.0, (baseline_gt or 0.0) * RECENT_DECAY_GT_FRACTION)
     decayed = recent_ret <= 0 or recent_gt < threshold
@@ -888,6 +895,53 @@ def incumbents(inst, sid, c):
     return out
 
 
+def _median_bar_days(idx):
+    if not isinstance(idx, pd.DatetimeIndex) or len(idx) < 2:
+        return None
+    diffs = pd.Series(idx).diff().dt.total_seconds().to_numpy()[1:] / 86400.0
+    valid = diffs[np.isfinite(diffs) & (diffs > 0)]
+    return float(np.median(valid)) if valid.size else None
+
+
+def _resample_to_trading_day(sig, net):
+    """Aggregate intraday bar signals & returns onto OANDA NY trading days.
+
+    OANDA daily/H4/H1 bars open at 21:00 (EDT) / 22:00 (EST) UTC, so shifting
+    +3h before `.normalize()` groups every intraday bar into the exact same
+    trading day as its corresponding daily bar.
+    """
+    idx = net.index
+    if not isinstance(idx, pd.DatetimeIndex):
+        return sig, net
+    day = (idx + pd.Timedelta(hours=3)).normalize()
+    net_d = (1.0 + net.fillna(0.0)).groupby(day).prod() - 1.0
+    sig_al = sig.reindex(idx).fillna(0.0)
+    # Daily direction: sign of mean signal over the day; if symmetric flip
+    # cancelled to 0 while exposed, fall back to the day's last non-zero bar.
+    s_mean = sig_al.groupby(day).mean()
+    s_any = (sig_al != 0).groupby(day).any()
+    s_last = sig_al.where(sig_al != 0).groupby(day).last().fillna(0.0)
+    sig_d = np.sign(s_mean)
+    tied = (sig_d == 0) & s_any
+    if tied.any():
+        sig_d = sig_d.where(~tied, np.sign(s_last))
+    return sig_d.astype(float), net_d
+
+
+def _align_pair_series(sig_a, net_a, sig_b, net_b):
+    """Align two sleeves on a common cadence; resample to daily if cross-TF."""
+    dt_a = _median_bar_days(net_a.index)
+    dt_b = _median_bar_days(net_b.index)
+    if dt_a is not None and dt_b is not None:
+        a_intraday = dt_a < 0.5
+        b_intraday = dt_b < 0.5
+        ratio = max(dt_a, dt_b) / max(min(dt_a, dt_b), 1e-9)
+        if (a_intraday or b_intraday) and ratio >= 1.5:
+            sig_a, net_a = _resample_to_trading_day(sig_a, net_a)
+            sig_b, net_b = _resample_to_trading_day(sig_b, net_b)
+    return sig_a, net_a, sig_b, net_b
+
+
 def pair_correlation(sig_a, net_a, sig_b, net_b, min_both=30):
     """Correlation between two sleeves, measured BOTH ways.
 
@@ -910,7 +964,12 @@ def pair_correlation(sig_a, net_a, sig_b, net_b, min_both=30):
     already chosen and any signal is informative) and 30 when RANKING a whole
     book. `same_dir` is still reported below the floor — it is a proportion, not
     a correlation, and stays readable on few bars.
+
+    When comparing sleeves on different granularities (e.g. H4/H1 candidate vs
+    D incumbent), both series are compounded to OANDA NY trading days first so
+    no intraday bars are dropped and correlation is measured on aligned days.
     """
+    sig_a, net_a, sig_b, net_b = _align_pair_series(sig_a, net_a, sig_b, net_b)
     al = pd.DataFrame({'a': net_a, 'b': net_b}).dropna()
     if al.empty:
         return {'full': float('nan'), 'both_in_mkt': float('nan'),
@@ -1061,7 +1120,8 @@ def main():
             try:
                 bst = load(r['id'], c)
                 bsig, bnet = _get_live_sleeve_series(bst)
-                al = pd.DataFrame({'a': net, 'b': bnet}).dropna()
+                _, net_al, _, bnet_al = _align_pair_series(sig, net, bsig, bnet)
+                al = pd.DataFrame({'a': net_al, 'b': bnet_al}).dropna()
                 if len(al) > 50:
                     cors.append((al['a'].corr(al['b']), r['id'], bst, bsig, bnet))
             except Exception:
@@ -1094,7 +1154,7 @@ def main():
             bstr = f"{both:+.2f}" if both == both else " n/a"
             print(f"       {_infer_instrument(iid)}/{iid[-3:]} full={cr:+.2f} "
                   f"both-in-mkt={bstr} same-dir={sd:.0%} n={n_both}  " +
-                  _fmt_decay(recent_entry_decay(bsig, bnet, bst['wf'])))
+                  _fmt_decay(recent_entry_decay(bsig, bnet, bst['wf'], tf=bst.get('tf', 'D'))))
 
 
 if __name__ == '__main__':

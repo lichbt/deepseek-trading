@@ -34,6 +34,7 @@ from pipeline_utils import (
     save_live_state,
     load_live_state,
     compute_gt_score,
+    _bars_per_year,
     compute_strategy_returns,
     get_price_decimals,
     init_db,
@@ -1405,7 +1406,10 @@ class LiveTrader:
             # Compute additional risk metrics
             if len(self.pnl_history) >= 10:
                 returns_series = pd.Series(self.pnl_history)
-                calmar = compute_calmar_ratio(returns_series)
+                calmar = compute_calmar_ratio(
+                    returns_series,
+                    periods_per_year=_bars_per_year(self.timeframe),
+                )
                 ulcer = compute_ulcer_index(returns_series)
                 current_drawdown = compute_current_drawdown(returns_series)
             else:
@@ -1472,7 +1476,7 @@ class LiveTrader:
         if len(active_idx) < GT_MIN_ACTIVE_TRADES:
             return None
         start = active_idx[-GT_ACTIVE_WINDOW] if len(active_idx) >= GT_ACTIVE_WINDOW else active_idx[0]
-        return compute_gt_score(pd.Series(posret[start:]))
+        return compute_gt_score(pd.Series(posret[start:]), granularity=self.timeframe)
 
     def _start_stall_watchdog(self):
         """Kill the process if the main loop stops iterating (see STALL_TIMEOUT_*).

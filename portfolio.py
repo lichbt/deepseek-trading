@@ -54,7 +54,12 @@ warnings.filterwarnings("ignore", category=UserWarning)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from data_fetcher import get_candles_date_range
-from pipeline_utils import compute_net_strategy_returns, compute_gt_score, init_db
+from pipeline_utils import (
+    compute_net_strategy_returns,
+    compute_gt_score,
+    _effective_bars_per_year,
+    init_db,
+)
 from supplementary_data import inject_supplementary_data, stale_feed
 from validator import get_dev_window
 
@@ -520,7 +525,12 @@ def _slice_from_signal_start(ret: pd.Series, sig: pd.Series, start_pos: int) -> 
     return ret.iloc[start_pos:]
 
 
-def recent_decay_status(ret: pd.Series, sig: pd.Series, wf_score: float) -> Dict[str, object]:
+def recent_decay_status(
+    ret: pd.Series,
+    sig: pd.Series,
+    wf_score: float,
+    granularity: str = 'D',
+) -> Dict[str, object]:
     w = recent_decay_window(sig)
     if w['start'] is None or w['in_window'] < RECENT_DECAY_MIN_ENTRIES:
         return {'status': 'INSUFFICIENT', 'entries': w['entries'],
@@ -529,7 +539,8 @@ def recent_decay_status(ret: pd.Series, sig: pd.Series, wf_score: float) -> Dict
     if recent.empty:
         return {'status': 'INSUFFICIENT', 'entries': w['entries'],
                 'in_window': w['in_window'], 'kelly_scale': 1.0}
-    recent_gt = compute_gt_score(recent)
+    bpy = _effective_bars_per_year(granularity, ret)
+    recent_gt = compute_gt_score(recent, granularity=granularity, bars_per_year=bpy)
     recent_ret = float((1 + recent).prod() - 1) if len(recent) else 0.0
     min_gt = max(0.0, float(wf_score or 0.0) * RECENT_DECAY_GT_FRACTION)
     decayed = recent_ret <= 0 or recent_gt < min_gt
@@ -594,7 +605,12 @@ def kelly_scale(ret: pd.Series, force: bool = False) -> pd.Series:
     return scale
 
 
-def scheduled_decay_scale(ret: pd.Series, sig: pd.Series, wf_score: float) -> pd.Series:
+def scheduled_decay_scale(
+    ret: pd.Series,
+    sig: pd.Series,
+    wf_score: float,
+    granularity: str = 'D',
+) -> pd.Series:
     index = ret.index
     scale = pd.Series(1.0, index=index)
     entries = _distinct_entry_indices(sig)
@@ -623,7 +639,8 @@ def scheduled_decay_scale(ret: pd.Series, sig: pd.Series, wf_score: float) -> pd
             if recent.empty:
                 check_date += pd.Timedelta(days=21)
                 continue
-            recent_gt = compute_gt_score(recent)
+            bpy = _effective_bars_per_year(granularity, ret)
+            recent_gt = compute_gt_score(recent, granularity=granularity, bars_per_year=bpy)
             recent_ret = float((1 + recent).prod() - 1) if len(recent) else 0.0
             min_gt = max(0.0, float(wf_score or 0.0) * RECENT_DECAY_GT_FRACTION)
             if recent_ret <= 0 or recent_gt < min_gt:
