@@ -43,14 +43,8 @@ from telegram_bot import notify_strategy_passed, notify_research_complete
 # ============================================================================
 
 
-def _load_dotenv() -> None:
-    """Delegates to env_loader — this was a third private copy of the same parser
-    (see portfolio._load_dotenv). Same semantics: existing env vars win."""
-    from env_loader import load_env
-    load_env(Path(__file__).parent / '.env')
-
-
-_load_dotenv()
+import env_loader
+env_loader.load_env(Path(__file__).parent / '.env')
 
 # Thesis-quality A/B switch (2026-12-20). 1 = bundle: calendar multi-month
 # seasonal + cal_month validator, relaxed NNFX pins / half 'none' vol phase,
@@ -2201,16 +2195,16 @@ CANDIDATE_DIR = Path(__file__).parent / '.auto-research-candidates'
 # ============================================================================
 
 def _get_research_phase() -> str:
-    """Extract current research directives from thesis.md (primary) or program.md (fallback)."""
-    for path in (Path(__file__).parent / 'thesis.md', Path(__file__).parent / 'program.md'):
-        if not path.exists():
-            continue
-        text = path.read_text()
-        start = text.find('<!-- RESEARCH_PHASE_START -->')
-        end   = text.find('<!-- RESEARCH_PHASE_END -->')
-        if start != -1 and end != -1:
-            lines = text[start + len('<!-- RESEARCH_PHASE_START -->'):end].strip()
-            return lines if lines else ''
+    """Extract current research directives from thesis.md."""
+    path = Path(__file__).parent / 'thesis.md'
+    if not path.exists():
+        return ''
+    text = path.read_text()
+    start = text.find('<!-- RESEARCH_PHASE_START -->')
+    end   = text.find('<!-- RESEARCH_PHASE_END -->')
+    if start != -1 and end != -1:
+        lines = text[start + len('<!-- RESEARCH_PHASE_START -->'):end].strip()
+        return lines if lines else ''
     return ''
 
 
@@ -3228,13 +3222,6 @@ def _generate_direct_batch(schedule: list, failed_ctx: str = "",
 # remains unnecessary. Leaving JSON mode off for codegen.
 
 
-def _is_transient_err(err: str) -> bool:
-    e = (err or '').lower()
-    return ('429' in e or 'request error' in e or 'timed out' in e
-            or 'temporarily' in e or 'resolve' in e or 'connection' in e
-            or 'empty content' in e or 'parse error' in e)
-
-
 def generate_code_via_openrouter(prompt: str, max_retries: int = 2, api_key: str = None,
                                  system_prompt: str = None) -> Dict[str, Any]:
     """
@@ -4194,21 +4181,6 @@ BATCH_OUTCOME_KEYS = (
     'fingerprint_rejected',  # contradicted the instrument's measured structure
     'guarded',               # deterministic pre-validation skip (bleed, pair-no-instrument2)
 )
-
-
-def batch_counts(results: dict) -> dict:
-    """{bucket: int} for every BATCH_OUTCOME_KEYS entry, list-valued or not."""
-    out = {}
-    for k in BATCH_OUTCOME_KEYS:
-        v = results.get(k, 0)
-        out[k] = len(v) if isinstance(v, (list, tuple)) else int(v or 0)
-    return out
-
-
-def batch_unaccounted(results: dict) -> int:
-    """iterations minus everything rendered. Non-zero means a bucket is missing
-    from the accounting (or a legitimate target-reached early stop)."""
-    return int(results.get('iterations', 0) or 0) - sum(batch_counts(results).values())
 
 
 def _slot_label(constraint: str, wild: bool = False) -> str:
@@ -5641,39 +5613,12 @@ def _ruff_error(code: str) -> str:
 
 def _infer_archetype(code: str, declared: str = 'standard',
                      instrument2: Optional[str] = None) -> str:
-    """Derive the archetype from the columns the code actually references.
-
-    The code-gen LLM self-reports `archetype` in its JSON, but does so
-    unreliably — a macro strategy regularly comes back tagged 'standard', so
-    inject_supplementary_data skips the macro columns and the code KeyErrors
-    on us10y / fed_rate / etc. The code is the source of truth; the declared
-    value is only a fallback when the code references plain OHLC (or to
-    disambiguate `df['spread']`, which is a pair ratio for pair strategies and
-    OANDA bid-ask spread for spread strategies).
-    """
-    from macro_fetcher import ALL_MACRO_COLS
-    from supplementary_data import CALENDAR_COLS
-    refs = set(re.findall(r'df\[["\'](\w+)["\']\]', code or ''))
-    if refs & ALL_MACRO_COLS:
-        return 'macro'
-    if refs & CALENDAR_COLS:
-        return 'calendar'
-    if 'session' in refs:
-        return 'session'
-    if refs & {'days_to_event', 'days_since_event', 'event_window'}:
-        return 'news'
-    if 'close_leg2' in refs or re.search(r'\bdf\.close_leg2\b', code or ''):
-        return 'pair'
-    if 'spread' in refs or re.search(r'\bdf\.spread\b', code or ''):
-        if declared == 'pair' or _parse_instrument2(instrument2):
-            return 'pair'
-        return 'spread'
-    # Pair injection only adds close_leg2 and spread. If the code references
-    # neither (e.g. a WILD single-series thesis mis-tagged as cross-market),
-    # do not leave it labeled 'pair' with a phantom second leg.
-    if declared == 'pair':
-        return 'standard'
-    return declared or 'standard'
+    """Derive the archetype from referenced columns via `portfolio._infer_archetype`,
+    normalizing `instrument2` with `_parse_instrument2` first."""
+    from portfolio import _infer_archetype as _portfolio_infer_archetype
+    return _portfolio_infer_archetype(
+        code, declared=declared, instrument2=_parse_instrument2(instrument2),
+    )
 
 
 def _reconcile_pair_metadata(candidate: dict) -> str:

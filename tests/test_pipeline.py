@@ -764,7 +764,7 @@ class TestFailureScoresPreserved:
         assert row['final_status'] != 'FAIL: Validation did not pass all gates'
 
 
-from validator import get_dev_window, get_dev_start, DEV_START, DEV_END, DEV_OVERRIDES
+from validator import get_dev_window, DEV_START, DEV_END, DEV_OVERRIDES
 
 
 class TestPerInstrumentDevWindow:
@@ -810,12 +810,6 @@ class TestPerInstrumentDevWindow:
         traded = {'BTC_USD', 'ETH_USD', 'LTC_USD'}
         unknown = set(DEV_OVERRIDES) - traded
         assert not unknown, f'unknown instruments in overrides: {unknown}'
-
-    def test_get_dev_start_back_compat_alias(self):
-        """Back-compat: get_dev_start should still return the start of the
-        window (preserves any external imports)."""
-        assert get_dev_start('BTC_USD') == get_dev_window('BTC_USD')[0]
-        assert get_dev_start('EUR_USD') == DEV_START
 
 
 class TestGridSearchBudget:

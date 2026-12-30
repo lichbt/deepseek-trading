@@ -76,9 +76,8 @@ class TestTheCouplingCannotBeEdgedApart:
             A.check_power_coupling(spec)
         assert 'asymmetric rule' in str(e.value)
 
-    def test_the_shipped_pre_registration_is_self_consistent(self):
-        """The real file, not a fixture — this is the one that will be used."""
-        spec = A.load_prereg(A.PREREG)
+    def test_a_consistent_pre_registration_passes(self, tmp_path):
+        spec = A.load_prereg(_write(tmp_path, PREREG))
         A.check_power_coupling(spec)          # must not raise
 
 

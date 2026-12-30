@@ -585,35 +585,7 @@ def entry_retry_decision(pending, current_bar_time, price_now, drift_atr):
     return 'retry'
 
 
-def _infer_archetype(code: str, declared: str = 'standard',
-                     instrument2: Optional[str] = None) -> str:
-    """Derive the strategy archetype from the columns the code actually
-    references — mirrors auto_research._infer_archetype. The strategies table
-    doesn't persist archetype, so the live runner needs to recover it from the
-    code; otherwise inject_supplementary_data is skipped and a macro strategy
-    KeyErrors on df['dxy'] (etc.) the moment it computes a signal.
-    """
-    from macro_fetcher import ALL_MACRO_COLS
-    from supplementary_data import CALENDAR_COLS
-    refs = set(re.findall(r'df\[["\'](\w+)["\']\]', code or ''))
-    if refs & ALL_MACRO_COLS:
-        return 'macro'
-    if refs & CALENDAR_COLS:
-        return 'calendar'
-    if 'session' in refs:
-        return 'session'
-    if refs & {'event_impact', 'event_surprise', 'days_to_event', 'event_window'}:
-        return 'news'
-    if 'close_leg2' in refs or re.search(r'\bdf\.close_leg2\b', code or ''):
-        return 'pair'
-    if 'spread' in refs or re.search(r'\bdf\.spread\b', code or ''):
-        has_i2 = (isinstance(instrument2, str)
-                  and bool(instrument2.strip())
-                  and instrument2.strip().lower() not in ('none', 'null', 'n/a'))
-        return 'pair' if (declared == 'pair' or has_i2) else 'spread'
-    if declared == 'pair':
-        return 'standard'
-    return declared or 'standard'
+from portfolio import _infer_archetype  # noqa: E402
 
 
 class LiveTrader:

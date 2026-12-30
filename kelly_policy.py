@@ -150,16 +150,3 @@ def kelly_multiplier(position_returns: Optional[Sequence[float]]) -> float:
     # ratio to 2x.
     k = win_rate - (1 - win_rate) / b if b > 0 else 0.0
     return UP if k > 0 else FLOOR
-
-
-def position_returns_from_signal(signal, closes) -> np.ndarray:
-    """signal.shift(1) * pct_change(close), flats as 0.0 — the input both books
-    were building separately and identically."""
-    sig = np.asarray(signal, dtype=float)
-    px = np.asarray(closes, dtype=float)
-    n = min(len(sig), len(px))
-    out = np.zeros(n)
-    for i in range(1, n):
-        if sig[i - 1] != 0 and px[i - 1] != 0:
-            out[i] = sig[i - 1] * (px[i] - px[i - 1]) / px[i - 1]
-    return out

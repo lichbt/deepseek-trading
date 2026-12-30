@@ -27,17 +27,15 @@ import argparse, json, sqlite3, sys, time, warnings
 from pathlib import Path
 
 warnings.filterwarnings('ignore')
-sys.path.insert(0, '/Users/lich/deepseek-oanda-trading')
-
-import validator as V
-import pipeline_utils as pu
-import refine_codes as R
-from data_fetcher import get_candles_date_range
-from supplementary_data import inject_supplementary_data
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pipeline_utils import DB_PATH as DB          # noqa: E402
-from backfill_instrument import infer_instrument  # noqa: E402
+
+import validator as V  # noqa: E402
+import pipeline_utils as pu  # noqa: E402
+import refine_codes as R  # noqa: E402
+from data_fetcher import get_candles_date_range  # noqa: E402
+from supplementary_data import inject_supplementary_data  # noqa: E402
+from pipeline_utils import DB_PATH as DB  # noqa: E402
+from portfolio import infer_instrument  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--limit', type=int, default=0)

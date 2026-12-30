@@ -27,15 +27,6 @@ def _stub_provider_creds(monkeypatch):
     monkeypatch.setattr(A, 'CLINE_KEY', 'sk-test-cl')
 
 
-def test_is_transient_classification():
-    assert A._is_transient_err('HTTP 429: too many requests')
-    assert A._is_transient_err('Request error: Failed to resolve openrouter.ai')
-    assert A._is_transient_err('Request error: Read timed out')
-    assert A._is_transient_err('Parse error: No ```python block')
-    assert not A._is_transient_err('HTTP 404: model unavailable')
-    assert A._is_transient_err('Empty content (finish_reason=length)')
-
-
 class _Resp:
     def __init__(self, status, payload=None, text=''):
         self.status_code = status; self._p = payload or {}; self.text = text

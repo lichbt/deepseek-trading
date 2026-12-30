@@ -4,7 +4,6 @@ venv
 .env
 .env.*
 !.env.example
-!.env.zeabur.example
 .DS_Store
 __pycache__
 .pytest_cache
@@ -50,7 +49,7 @@ shadow_diff.csv
 nnfx_audit_results.json
 prop_guard_state.json
 
-# Documentation. NOTE: do NOT add a blanket *.md rule — program.md, thesis.md,
+# Documentation. NOTE: do NOT add a blanket *.md rule — thesis.md,
 # reviewer.md, role_reviewer.md and categories/*.md are prompt files that
 # meta_review.py and auto_research.py read at runtime, and both are in
 # fix_runner.py's import closure.
@@ -60,8 +59,5 @@ CONFIGURATION.md
 FILE_STRUCTURE.md
 BACKLOG.md
 QUICKSTART.md
-BRANCH_CHECKLIST.md
-PROJECT_COMPLETION_SUMMARY.md
-INTEGRATE_honesty.md
 AGENTS.md
 CLAUDE.md

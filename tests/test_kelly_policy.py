@@ -198,22 +198,3 @@ def test_disabled_kelly_skips_the_expensive_recompute(monkeypatch):
     live_test.LiveTrader._update_kelly(stub, force=True)
     assert not called, 'reconstructed the sleeve despite Kelly being disabled'
     assert stub.kelly_mult == K.NEUTRAL
-
-
-# --- the input builder ----------------------------------------------------
-
-def test_position_returns_shift_the_signal():
-    """The bar's return is earned by YESTERDAY's position. An unshifted signal is
-    look-ahead and would make every sleeve appear to have edge."""
-    sig = [0, 1, 1, 0]
-    closes = [100.0, 110.0, 121.0, 121.0]
-    out = K.position_returns_from_signal(sig, closes)
-    assert out[0] == 0.0            # no prior bar
-    assert out[1] == 0.0            # signal was FLAT going into bar 1
-    assert out[2] == pytest.approx(0.10)   # long through the +10% bar
-    assert out[3] == 0.0            # flat again
-
-
-def test_position_returns_carry_short_pnl_with_the_right_sign():
-    out = K.position_returns_from_signal([-1, -1], [100.0, 90.0])
-    assert out[1] == pytest.approx(0.10)   # short a -10% bar is +10%

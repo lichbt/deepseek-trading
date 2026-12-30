@@ -52,23 +52,6 @@ def test_real_report_line_is_telegram_safe():
     assert "(&lt; 5)" in out and "(< 5)" not in out
 
 
-def test_live_section_prefers_sleeve_units():
-    conn = sqlite3.connect(':memory:')
-    conn.row_factory = sqlite3.Row
-    conn.executescript('''
-        CREATE TABLE strategies(id TEXT, status TEXT);
-        CREATE TABLE live_status(strategy_id TEXT, equity_curve TEXT,
-          current_gt_score REAL, current_position INTEGER, last_updated TEXT, start_date TEXT);
-        CREATE TABLE sleeve_units(sleeve_id TEXT, units REAL, stop REAL);
-        INSERT INTO strategies VALUES ('eurusd_auto_test', 'paper_trading');
-        INSERT INTO live_status VALUES ('eurusd_auto_test', NULL, NULL, 0, NULL, '2026-01-01');
-        INSERT INTO sleeve_units VALUES ('eurusd_auto_test', -1000, NULL);
-    ''')
-    out = hourly_report.build_live_section(conn.cursor())
-    assert '1 in-market' in out
-    assert 'SHORT' in out
-
-
 class TestReportTargetsTheFundedAccount:
     """The 4h report is about the PROP account.
 
@@ -105,12 +88,10 @@ class TestReportTargetsTheFundedAccount:
         guard.report_section = lambda m=None, compact=False: 'PROP_MARKER'
         monkeypatch.setitem(sys.modules, 'prop_guard', guard)
 
-        monkeypatch.setattr(hourly_report, 'build_live_section',
-                            lambda cur: 'LIVE_EQUITY_MARKER')
+        assert not hasattr(hourly_report, 'build_live_section')
 
         out = hourly_report.build_report()
         assert 'INCUB_MARKER' not in out
-        assert 'LIVE_EQUITY_MARKER' not in out
         assert 'PROP_MARKER' in out, 'the prop section must still be assembled'
 
     def test_compact_prop_section_keeps_every_figure(self):

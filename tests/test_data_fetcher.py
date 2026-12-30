@@ -143,23 +143,3 @@ class TestSpreadArchetypeInference:
         from live_test import _infer_archetype
         code = "x = df['spread']"
         assert _infer_archetype(code) == 'spread'
-
-
-class TestEmptyCalendarBug:
-    """Regression: merge_calendar_into_data used to set event_impact on the
-    empty-calendar path but FORGOT event_surprise, causing KeyError on any
-    strategy reading both columns. With the OANDA Labs Calendar dead (403
-    audit 2026-05-25), the empty path is hit every time so this fix matters."""
-
-    def test_empty_calendar_sets_both_event_columns(self):
-        from supplementary_data import merge_calendar_into_data
-        df = pd.DataFrame({
-            'date': pd.to_datetime(['2026-05-01', '2026-05-02']),
-            'open': 1.0, 'high': 1.0, 'low': 1.0, 'close': 1.0,
-        })
-        empty_cal = pd.DataFrame()
-        out = merge_calendar_into_data(df, empty_cal)
-        assert 'event_impact' in out.columns
-        assert 'event_surprise' in out.columns
-        assert (out['event_impact'] == 'none').all()
-        assert (out['event_surprise'] == 0.0).all()

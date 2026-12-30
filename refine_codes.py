@@ -173,10 +173,6 @@ def _near_miss(text: str):
 # "GT-Score 0.0000" in any of its stored spellings.
 _RE_EXACT_ZERO = re.compile(r"\b0\.0{3,}\s*<", re.IGNORECASE)
 
-# A detail suffix that carries a performance magnitude rather than a count.
-# few_active:12 is a trade count (safe); clamped:-0.1234 is a score (not safe).
-_RE_SIGNED_DECIMAL = re.compile(r"-?\d+\.\d+")
-
 
 # The trailing " [payload]" that validator.py appends to an IS-gate failure.
 # NOT prose: validator.py:457-466 re-runs the strategy on an exact-zero IS score
@@ -263,35 +259,3 @@ def classify(new_status: str, reason: str, zero_reason: Optional[str] = None) ->
 
 REFINABLE = frozenset({MECHANICAL, MECHANICAL_HOLDOUT,
                        NEAR_MISS_HO, NEAR_MISS_DD})
-
-
-def detail(zero_reason) -> Optional[str]:
-    """The bare gt_score_zero_reason CODE, without its numeric payload.
-
-    "few_active_bars:12" -> "few_active_bars". The count is dropped because this
-    value is persisted and read back by code that must not start treating a
-    magnitude as meaningful; the code alone says which defect occurred, which is
-    all any consumer needs.
-    """
-    if not zero_reason:
-        return None
-    return str(zero_reason).split(':', 1)[0].strip().lower() or None
-
-
-def is_refinable(partition: str) -> bool:
-    """Only the coverage partitions are eligible. Everything else — including
-    UNKNOWN and NEEDS_RERUN — is not, so the failure mode is a missed refinement
-    rather than a leaked one."""
-    return partition in REFINABLE
-
-
-def scrub(detail: Optional[str]) -> Optional[str]:
-    """Strip any signed decimal from a code detail before it can reach a prompt.
-
-    few_active:12 survives (a trade count is coverage information). A payload
-    like clamped:-0.1234 would carry a score, so the number is dropped rather
-    than the whole string, keeping the code readable in logs.
-    """
-    if not detail:
-        return detail
-    return _RE_SIGNED_DECIMAL.sub('<redacted>', str(detail))

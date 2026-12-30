@@ -59,7 +59,7 @@ import env_loader
 
 env_loader.load_env()                  # launchd has no shell; .env must be read here
 
-INTERLOCK = os.path.join(HERE, 'zeabur_interlock.sh')
+INTERLOCK = os.path.join(HERE, 'ds81_probe.sh')
 
 # --- ds81 docker source (production since 2026-12-01) -----------------------
 # The runner is a container on this host and /srv/ctrader/data IS its volume, so

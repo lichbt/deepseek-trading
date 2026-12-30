@@ -161,8 +161,7 @@ def _default_probe():
     env = os.environ.get('PROP_PROBE')
     if env:
         return env
-    ds = os.path.join(ROOT, 'scripts', 'ds81_probe.sh')
-    return ds if os.path.exists(ds) else os.path.join(ROOT, 'scripts', 'zeabur_interlock.sh')
+    return os.path.join(ROOT, 'scripts', 'ds81_probe.sh')
 
 INTERLOCK = _default_probe()
 
@@ -253,28 +252,6 @@ else:
 # ---------------------------------------------------------------------------
 # Pure logic — no DB, no I/O, no clock. All of the silence rules live here.
 # ---------------------------------------------------------------------------
-def book_bars(rows, n_live, quorum=BOOK_BAR_QUORUM):
-    """Ordered bar_times where a quorum of live sleeves reported.
-
-    `rows` is [(bar_time, sleeve_id), ...]. Returns the reference calendar the
-    staleness check is measured against — derived from what the book actually
-    did, not from a hard-coded market calendar, so it needs no holiday table
-    and cannot drift at DST.
-
-    LOAD-BEARING ASSUMPTION: bar_time sorts lexicographically into chronological
-    order. live_test writes str(current_bar_time), i.e. ISO-8601
-    '2026-07-29 21:00:00+00:00', for which that holds. Anything writing a
-    different format would silently reorder the calendar rather than fail.
-    """
-    if n_live <= 0:
-        return []
-    seen = {}
-    for bar_time, sleeve_id in rows:
-        seen.setdefault(bar_time, set()).add(sleeve_id)
-    need = max(1, int(n_live * quorum))
-    return sorted(bt for bt, sids in seen.items() if len(sids) >= need)
-
-
 def book_bars_by_tf(rows, tfs, quorum=BOOK_BAR_QUORUM):
     """One reference calendar PER TIMEFRAME, each with its own quorum.
 

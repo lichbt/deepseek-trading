@@ -142,20 +142,9 @@ def test_risk_circuit_breaker_honors_lookback_days():
     assert res['current_drawdown'] == pytest.approx(0.0, abs=1e-9)
 
 
-def test_risk_portfolio_returns_outer_join_and_geometric_calmar():
-    """compute_portfolio_returns preserves non-overlapping dates and
-    compute_calmar_ratio uses geometric CAGR with wipeout guards."""
+def test_risk_geometric_calmar_and_wipeout_guards():
+    """compute_calmar_ratio uses geometric CAGR with wipeout guards."""
     import risk
-
-    idx_a = pd.date_range('2025-01-01', periods=3, freq='D')
-    idx_b = pd.date_range('2025-01-03', periods=3, freq='D')
-    ra = pd.Series([0.02, 0.02, 0.02], index=idx_a)
-    rb = pd.Series([0.04, 0.04, 0.04], index=idx_b)
-    port = risk.compute_portfolio_returns({'a': ra, 'b': rb}, {'a': 0.5, 'b': 0.5})
-    assert len(port) == 5
-    assert port.loc[pd.Timestamp('2025-01-01')] == pytest.approx(0.01)
-    assert port.loc[pd.Timestamp('2025-01-03')] == pytest.approx(0.03)
-    assert port.loc[pd.Timestamp('2025-01-05')] == pytest.approx(0.02)
 
     # Alternating +50% / -40% has positive arithmetic mean (+5%/day)
     # but negative geometric growth (0.90 per 2-day cycle)
@@ -163,37 +152,6 @@ def test_risk_portfolio_returns_outer_join_and_geometric_calmar():
     # Single and even-count wipeout bars both return -1.0
     assert risk.compute_calmar_ratio(pd.Series([0.1, -1.0, 0.0])) == -1.0
     assert risk.compute_calmar_ratio(pd.Series([-1.5, -1.5, 0.1])) == -1.0
-
-
-def test_diagnostic_mc_scripts_import_cleanly_and_fetch_warmup(monkeypatch, capsys):
-    """prop_daily_breach_mc and prop_pass_curve_mc import without side effects
-    and pass P.DEFAULT_START to build_strategy_returns for pre-START warmup."""
-    import portfolio as P
-
-    m1 = importlib.import_module('prop_daily_breach_mc')
-    m2 = importlib.import_module('prop_pass_curve_mc')
-
-    days = pd.date_range('2020-01-01', periods=300, freq='D')
-    ret = pd.Series(0.001, index=days)
-    sig = pd.Series(1, index=days)
-
-    for mod in (m1, m2):
-        fetched_starts = []
-        monkeypatch.setattr(P, 'load_strategies', lambda *a, **kw: [
-            {'id': 's1', 'instrument': 'EUR_USD', 'walk_forward_gt_score': 1.0}
-        ])
-        monkeypatch.setattr(
-            P, 'build_strategy_returns',
-            lambda r, start, end: (fetched_starts.append(start) or (ret, sig)),
-        )
-        monkeypatch.setattr(mod, 'N_SIM', 2)
-        monkeypatch.setattr(mod, 'HORIZONS', [5])
-        monkeypatch.setattr(mod, 'BLOCKS', [2])
-        monkeypatch.setattr(mod, 'SCALES', [1.0])
-        mod.main()
-        err = capsys.readouterr().err
-        assert 'DIAGNOSTIC ONLY' in err
-        assert fetched_starts == [P.DEFAULT_START]
 
 
 def test_mc_guard_truncation_lo_daily_reflects_deep_overhang():

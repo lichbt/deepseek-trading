@@ -154,29 +154,6 @@ def format_compact(fp: Optional[Dict[str, Any]]) -> str:
             f"volClust {fp['vol_ac1']:.2f}, cal:{cal_s}]")
 
 
-def format_full(fp: Optional[Dict[str, Any]]) -> str:
-    """Multi-line block for the per-instrument / logging path."""
-    if not fp:
-        return ''
-    cal = fp.get('calendar') or {}
-    if cal.get('dow'):
-        cal_s = f"{cal['dow']['day']} effect (mean {cal['dow']['mean_bps']:+.1f}bps, t={cal['dow']['t']:+.1f})"
-    elif cal.get('monthend'):
-        cal_s = f"month-end effect (mean {cal['monthend']['mean_bps']:+.1f}bps, t={cal['monthend']['t']:+.1f})"
-    else:
-        cal_s = 'no material day-of-week or month-end effect'
-    return (
-        f"MEASURED STRUCTURE — {fp['instrument']} {fp['granularity']} "
-        f"(in-sample {fp['window'][0]}→{fp['window'][1]}, n={fp['n']}):\n"
-        f"  return autocorr: lag1 {fp['ac1']:+.2f}, lag5 {fp['ac5']:+.2f}, lag20 {fp['ac20']:+.2f}\n"
-        f"  efficiency ratio(20): {fp['er']:.2f} ({'trending' if fp['er'] >= 0.30 else 'choppy/ranging'})\n"
-        f"  vol clustering (ACF|r| lag1): {fp['vol_ac1']:.2f}\n"
-        f"  daily skew {fp['skew']:+.2f}, excess kurtosis {fp['kurt']:+.1f}\n"
-        f"  calendar: {cal_s}\n"
-        f"  → character: {fp['character']}"
-    )
-
-
 def contradiction(thesis: Dict[str, Any], fp: Optional[Dict[str, Any]]) -> Optional[str]:
     """Reason string if the thesis's core directional assumption contradicts the
     MEASURED unconditional autocorrelation, else None. Conservative: fires only on

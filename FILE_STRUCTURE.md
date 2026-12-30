@@ -12,7 +12,7 @@ on ds81, and sleeve operations see [`AGENTS.md`](AGENTS.md).
 - `steering.py` / `steering.md` — Generation slot weights, timeframe rotation, focus/avoid instruments
 - `fingerprint.py`, `strategy_honesty.py`, `reason_codes.py`, `refine_codes.py` — Instrumentation, trials accounting, and taxonomy
 - `jev_client.py`, `jev_candidates.py` — Similarity / duplicate triage client
-- `categories/*.md`, `thesis.md`, `codegen.md`, `reviewer.md`, `role_reviewer.md`, `program.md` — Active prompt templates
+- `categories/*.md`, `thesis.md`, `codegen.md`, `direct_codegen.md`, `reviewer.md`, `role_reviewer.md` — Active prompt templates
 
 ## Data Feeds
 
@@ -33,16 +33,17 @@ on ds81, and sleeve operations see [`AGENTS.md`](AGENTS.md).
 ## Live Execution (Prop & Paper Books)
 
 - `fix_runner.py` — Production prop runner (cTrader Open API default, roll-flat, weekend-flat, SIGHUP reload)
-- `ctrader_client.py`, `ctrader_adapter.py`, `ctrader_exec.py`, `ctrader_auth.py`, `ctrader_symbols.json` — cTrader Open API execution stack
+- `ctrader_client.py`, `ctrader_exec.py`, `ctrader_auth.py`, `ctrader_costs.py`, `ctrader_symbols.json` — cTrader Open API execution stack
+- `ctrader_adapter.py` — `BrokerAdapter` ABC + `OandaAdapter` live price/order adapter
 - `fix_adapter.py` — Legacy FIX execution adapter (rollback path)
 - `prop_guard.py` — Daily and total drawdown guard / halt breaker
 - `live_test.py`, `deploy_paper_trading.py`, `incubation.py`, `flatten_orphans.py` — OANDA paper book & incubation lifecycle
-- `telegram_bot.py`, `healthcheck.py` — Notifications and research health checks
+- `telegram_bot.py` — Telegram notifications and interactive deployment bot
 - `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` — ds81 container runtime
 
 ## Directories
 
-- `scripts/` — Deployment (`deploy_book_local.sh`, `deploy_book.sh`, `build_deploy_db.py`), Monte Carlo sizing (`prop_*_mc.py`), monitoring (`prop_health.py`, `book_watch.py`, `decay_watch.py`), dashboard (`passed_dashboard.py`), and research utilities; see [`scripts/README.md`](scripts/README.md)
+- `scripts/` — Deployment (`deploy_book_local.sh`, `build_deploy_db.py`), Monte Carlo sizing (`prop_*_mc.py`), monitoring (`prop_health.py`, `book_watch.py`, `decay_watch.py`), dashboard (`passed_dashboard.py`), and research utilities; see [`scripts/README.md`](scripts/README.md)
 - `tests/` — Pytest suite (`pytest tests/ -v -n 4`)
 - `migrations/` — SQLite schema migrations (`001`–`006`)
 - `launchd/` — macOS LaunchAgent plists for local paper/research jobs
