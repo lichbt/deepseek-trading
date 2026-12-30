@@ -171,10 +171,13 @@ def _get_live_sleeve_series(bst, start=FULL_START, end=FULL_END):
 
 def build_data(st, start=FULL_START, end=FULL_END):
     """OHLC (+ injected archetype columns) with a proper DatetimeIndex."""
+    import oanda_book_simulator as S
+
     key = (st['inst'], st['arch'], st['instrument2'], start, end, st['tf'])
     if key in _CANDLE_CACHE:
         return _CANDLE_CACHE[key]
     df = get_candles_date_range(st['inst'], start, end, st['tf'])
+    df = S._drop_stale_flat_bars(df)
     if 'date' in df.columns:
         df = df.set_index(pd.DatetimeIndex(pd.to_datetime(df['date'])))
     if st['arch'] != 'standard':
