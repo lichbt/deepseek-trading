@@ -2,27 +2,33 @@
 
 Single entry point for agents in this repo. `CLAUDE.md` is retired; everything still current
 from it lives here. Code-level docs: `ARCHITECTURE.md`, `CONFIGURATION.md`, `FILE_STRUCTURE.md`,
-`BACKLOG.md`.
+`RISK_MODEL.md`, `BACKLOG.md`.
 
-## Repo status (2026-12-22)
+## Repo status (2026-12-30)
 
 - **ds81 (`/srv/ctrader`) is production for the prop book** — Docker container `ctrader-runner`,
-  cTrader Open API execution. **Zeabur is no longer used** (old scripts/docs mentioning it are
-  historical only). Mac runs research and the OANDA paper book; this host does not rebuild the
+  cTrader Open API execution. **Zeabur is retired** and its scripts/wrappers have been removed
+  from the repo. Mac runs research and the OANDA paper book; this host does not rebuild the
   research DB.
-- Prop book: **37 sleeves live** on the prop account. The repo's tracked `portfolio_state.json`
-  is a stale committed snapshot (34 sleeves, last updated by `dfe204f` — deploys ship state
-  directly to `/srv/ctrader/data` and do NOT commit it); never infer the live book from the repo
-  copy. Read live weights/risk from ds81 `/srv/ctrader/data/portfolio_state.json` and recompute
-  from the research DB — never quote a stored number.
-- Recent repo changes: deploy live reload (SIGHUP) in `deploy_book_local.sh`; auto-research
-  batch codegen + remote ds81 validation worker, LLM gates dropped; weekly-timeframe sleeves;
-  FRED calendar refresh before rebalance; book equity page backtest stitching; passed-dashboard
-  deploy tab; cTrader volume specs include `unmapped_but_available`.
+- Prop book: live state lives on ds81 (`/srv/ctrader/data`). The repo's tracked
+  `portfolio_state.json` is a stale committed snapshot (34 sleeves, last updated by `dfe204f` —
+  deploys ship state directly to `/srv/ctrader/data` and do NOT commit it); never infer the live
+  book or sleeve count from the repo copy. Read live weights/risk from ds81
+  `/srv/ctrader/data/portfolio_state.json` and recompute from the research DB — never quote a
+  stored number.
+- Recent repo changes: risk-model P0/P1/P2 upgrades (`realized_balance`, underwater throttle,
+  guard escalation, symlink-safe atomic state writes); `ctrader_costs.py` + boot-captured
+  `ctrader_cost_card.json` + canonical `book_simulator.py`; roll-flat overhaul (25m lead,
+  per-instrument spread-calm reopen, `LTC_USD` mapped/included, `AU200` dropped from daily RF
+  default); intraday cadence, GT-Score, and cross-TF correlation fixes; C99 `_fast_kernels.c`
+  (`fast_kernels.py`) for grid search, stops, and MC; optional single-pass `DIRECT_CODEGEN=1`
+  (`direct_codegen.md`) and `META_REVIEW_LLM=0` / cooldown; `daily-sleeve-eval` skill; and
+  PR `#82` cleanup (removed legacy Zeabur stack, retracted MC scripts, and dead code).
 - Auto-research is hybrid: Mac owns `pipeline.db` and writes; ds81 runs a stateless validation
-  worker out of `/home/btl/deepseek-trading-worker` (`scripts/research_worker.py` with per-job
-  subprocess isolation, supervisor `scripts/ds81_research_worker.sh`, code/data snapshot pushed
-  with `scripts/ds81_research_sync.sh`).
+  worker out of `/home/btl/deepseek-trading-worker` (`scripts/research_worker.py` with concurrent
+  per-job subprocess isolation — `RESEARCH_WORKER_CONCURRENCY=3`, file-backed IPC, HTTP 504
+  recorded as `CODE_TIMEOUT` without local fallback; supervisor `scripts/ds81_research_worker.sh`,
+  code/data snapshot pushed with `scripts/ds81_research_sync.sh`).
 
 ## Deploy a book change
 
@@ -33,7 +39,7 @@ Runtime at a glance:
 | container | `ctrader-runner` (image `ctrader-runner:latest`, `restart: unless-stopped`) |
 | compose | [`docker-compose.yml`](docker-compose.yml), build context = repo root |
 | env | `/srv/ctrader/env` (600) — source of truth for sizing knobs |
-| volume = the book | `/srv/ctrader/data`: `pipeline.db`, `portfolio_state.json`, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`, `roll_flat_state.json`, `weekend_flat_state.json`, `last_pass.json` |
+| volume = the book | `/srv/ctrader/data`: `pipeline.db`, `portfolio_state.json`, `fix_runner_state.json`, `.ctrader_tokens.json`, `prop_guard_state_ctrader.json`, `roll_flat_state.json`, `weekend_flat_state.json`, `ctrader_cost_card.json`, `last_pass.json` |
 | daily pass | host root cron `15 * * * * /usr/local/bin/trade_trigger.sh` (acts only in the 01:00 UTC hour; pass is 01:15 UTC), installed by [`scripts/ds81_install_cron.sh`](scripts/ds81_install_cron.sh) |
 | FRED refresh | cron `40 3 * * *` → `docker exec ctrader-runner python -c 'import fred_events; print("fred releases", fred_events.refresh_release_dates())'`, installed by same script |
 
@@ -78,8 +84,8 @@ Rails:
   `touch /srv/ctrader/data/equity_now`; rebuild backtest snapshot with
   `docker exec ctrader-runner python scripts/build_book_backtest.py --out /data/book_backtest.json`
   after a book change.
-- Legacy: `scripts/deploy_book.sh`, `scripts/zeabur_interlock.sh`, `scripts/pod_remote.py` are
-  no longer part of production; do not use them to deploy.
+- `scripts/deploy_book_local.sh` on ds81 is the only supported deploy path (the legacy Zeabur
+  deploy scripts were removed in PR `#82`).
 
 ## Monitoring (who watches what)
 
@@ -92,9 +98,9 @@ Rails:
 - `prop_health.py` defaults to `--source docker`. Telegram creds for the ds81 job live in
   `/srv/ctrader/health.env` (600), sourced by `/usr/local/bin/prop_health.sh`. Missing file =
   the job runs and reports "NOT sent".
-- `book_watch.py`'s prop-guard probe is opt-in (`--guard`) and off by default: ds81 is
-  production; the Mac-side `com.lich.prophealth` launchd job must stay UNLOADED. ds81 owns that
-  check.
+- `book_watch.py`'s prop-guard probe is opt-in (`--guard`, off by default, probing via
+  `scripts/ds81_probe.sh`): ds81 owns production prop health, and the legacy Mac `prophealth`
+  launchd wrapper has been removed.
 - Wedge recovery: the Open API client discards its transport after `REQUEST_REBUILD_AFTER` (3)
   consecutive request timeouts, so the next call rebuilds instead of waiting forever;
   `guard_miss_streak` still restarts the container as the outer net. ds81 2026-12-02 needed a
@@ -118,6 +124,10 @@ over one pipeline, each with its own reference — read only the one for the mod
 
 A full candidate review runs all three: evaluate → re-run montecarlo because the sleeve count
 changed → deploy.
+
+For daily morning triage of yesterday's / recent passed sleeves against the live ds81 prop book,
+use `.agents/skills/daily-sleeve-eval/` (mirrored at `.claude/skills/daily-sleeve-eval/`), which
+runs `daily_eval.py` strictly read-only to produce `ADD` / `SWAP` / `REJECT` verdicts.
 
 ### Verifying a strategy (evaluate mode)
 
