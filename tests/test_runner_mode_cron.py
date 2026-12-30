@@ -35,10 +35,16 @@ def runner(monkeypatch, tmp_path):
     """fix_runner reloaded with its state/trigger/receipt paths inside tmp_path."""
     monkeypatch.setenv('RUNNER_MODE', 'cron')
     monkeypatch.setenv('TRIGGER_POLL', '0')
+    monkeypatch.setenv('PROP_GUARD_HALT', '0')
+    monkeypatch.setenv('ROLL_FLAT', '0')
+    monkeypatch.setenv('WEEKEND_FLAT', '0')
+    monkeypatch.setenv('DEFER_SHUT_MARKET', '0')
     import fix_runner
     importlib.reload(fix_runner)
     monkeypatch.setattr(fix_runner, 'TRIGGER_FILE', str(tmp_path / 'trade_now'))
     monkeypatch.setattr(fix_runner, 'RECEIPT_FILE', str(tmp_path / 'last_pass.json'))
+    monkeypatch.setattr(fix_runner, 'EQUITY_TRIGGER', str(tmp_path / 'equity_now'))
+    monkeypatch.setattr(fix_runner, 'refresh_equity_page', lambda: None)
     yield fix_runner
     importlib.reload(fix_runner)
 

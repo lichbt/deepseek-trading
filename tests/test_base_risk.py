@@ -97,6 +97,8 @@ def test_live_env_resolves_to_what_dotenv_declares():
     while still catching the failure that matters: .env saying one thing and the
     live book resolving another.
     """
+    if not os.path.exists(ENV_PATH):
+        pytest.skip('.env not present in this checkout')
     # Import FIRST: .env reaches os.environ only as a side effect of this import
     # (fix_runner -> portfolio -> load_dotenv). Checking os.environ before it would
     # skip on a fresh process and hide the very mismatch this test exists to catch.
@@ -119,6 +121,8 @@ def test_dotenv_no_longer_carries_the_retired_alias():
     either line would have moved the book with nothing in the logs. The alias is
     retired and .env is down to one name; this keeps it that way.
     """
+    if not os.path.exists(ENV_PATH):
+        pytest.skip('.env not present in this checkout')
     assert _dotenv_value('FIX_RISK') is None, (
         '.env re-declares the retired FIX_RISK — fix_runner ignores it, so it is '
         'documentation that lies about live position size')

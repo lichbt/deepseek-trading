@@ -188,6 +188,13 @@ def test_real_db_still_scores_without_error():
     db = ROOT / 'pipeline.db'
     if not db.exists():
         pytest.skip('research pipeline.db not present')
+    try:
+        with sqlite3.connect(str(db)) as con:
+            n_rows = con.execute('SELECT COUNT(*) FROM strategies').fetchone()[0]
+    except sqlite3.Error:
+        n_rows = 0
+    if n_rows == 0:
+        pytest.skip('research pipeline.db has no strategy history')
     out = subprocess.run(
         [sys.executable, str(ROOT / 'scripts' / 'steer_report.py'),
          '--db', str(db), '--nights', '9', '--recent', '1', '--json'],

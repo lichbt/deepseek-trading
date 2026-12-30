@@ -53,6 +53,9 @@ class _Price:
 
 @pytest.fixture
 def wired(monkeypatch, tmp_path):
+    # Pin the venue: test_guard_halt sets os.environ VENUE=fix at import, so a
+    # later reload of fix_runner flips VENUE unless the fixture pins it.
+    monkeypatch.setattr(fr, 'VENUE', 'ctrader')
     monkeypatch.setattr(fr, 'STATE_FILE', str(tmp_path / 'state.json'))
     monkeypatch.setattr(fr, 'HALT_FILE', str(tmp_path / 'halt.json'))
     monkeypatch.setattr(fr, 'min_lot_implied_risk', lambda *a, **k: (10, (10, 10), 0.004))
