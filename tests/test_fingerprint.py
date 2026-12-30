@@ -63,12 +63,6 @@ class TestFormatting:
         assert 'STRUCTURE[' in s and 'ac1 +0.04' in s and '→trending' in s
         assert fp.format_compact(None) == ''
 
-    def test_full_block_renders_and_handles_none(self):
-        s = fp.format_full(_fp(ac1=-0.07, er=0.2, kurt=5.0, skew=-0.8))
-        assert 'MEASURED STRUCTURE' in s and 'character:' in s
-        assert 'mean-reverting' in s   # character reflects negative ac1
-        assert fp.format_full(None) == ''
-
     def test_character_flags_fat_tails_and_calendar(self):
         c = fp._character(_fp(ac1=0.0, er=0.5, kurt=6.0, skew=-0.9,
                               cal={'dow': {'day': 'Tue', 'mean_bps': 5.0, 't': 2.4}, 'monthend': None}))

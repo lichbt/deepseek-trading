@@ -35,20 +35,8 @@ import pandas as pd
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 
-def _load_dotenv() -> None:
-    """Load .env so `python portfolio.py --write` picks up CLUSTER_CAP (and any
-    other config) without the caller having to export/source it first. Existing
-    env vars (deploy shell, Zeabur) still win.
-
-    Delegates to env_loader — this used to be a private copy of the same parser,
-    and the copies drifted: neither stripped inline comments, so importing
-    portfolio set FIX_START_EQUITY to '2500  # account size' and broke
-    fix_adapter's float() at import. One parser, one place to fix it."""
-    from env_loader import load_env
-    load_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
-
-
-_load_dotenv()
+import env_loader
+env_loader.load_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 warnings.filterwarnings("ignore", category=UserWarning)
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -152,6 +140,38 @@ def _infer_instrument(sid: str) -> str:
     return _IMAP.get(raw, "EUR_USD")
 
 
+_INFER_BARE = (
+    ('eur', 'EUR_USD'), ('gbp', 'GBP_USD'), ('jpy', 'USD_JPY'),
+    ('aud', 'AUD_USD'), ('nzd', 'NZD_USD'), ('chf', 'USD_CHF'),
+    ('cad', 'USD_CAD'), ('xau', 'XAU_USD'), ('xag', 'XAG_USD'),
+    ('btc', 'BTC_USD'), ('eth', 'ETH_USD'), ('ltc', 'LTC_USD'),
+)
+
+_INFER_WORDS = (
+    ('gold', 'XAU_USD'), ('silver', 'XAG_USD'), ('copper', 'XCU_USD'),
+    ('platinum', 'XPT_USD'), ('palladium', 'XPD_USD'),
+    ('soybean', 'SOYBN_USD'), ('wheat', 'WHEAT_USD'), ('corn', 'CORN_USD'),
+    ('natgas', 'NATGAS_USD'), ('brent', 'BCO_USD'),
+    ('wtico', 'WTICO_USD'), ('wti', 'WTICO_USD'),
+)
+
+
+def infer_instrument(strategy_id: str, known) -> Optional[str]:
+    """Infer instrument from strategy_id against `known`, or None if unresolvable."""
+    s = strategy_id.lower()
+    for p in sorted(known, key=len, reverse=True):
+        pl = p.lower()
+        if pl in s or pl.replace('_', '') in s:
+            return p
+    for base, full in _INFER_BARE:
+        if re.search(rf'(^|_){base}(_|$)', s) and full in known:
+            return full
+    for word, full in _INFER_WORDS:
+        if word in s and full in known:
+            return full
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Data loading
 # ---------------------------------------------------------------------------
@@ -187,14 +207,9 @@ def load_strategies(min_wf: float = 0.0) -> List[Dict]:
 
 def _infer_archetype(code: str, declared: str = "standard",
                      instrument2: Optional[str] = None) -> str:
-    """Derive the strategy archetype from the columns the code actually
-    references — mirrors auto_research._infer_archetype / live_test._infer_archetype.
+    """Derive the strategy archetype from the columns the code actually references.
 
-    The strategies table doesn't persist archetype (it's only baked into the
-    fingerprint), so the portfolio combiner has to recover it from the code.
-    Without this, inject_supplementary_data is skipped and a macro strategy
-    KeyErrors on df['dxy'] (etc.), the bare except swallows it, and the
-    strategy is silently dropped from portfolio_state.json.
+    Single source of truth shared by portfolio.py, live_test.py, and auto_research.py.
     """
     from macro_fetcher import ALL_MACRO_COLS
     from supplementary_data import CALENDAR_COLS
@@ -205,7 +220,7 @@ def _infer_archetype(code: str, declared: str = "standard",
         return "calendar"
     if "session" in refs:
         return "session"
-    if refs & {"event_impact", "event_surprise", "days_to_event", "event_window"}:
+    if refs & {"event_impact", "event_surprise", "days_to_event", "days_since_event", "event_window"}:
         return "news"
     if "close_leg2" in refs or re.search(r'\bdf\.close_leg2\b', code or ""):
         return "pair"

@@ -110,17 +110,6 @@ def _unreachable_prop_section(err, venue='ctrader') -> str:
             f'  prop_guard_state file missing or unreadable')
 
 
-def _instrument_from_id(sid: str) -> str:
-    """Best-effort instrument label from a strategy id like 'nzdusd_auto_...'."""
-    base = sid.split('_auto_')[0] if '_auto_' in sid else sid.split('_')[0]
-    base = base.upper()
-    # Codes are <symbol><3-char quote>, e.g. EURUSD, EURJPY, WHEATUSD, NATGASUSD.
-    # Split off the trailing 3-char quote currency.
-    if len(base) >= 6:
-        return f'{base[:-3]}_{base[-3:]}'
-    return base
-
-
 def _stage_of(status: str) -> str:
     s = (status or '').lower()
     if 'pass' in s:
@@ -224,74 +213,6 @@ def build_research_section(cur) -> str:
     except Exception:
         pass
     return '\n'.join(lines)
-
-
-def build_live_section(cur) -> str:
-    # Only currently-trading strategies. live_status rows are preserved after a
-    # strategy is retired (to keep its equity history), so an unfiltered query
-    # also lists retired/superseded strategies and inflates the live count.
-    # Keep paper_trading AND incubating. Incubating sleeves trade the paper book
-    # only; they are tagged below so they are never read as live prop exposure.
-    rows = cur.execute(
-        "SELECT COALESCE(ls.strategy_id, su.sleeve_id) AS strategy_id, "
-        "ls.equity_curve, ls.current_gt_score, ls.current_position, "
-        "ls.last_updated, ls.start_date, s.status, su.units "
-        "FROM live_status ls "
-        "LEFT JOIN sleeve_units su ON su.sleeve_id = ls.strategy_id "
-        "JOIN strategies s ON s.id = ls.strategy_id "
-        "WHERE s.status IN ('paper_trading','incubating') OR COALESCE(su.units, 0) != 0 "
-        "UNION ALL "
-        "SELECT su.sleeve_id, NULL, NULL, 0, NULL, NULL, s.status, su.units "
-        "FROM sleeve_units su JOIN strategies s ON s.id = su.sleeve_id "
-        "LEFT JOIN live_status ls ON ls.strategy_id = su.sleeve_id "
-        "WHERE ABS(su.units) > 0 AND ls.strategy_id IS NULL "
-        "ORDER BY start_date"
-    ).fetchall()
-    if not rows:
-        return '📈 <b>Live Paper</b>\n  No strategies deployed.'
-
-    # NETTING stores per-sleeve ownership separately; live_status can lag after
-    # a process restart, while sleeve_units is the persisted broker-share truth.
-    try:
-        unit_rows = cur.execute('SELECT sleeve_id, units FROM sleeve_units').fetchall()
-        positions = {r['sleeve_id']: (1 if r['units'] > 0 else -1 if r['units'] < 0 else 0)
-                     for r in unit_rows}
-    except sqlite3.OperationalError:
-        positions = {}
-    # Condensed: only list sleeves that hold a position; flat sleeves are just a
-    # tally (most of the book is flat on any given bar — listing them is noise).
-    pos_map = {1: '📈 LONG', -1: '📉 SHORT'}
-    active, flat = [], 0
-    for r in rows:
-        pos = positions.get(r['strategy_id'], r['current_position'] or 0)
-        status = r['status'] or 'unknown'
-        if pos == 0:
-            flat += 1
-            continue
-        inst = _instrument_from_id(r['strategy_id'])
-        try:
-            curve = json.loads(r['equity_curve']) if r['equity_curve'] else []
-        except Exception:
-            curve = []
-        if curve:
-            equity = curve[-1].get('equity', 0.0)
-            start_eq = curve[0].get('equity', equity)
-            pnl_pct = ((equity / start_eq) - 1.0) * 100 if start_eq else 0.0
-            eq_str = f'${equity:,.0f} ({pnl_pct:+.2f}%)'
-        else:
-            eq_str = 'n/a'
-        gt = r["current_gt_score"]
-        gt_str = f'{gt:.2f}' if gt is not None else 'n/a'  # None = too few live trades to score yet
-        tag = '' if status == 'paper_trading' else f' | {status}'
-        # Sleeve suffix in the line: two sleeves on the same instrument and
-        # direction with the same start equity and GT render byte-identical
-        # without it (2026-10-12: gbpusd i6 pair + i1 standard both SHORT).
-        sid_tag = f' [{r["strategy_id"].rsplit("_", 1)[-1]}]'
-        active.append(f'  • {inst} {pos_map.get(pos, "?")}{sid_tag} | {eq_str} | GT {gt_str}{tag}')
-    head = f'📈 <b>Live Paper ({len(rows)} sleeves · {len(active)} in-market)</b>'
-    if not active:
-        return f'{head}\n  all flat'
-    return '\n'.join([head] + active + ([f'  + {flat} flat'] if flat else []))
 
 
 FIX_STATE_MAX_AGE_H = 24     # older than this and the local file is not the book

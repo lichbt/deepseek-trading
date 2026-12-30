@@ -564,8 +564,8 @@ class TestSessionScheduleFailureIsNotCached:
         import fix_runner as F
         monkeypatch.setattr(F, '_SESSION_CACHE', {})
         ad = self._adapter([RuntimeError('client wedged'), [(3900, 85800)]])
-        assert F._session_intervals('DE30_EUR', ad) == []
-        assert F._session_intervals('DE30_EUR', ad) == [(3900, 85800)]
+        assert F._session_schedule('DE30_EUR', ad)[0] == []
+        assert F._session_schedule('DE30_EUR', ad)[0] == [(3900, 85800)]
         assert ad.calls == 2
 
     def test_a_successful_fetch_stays_cached(self, monkeypatch):
@@ -573,5 +573,5 @@ class TestSessionScheduleFailureIsNotCached:
         monkeypatch.setattr(F, '_SESSION_CACHE', {})
         ad = self._adapter([[(3900, 85800)]])
         for _ in range(3):
-            assert F._session_intervals('DE30_EUR', ad) == [(3900, 85800)]
+            assert F._session_schedule('DE30_EUR', ad)[0] == [(3900, 85800)]
         assert ad.calls == 1

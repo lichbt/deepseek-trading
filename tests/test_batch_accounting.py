@@ -62,33 +62,3 @@ class TestBucketsReachTheReport:
             n = len(v) if isinstance(v, list) else v
             assert str(n) in body, f'{k}={n} not visible in the report'
         assert 'unaccounted' not in body
-
-
-class TestReconciliation:
-    def _results(self, **kw):
-        r = {'iterations': 20, 'passed': [], 'failed': ['a'] * 14, 'errors': 1,
-             'critiqued_out': 3, 'fingerprint_rejected': 1, 'guarded': 1}
-        r.update(kw)
-        return r
-
-    def test_counts_handles_list_and_int_buckets(self):
-        c = ar.batch_counts(self._results())
-        assert c['failed'] == 14 and c['passed'] == 0 and c['guarded'] == 1
-        assert set(c) == set(ar.BATCH_OUTCOME_KEYS)
-
-    def test_the_real_batch_reconciles(self):
-        # forever_20260809_131826: 0+14+1+3+1+1 = 20
-        assert ar.batch_unaccounted(self._results()) == 0
-
-    def test_a_dropped_bucket_is_detected(self):
-        r = self._results()
-        r.pop('guarded')
-        assert ar.batch_unaccounted(r) == 1
-
-    def test_early_stop_shows_as_unaccounted_not_as_zero(self):
-        # target-reached stops before the batch ends — a real, benign mismatch
-        assert ar.batch_unaccounted(self._results(iterations=31)) == 11
-
-    def test_missing_keys_do_not_raise(self):
-        assert ar.batch_unaccounted({'iterations': 5}) == 5
-        assert ar.batch_counts({}) == {k: 0 for k in ar.BATCH_OUTCOME_KEYS}

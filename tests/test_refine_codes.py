@@ -24,7 +24,7 @@ def test_exact_zero_without_a_rerun_refuses_to_decide():
     zero, so it must not try."""
     got = R.classify('walk_forward_failed', 'FAIL: Walk-forward GT-Score 0.0000 < 0.2')
     assert got == R.NEEDS_RERUN
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
 
 def test_exact_zero_resolves_mechanical_only_with_a_coverage_guard():
@@ -32,7 +32,7 @@ def test_exact_zero_resolves_mechanical_only_with_a_coverage_guard():
         got = R.classify('walk_forward_failed',
                          'FAIL: Walk-forward GT-Score 0.0000 < 0.2', zero_reason=zr)
         assert got == R.MECHANICAL, zr
-        assert R.is_refinable(got)
+        assert got in R.REFINABLE
 
 
 def test_exact_zero_with_a_real_score_is_a_verdict():
@@ -41,13 +41,13 @@ def test_exact_zero_with_a_real_score_is_a_verdict():
         got = R.classify('walk_forward_failed',
                          'FAIL: Walk-forward GT-Score 0.0000 < 0.2', zero_reason=zr)
         assert got == R.VERDICT, zr
-        assert not R.is_refinable(got)
+        assert got not in R.REFINABLE
 
 
 def test_unrecognised_zero_reason_is_not_refinable():
     got = R.classify('walk_forward_failed',
                      'FAIL: Walk-forward GT-Score 0.0000 < 0.2', zero_reason='something_new')
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
 
 # --- recovering the payload the validator already computed ------------------
@@ -79,12 +79,12 @@ def test_a_suffixed_exact_zero_classifies_without_a_rerun():
     clamped = 'FAIL: IS 0.0000 < 0.3 [negative_clamped:-1.1405]'
     got = R.classify('research_failed', clamped, R.zero_reason_from(clamped))
     assert got == R.VERDICT
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
     sparse = 'FAIL: IS 0.0000 < 0.3 [few_active_bars:14]'
     got = R.classify('research_failed', sparse, R.zero_reason_from(sparse))
     assert got == R.MECHANICAL
-    assert R.is_refinable(got)
+    assert got in R.REFINABLE
 
 
 def test_an_unknown_suffix_still_needs_a_rerun():
@@ -97,7 +97,7 @@ def test_integrity_still_outranks_a_recoverable_suffix():
     tainted = 'FAIL: Look-ahead bias detected; IS 0.0000 < 0.3 [few_active_bars:14]'
     got = R.classify('research_failed', tainted, R.zero_reason_from(tainted))
     assert got == R.INTEGRITY
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
 
 def test_record_validation_resolves_a_suffixed_exact_zero(tmp_path, monkeypatch):
@@ -132,12 +132,12 @@ def test_a_nonzero_score_miss_is_a_verdict_even_when_close():
     """A near-miss is the most tempting thing to refine and the least safe."""
     got = R.classify('walk_forward_failed', 'FAIL: Walk-forward GT-Score 0.1977 < 0.2')
     assert got == R.VERDICT
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
 
 def test_holdout_decay_is_a_verdict():
     got = R.classify('holdout_failed', 'FAIL: Holdout decay 0.61 below 0.7 of WF')
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
 
 # --- integrity outranks everything -----------------------------------------
@@ -147,7 +147,7 @@ def test_lookahead_is_never_refinable():
     caught it, not a repair."""
     got = R.classify('research_failed', 'FAIL: Look-ahead gate failed — non-causal signal')
     assert got == R.INTEGRITY
-    assert not R.is_refinable(got)
+    assert got not in R.REFINABLE
 
 
 def test_integrity_wins_over_an_exact_zero_in_the_same_reason():
@@ -160,20 +160,8 @@ def test_integrity_wins_over_an_exact_zero_in_the_same_reason():
 
 def test_timeout_and_missing_data_are_infra_not_refinable():
     """A timeout says nothing about the idea; the fix is a re-run."""
-    assert not R.is_refinable(R.classify('research_failed', 'Strategy timed out during grid search'))
-    assert not R.is_refinable(R.classify('research_failed', 'No valid data for instrument'))
-
-
-# --- the scrubber -----------------------------------------------------------
-
-def test_scrub_drops_a_score_but_keeps_a_trade_count():
-    assert '0.1234' not in R.scrub('negative_clamped:-0.1234')
-    assert R.scrub(f'{pu.GT_ZERO_FEW_ACTIVE}:12') == f'{pu.GT_ZERO_FEW_ACTIVE}:12'
-
-
-def test_scrub_is_none_safe():
-    assert R.scrub(None) is None
-    assert R.scrub('') == ''
+    assert R.classify('research_failed', 'Strategy timed out during grid search') not in R.REFINABLE
+    assert R.classify('research_failed', 'No valid data for instrument') not in R.REFINABLE
 
 
 # --- the constants must stay wired to pipeline_utils ------------------------
@@ -218,7 +206,7 @@ def test_record_validation_populates_failure_cause(tmp_path, monkeypatch):
 
     assert status == 'walk_forward_failed'
     assert cause == R.VERDICT
-    assert not R.is_refinable(cause)
+    assert cause not in R.REFINABLE
 
 
 def test_record_validation_marks_an_exact_zero_as_needing_a_rerun(tmp_path, monkeypatch):

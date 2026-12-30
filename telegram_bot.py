@@ -177,46 +177,6 @@ def notify_strategy_passed(
     return notify_html(text)
 
 
-def _infer_instrument(strategy_id: str) -> str:
-    """Infer OANDA instrument from strategy_id prefix."""
-    _PREFIX_MAP = {
-        'EUR_USD': 'EUR_USD', 'GBP_USD': 'GBP_USD', 'USD_JPY': 'USD_JPY',
-        'USD_CHF': 'USD_CHF', 'AUD_USD': 'AUD_USD', 'NZD_USD': 'NZD_USD',
-        'GBP_JPY': 'GBP_JPY', 'EUR_JPY': 'EUR_JPY', 'EUR_GBP': 'EUR_GBP',
-        'XAU_USD': 'XAU_USD', 'XAG_USD': 'XAG_USD', 'BCO_USD': 'BCO_USD',
-        'BTC_USD': 'BTC_USD', 'ETH_USD': 'ETH_USD', 'WTICO_USD': 'WTICO_USD',
-        'NATGAS_USD': 'NATGAS_USD', 'CORN_USD': 'CORN_USD',
-        'SOYBN_USD': 'SOYBN_USD', 'WHEAT_USD': 'WHEAT_USD', 'LTC_USD': 'LTC_USD',
-        'SPX500_USD': 'SPX500_USD', 'NAS100_USD': 'NAS100_USD',
-        'DE30_EUR': 'DE30_EUR', 'UK100_GBP': 'UK100_GBP',
-        'JP225_USD': 'JP225_USD', 'AU200_AUD': 'AU200_AUD',
-        'XCU_USD': 'XCU_USD', 'XPT_USD': 'XPT_USD', 'XPD_USD': 'XPD_USD',
-        'HK33_HKD': 'HK33_HKD', 'CN50_USD': 'CN50_USD',
-    }
-    _INSTRUMENT_MAP = {
-        'EURUSD': 'EUR_USD', 'GBPUSD': 'GBP_USD', 'USDJPY': 'USD_JPY',
-        'USDCHF': 'USD_CHF', 'AUDUSD': 'AUD_USD', 'NZDUSD': 'NZD_USD',
-        'GBPJPY': 'GBP_JPY', 'EURJPY': 'EUR_JPY', 'EURGBP': 'EUR_GBP',
-        'XAUUSD': 'XAU_USD', 'XAGUSD': 'XAG_USD', 'BCOUSD': 'BCO_USD',
-        'WTICOUSD': 'WTICO_USD', 'NATGASUSD': 'NATGAS_USD',
-        'BTCUSD': 'BTC_USD', 'ETHUSD': 'ETH_USD', 'LTCUSD': 'LTC_USD',
-        'CORNUSD': 'CORN_USD', 'SOYBNUSD': 'SOYBN_USD', 'WHEATUSD': 'WHEAT_USD',
-        'SPX500USD': 'SPX500_USD', 'NAS100USD': 'NAS100_USD',
-        'DE30EUR': 'DE30_EUR', 'UK100GBP': 'UK100_GBP',
-        'JP225USD': 'JP225_USD', 'AU200AUD': 'AU200_AUD',
-        'XCUUSD': 'XCU_USD', 'XPTUSD': 'XPT_USD', 'XPDUSD': 'XPD_USD',
-        'HK33HKD': 'HK33_HKD', 'CN50USD': 'CN50_USD',
-    }
-    sid_upper = strategy_id.upper()
-    for prefix, inst in _PREFIX_MAP.items():
-        p = prefix.replace('_', '') + '_'
-        if sid_upper.startswith(prefix.upper() + '_') or sid_upper.startswith(p.upper()):
-            return inst
-    raw = strategy_id.split('_auto_')[0].upper().replace('_', '')
-    return _INSTRUMENT_MAP.get(raw, 'EUR_USD')
-
-
-
 def _handle_callback_query(callback_query: dict) -> None:
     """Handle inline button presses (deploy/skip)."""
     query_id = callback_query.get('id')

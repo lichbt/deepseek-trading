@@ -472,27 +472,10 @@ class FixAdapter(BrokerAdapter):
     def get_current_price(self) -> Optional[float]:
         return self.fix.quotes.get(self.symbol)
 
-    def get_current_units(self, min_units=1.0) -> float:
-        return abs(self.fix.positions.get(self.symbol, 0.0))
-
-    def get_trade_state(self, trade_id: str) -> Optional[Dict]:
-        return self.fix.exec_reports.get(trade_id)
-
     def get_account_summary(self) -> Dict:
         return {'equity': self.fix.equity(),
                 'positions': [{'instrument': s, 'units': u}
                               for s, u in self.fix.positions.items() if u]}
-
-    def fetch_candles(self, count=500, granularity='D', since_time=None) -> pd.DataFrame:
-        raise NotImplementedError("no history over FIX — keep your existing OHLC source")
-
-    def quote_to_usd_rate(self) -> float:
-        q = self.instrument.split('_')[1]
-        if q == 'USD': return 1.0
-        mid = self.fix.quotes.get(_CCY_PAIR_ID.get(q))    # quotes keyed by numeric symbol id
-        invert = q in ('JPY', 'CHF')
-        fb = {'JPY': 1/150., 'CHF': 1/0.91, 'EUR': 1.08, 'GBP': 1.25, 'AUD': 0.66}[q]
-        return (1.0/mid if invert else mid) if mid else fb
 
 
 # ── no-network self-check: message build + parse round-trips (run: python fix_adapter.py) ──

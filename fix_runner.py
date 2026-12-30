@@ -334,28 +334,7 @@ DEFER_SHUT_MARKET = os.getenv('DEFER_SHUT_MARKET', '0') == '1'
 DEFER_FILE        = os.path.join(_STATE_DIR, 'deferred_actions.json')
 
 
-def _atomic_write_json(path, payload, **dump_kw):
-    """Write JSON atomically via sibling temp file + fsync + os.replace.
-
-    Resolves symlinks first so writing to `/app/fix_runner_state.json`
-    (symlinked to `/data/fix_runner_state.json`) atomically replaces the
-    mounted target rather than clobbering the symlink in the container layer.
-    """
-    path = os.path.realpath(path)
-    tmp = f'{path}.tmp.{os.getpid()}'
-    try:
-        with open(tmp, 'w') as fh:
-            json.dump(payload, fh, **dump_kw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        raise
+from prop_guard import _atomic_write_json  # noqa: E402
 
 
 def halt_decision(equity, day_anchor, start_equity,
@@ -1286,10 +1265,6 @@ def _session_schedule(inst, adapter):
         _SESSION_CACHE[inst] = (ivs, tz or 'Europe/Bucharest')
         return _SESSION_CACHE[inst]
     return [], None
-
-def _session_intervals(inst, adapter):
-    """Backward-compatible view for callers/tests that need only the intervals."""
-    return _session_schedule(inst, adapter)[0]
 
 
 def market_shut(inst, adapter, now):

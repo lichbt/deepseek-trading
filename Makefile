@@ -1,11 +1,10 @@
-.PHONY: help setup verify validate live clean db-init db-reset test auto-research telegram healthcheck
+.PHONY: help setup validate live clean db-init db-reset test auto-research telegram
 
 help:
 	@echo "Trading Strategy Pipeline - Makefile Commands"
 	@echo ""
-	@echo "Setup & Verification:"
+	@echo "Setup:"
 	@echo "  make setup        - Install dependencies and initialize database"
-	@echo "  make verify       - Run setup verification"
 	@echo ""
 	@echo "Core Operations:"
 	@echo "  make validate STRATEGY=<file.json>  - Validate strategy candidate"
@@ -25,12 +24,10 @@ help:
 	@echo "  make db-reset     - Reset database (WARNING: deletes all data)"
 	@echo ""
 	@echo "Utilities:"
-	@echo "  make healthcheck  - Run pipeline health check"
 	@echo "  make clean        - Remove Python cache, __pycache__, .db"
 	@echo ""
 	@echo "Example:"
 	@echo "  make setup"
-	@echo "  make verify"
 	@echo "  make test"
 	@echo "  make auto-research TARGET=3 INST=EUR_USD"
 	@echo "  make telegram"
@@ -40,11 +37,6 @@ setup:
 	python3 -m venv venv
 	. venv/bin/activate && pip install --upgrade pip
 	. venv/bin/activate && pip install -r requirements.txt
-	python setup_verify.py
-
-verify:
-	@echo "Running setup verification..."
-	python setup_verify.py
 
 validate:
 	@if [ -z "$(STRATEGY)" ]; then \
@@ -89,10 +81,6 @@ db-reset:
 telegram:
 	@echo "Starting Telegram bot..."
 	python3 telegram_bot.py
-
-healthcheck:
-	@echo "Running healthcheck..."
-	USE_LIVE_PRICING=1 python3 healthcheck.py
 
 clean:
 	@echo "Cleaning up..."

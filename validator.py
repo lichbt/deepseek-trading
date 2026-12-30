@@ -282,10 +282,6 @@ def get_dev_window(instrument: str) -> tuple:
     return DEV_OVERRIDES.get(instrument, (DEV_START, DEV_END))
 
 
-# Back-compat alias for any external caller still using the older function name.
-def get_dev_start(instrument: str) -> str:
-    return get_dev_window(instrument)[0]
-
 # Default instrument (can be overridden in strategy JSON)
 DEFAULT_INSTRUMENT = 'EUR_USD'
 

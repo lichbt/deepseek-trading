@@ -313,11 +313,10 @@ class TestNoIntradayInputToSizing:
 # Summary table.
 # ---------------------------------------------------------------------------
 class TestSummaryTable:
-    def test_write_n4_parity_summary(self):
-        """Write `.scratch/defer/n4-parity.md` with the AU200 categorization
-        across 2024-01-01..2026-12-31, and assert the counts are internally
-        consistent (open + same + later == total weekdays)."""
-        os.makedirs(os.path.dirname(SUMMARY_PATH), exist_ok=True)
+    def test_write_n4_parity_summary(self, tmp_path):
+        """Write an AU200 parity summary into tmp_path and assert the counts
+        are internally consistent (open + same + later == total weekdays)."""
+        summary_path = tmp_path / 'n4-parity.md'
         n_open = sum(1 for r in AU200_SWEEP if r['status'] == 'open')
         n_same = sum(1 for r in AU200_SWEEP if r['status'] == 'same')
         n_later = sum(1 for r in AU200_SWEEP if r['status'] == 'later')
@@ -385,7 +384,7 @@ class TestSummaryTable:
                          "day; the simulator would attribute the fill to the wrong "
                          "bar and `deferred_drain` would drop the intent as stale.")
         lines.append("")
-        with open(SUMMARY_PATH, 'w') as fh:
+        with open(summary_path, 'w') as fh:
             fh.write("\n".join(lines))
 
         # Internal consistency: every weekday is in exactly one bucket.

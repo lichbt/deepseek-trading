@@ -112,12 +112,12 @@ class TestCTraderEquity:
     def test_flat_account_is_just_balance(self, monkeypatch):
         import prop_guard as pg
         self._fake(monkeypatch, 2250.42)
-        assert pg._fetch_nav_ctrader() == pytest.approx(2250.42)
+        assert pg._fetch_account_ctrader()[1] == pytest.approx(2250.42)
 
     def test_floating_loss_lowers_equity(self, monkeypatch):
         import prop_guard as pg
         self._fake(monkeypatch, 100_000.0, {7: {'gross': -25.0, 'net': -30.0}})
-        assert pg._fetch_nav_ctrader() == pytest.approx(99_970.0)
+        assert pg._fetch_account_ctrader()[1] == pytest.approx(99_970.0)
 
     def test_failure_returns_none_not_balance(self, monkeypatch):
         """Falling back to bare balance would silently drop every floating loss
@@ -125,7 +125,7 @@ class TestCTraderEquity:
         account, which is why this returns nothing instead."""
         import prop_guard as pg
         self._fake(monkeypatch, 100_000.0, boom=True)
-        assert pg._fetch_nav_ctrader() is None
+        assert pg._fetch_account_ctrader()[1] is None
 
 class TestTradingDayBoundary:
     """The day anchor decides which equity the daily loss is measured FROM.

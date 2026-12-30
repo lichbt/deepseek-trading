@@ -20,19 +20,21 @@ import book_watch as bw
 
 
 # --------------------------------------------------------------------------
-# book_bars — the reference calendar
+# book_bars_by_tf — the reference calendar
 # --------------------------------------------------------------------------
 def test_book_bar_needs_a_quorum_of_sleeves():
     """A bar only a couple of sleeves could trade is not a book bar."""
     rows = [('b1', 'a'), ('b1', 'b'), ('b1', 'c'), ('b1', 'd'),
             ('b2', 'a')]
-    assert bw.book_bars(rows, n_live=4) == ['b1']
+    tfs = {s: 'D' for s in ('a', 'b', 'c', 'd')}
+    assert bw.book_bars_by_tf(rows, tfs)['D'] == ['b1']
 
 
 def test_crypto_only_weekend_bars_do_not_make_the_fx_book_stale():
     """BTC and ETH trade weekends; FX and the indices do not. Counting every
     distinct bar_time would mark 8 of 10 sleeves two bars behind every Monday."""
     live = [f's{i}' for i in range(10)]
+    tfs = {s: 'D' for s in live}
     crypto = ('s0', 's1')
     fri, sat, sun = ('2026-07-24 21:00:00+00:00', '2026-07-25 21:00:00+00:00',
                      '2026-07-26 21:00:00+00:00')
@@ -43,8 +45,9 @@ def test_crypto_only_weekend_bars_do_not_make_the_fx_book_stale():
     for bt, s in rows:
         last[s] = max(bt, last.get(s, ''))
 
-    assert bw.book_bars(rows, n_live=10) == [fri]
-    assert bw.stale_sleeves(bw.book_bars(rows, n_live=10), last, set(live), threshold=1) == []
+    bars_d = bw.book_bars_by_tf(rows, tfs)['D']
+    assert bars_d == [fri]
+    assert bw.stale_sleeves(bars_d, last, set(live), threshold=1) == []
 
     # Without the quorum every distinct bar_time would be a book bar, and the
     # eight FX sleeves would read two bars behind every single weekend.
@@ -262,10 +265,6 @@ def test_current_daily_sleeve_is_not_stale_beside_an_hourly_one():
     cal = bw.book_bars_by_tf(rows, tfs)
     live = set(tfs)
     assert bw.stale_sleeves_by_tf(cal, last, live, tfs, threshold=3) == []
-    # and the old shared-calendar path is what got it wrong
-    shared = bw.book_bars(rows, n_live=len(live))
-    assert any(sid == 'daily_sleeve'
-               for sid, _, _ in bw.stale_sleeves(shared, last, live, threshold=3))
 
 
 def test_a_genuinely_stale_daily_sleeve_still_fires():

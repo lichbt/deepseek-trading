@@ -251,12 +251,6 @@ def _fetch_account_ctrader():
         return None, None
 
 
-def _fetch_nav_ctrader():
-    """cTrader account equity only. Kept for callers that don't need the balance
-    (fix_runner._guard_equity)."""
-    return _fetch_account_ctrader()[1]
-
-
 def _fetch_account():
     """(balance, equity) for the configured venue. OANDA reports NAV directly and
     its balance is a separate field; only the cTrader path has to assemble it."""
