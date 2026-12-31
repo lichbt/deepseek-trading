@@ -157,7 +157,6 @@ class TestMetaReviewCooldown:
              'failure_cause': 'VERDICT', 'instrument': 'EUR_USD', 'rationale': 'x'}
         ] * 10)
         monkeypatch.setattr(mr, 'dd_blocked_families', lambda: [])
-        monkeypatch.setattr(mr, 'record_jev_failure_modes', lambda r: 0)
         monkeypatch.setattr(mr, 'extract_current_directive', lambda: '')
         monkeypatch.setattr(mr, '_llm_available', lambda: True)
         monkeypatch.setattr(mr, 'call_llm', lambda *a, **k: (
@@ -478,7 +477,6 @@ class TestDirectBatchGeneration:
 
         monkeypatch.setattr(ar, 'DIRECT_CODEGEN', True)
         monkeypatch.setattr(ar, 'SELF_CRITIQUE_ENABLED', False)
-        monkeypatch.setattr(ar.jev_client, 'JEV_ENABLED', False)
         monkeypatch.setattr(ar, 'SIGNAL_RETRY_ENABLED', False)
         monkeypatch.setattr(ar, 'REMOTE_VALIDATE_RATIO', 0.0)
         monkeypatch.setattr(ar.pu, 'get_failed_strategies', lambda *a, **k: [])
@@ -533,7 +531,6 @@ class TestDeterministicMetaReview:
              'failure_cause': 'VERDICT', 'instrument': 'EUR_USD', 'rationale': 'x'}
         ] * 10)
         monkeypatch.setattr(mr, 'dd_blocked_families', lambda: [])
-        monkeypatch.setattr(mr, 'record_jev_failure_modes', lambda r: 0)
         monkeypatch.setattr(mr, 'extract_current_directive', lambda: '')
         monkeypatch.setattr(mr, '_llm_available', lambda: True)
         monkeypatch.setattr(mr, 'call_llm',

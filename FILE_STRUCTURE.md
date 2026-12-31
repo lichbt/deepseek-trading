@@ -11,7 +11,6 @@ on ds81, and sleeve operations see [`AGENTS.md`](AGENTS.md).
 - `meta_review.py` — Periodic research review, saturation divisors, and directive updates
 - `steering.py` / `steering.md` — Generation slot weights, timeframe rotation, focus/avoid instruments
 - `fingerprint.py`, `strategy_honesty.py`, `reason_codes.py`, `refine_codes.py` — Instrumentation, trials accounting, and taxonomy
-- `jev_client.py`, `jev_candidates.py` — Similarity / duplicate triage client
 - `categories/*.md`, `thesis.md`, `codegen.md`, `direct_codegen.md`, `reviewer.md`, `role_reviewer.md` — Active prompt templates
 
 ## Data Feeds

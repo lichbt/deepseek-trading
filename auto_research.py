@@ -20,16 +20,12 @@ import json
 import math
 import time
 import random
-import hashlib
 import argparse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
 import requests
-
-import jev_candidates
-import jev_client
 
 import pipeline_utils as pu
 from validator import (validate_strategy, apply_remote_result,
@@ -472,220 +468,6 @@ SELF_CRITIQUE_MODEL = CRITIQUE_MODELS[0]
 # returns to the pool) and is accepted rather than over-tuned.
 SELF_CRITIQUE_TEMPERATURE = 0.0
 
-# Jev near-duplicate triage, pre-codegen (2026-10-XX). The fingerprint guard
-# catches an EXACT re-proposal; it cannot see a 20-bar Donchian momentum thesis
-# as the same idea as a 25-bar one. Jev judges the thesis TEXT against a cheap
-# shortlist (jev_candidates) and returns probabilities per candidate plus one
-# Choice pick; the bands below live in code, never in prose. Shadow by default:
-# log every decision alongside the fingerprint result, block nothing, and only
-# flip JEV_TRIAGE_MODE=enforce once the >BLOCK calls agree with what a human
-# would call a near-duplicate (see jev_client.summarize_shadow_log).
-JEV_DUP_BLOCK = float(os.getenv('JEV_DUP_BLOCK', '0.70'))
-JEV_DUP_REVIEW = float(os.getenv('JEV_DUP_REVIEW', '0.45'))
-JEV_TRIAGE_LOG = os.getenv(
-    'JEV_TRIAGE_LOG', os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   '.auto-research-logs', 'jev_triage.jsonl'))
-# Novelty feedback: feed the most recent near-duplicates back into the batch
-# thesis prompt so the generator stops restating the same mechanisms in new
-# words (74% of one night's theses landed in Jev's block band, and the matches
-# were genuine). Capped and truncated on purpose: a previous "recently generated
-# macro theses" block was removed 2026-09-15 because it pushed the tightest chunk
-# over call_openrouter's prompt-token (then 12k, now PROMPT_TOKEN_LIMIT) guard and silently killed whole chunks, so
-# this one is size-checked per chunk and dropped rather than allowed to fail it.
-JEV_NOVELTY_FEEDBACK = os.getenv('JEV_NOVELTY_FEEDBACK', '1') != '0'
-JEV_NOVELTY_MAX = int(os.getenv('JEV_NOVELTY_MAX', '6'))
-JEV_NOVELTY_CHAR_CAP = int(os.getenv('JEV_NOVELTY_CHAR_CAP', '110'))
-JEV_NOVELTY_TOKEN_HEADROOM = int(
-    os.getenv('JEV_NOVELTY_TOKEN_HEADROOM', str(PROMPT_TOKEN_LIMIT - 500))
-)
-# Regenerate-on-block: when Jev flags a thesis as a near-duplicate, ask for a
-# DIFFERENT mechanism for the same slot instead of just skipping it. Measured
-# 2026-10-02 on a 70-row labelled sample: block-band precision 40/40, so the flag
-# is right, but 74% of volume landed there -- skipping at that rate starves the
-# loop, while novel mechanisms are what the loop actually needs. One extra small
-# thesis call per blocked slot; fail-open to the old behaviour.
-JEV_NOVELTY_REGEN = os.getenv('JEV_NOVELTY_REGEN', '1') != '0'
-# Randomized control for novelty re-roll, same reasoning as the repair holdout:
-# 'block, no regen' (n=778) is the BEST cohort (46% IS>=0.3, med 0.267) while
-# 'regen' (n=248) is near the worst (31%, med 0.103) -- consistent with rewriting
-# hurting, but both cohorts are self-selected. Hold back this fraction of
-# block-band theses UNROllED and log them, so the comparison becomes causal.
-JEV_NOVELTY_HOLDOUT = float(os.getenv('JEV_NOVELTY_HOLDOUT', '0.2'))
-# Defect repair: Jev names a DOMINANT defect (fidelity/regime/mechanism) with a
-# Choice probability. When it is confident, repair the thesis once before codegen
-# instead of paying self-critique + codegen + validation on a thesis the judge
-# already identified. A deterministic regex guard was tried first (rationale must
-# contain a directional term): measured 29% precision against Jev's fidelity flag,
-# too weak to ship, so the judge that actually measures the defect drives this.
-JEV_DEFECT_REPAIR = os.getenv('JEV_DEFECT_REPAIR', '1') != '0'
-JEV_DEFECT_REPAIR_P = float(os.getenv('JEV_DEFECT_REPAIR_P', '0.7'))
-# Per-type bars, measured 2026-10-05 over 2972 theses with strengths:
-#   mechanism median 0.75, fires >=0.7 in 53% -- saturated, so its "flag" is the
-#   norm rather than a signal; raised to 0.9. density median 0.25, fires >=0.7 in
-#   0% -- inert at the global bar, and never-fires is the top IS=0 cause, so it
-#   is lowered to 0.4. fidelity (median 0.63, 36%) and regime (0.11, 2%) keep 0.7.
-# Randomized control for repair. The cohorts so far are self-selected (a thesis is
-# repaired because it was flagged), so 'repaired vs proceed' cannot separate
-# 'rewriting helps' from 'flagged theses were worse'. Hold back this fraction of
-# would-be repairs UNREPAIRED and log them; repaired vs held-out is then a real
-# comparison. 0 disables the holdout (old behaviour).
-JEV_DEFECT_REPAIR_HOLDOUT = float(os.getenv('JEV_DEFECT_REPAIR_HOLDOUT', '0.2'))
-JEV_DEFECT_REPAIR_P_BY_TYPE = {
-    'fidelity': float(os.getenv('JEV_DEFECT_REPAIR_P_FIDELITY', '0.7')),
-    'regime': float(os.getenv('JEV_DEFECT_REPAIR_P_REGIME', '0.7')),
-    'density': float(os.getenv('JEV_DEFECT_REPAIR_P_DENSITY', '0.4')),
-    'mechanism': float(os.getenv('JEV_DEFECT_REPAIR_P_MECHANISM', '0.9')),
-}
-# mechanism DROPPED 2026-10-08. Even at its 0.9 bar it fired on 1055/2630 theses
-# (40% of everything generated) because `mechanism_named` is near-zero in most
-# rationales, i.e. the question saturates instead of discriminating. Its repaired
-# cohort was also the weakest (26% IS>=0.3, 47% IS=0). Re-enable only with a
-# question that separates (see JEV_DEFECT_REPAIR_P_BY_TYPE for the old bar).
-JEV_DEFECT_REPAIRABLE = ('fidelity', 'regime', 'density')
-
-
-# What "fix it" means per defect. A single generic brief told the model to make
-# entry/exit match the mechanism, which is wrong for density: the mechanism is
-# fine, it just trades too rarely. Each repairable defect gets its own ask.
-_DEFECT_REPAIR_BRIEF = {
-    'fidelity': ('the rationale, entry and exit must express the SAME economic '
-                 'mechanism and the SAME directional prediction'),
-    'regime': ('the filter adds no state the entry did not already require; make '
-               'the regime gate measure a DIFFERENT, independent quantity'),
-    'mechanism': ('the rationale names no real economic driver; name the '
-                  'counterparty/flow and why it moves price'),
-    'density': ('the design will not trade often enough to score; widen the entry '
-                '(fewer simultaneous AND conditions, looser thresholds) while '
-                'keeping the same mechanism'),
-}
-
-
-def _novelty_holdout(roll: float = None) -> bool:
-    """True -> leave this block-band thesis as-is (control), skip divergence.
-
-    `roll` injectable so the branch is testable without patching random.
-    """
-    if JEV_NOVELTY_HOLDOUT <= 0 or not JEV_NOVELTY_REGEN:
-        return False
-    r = random.random() if roll is None else roll
-    return r < JEV_NOVELTY_HOLDOUT
-
-
-def _repair_holdout(rep, roll: float = None) -> bool:
-    """True when this repair is held back as the randomized control.
-
-    `roll` is injectable so the decision is testable without patching random.
-    """
-    if not rep or JEV_DEFECT_REPAIR_HOLDOUT <= 0:
-        return False
-    r = random.random() if roll is None else roll
-    return r < JEV_DEFECT_REPAIR_HOLDOUT
-
-
-def _defect_repair_wanted(defects: dict, route, threshold: float = None):
-    """(defect, probability) when the judge named a repairable dominant defect.
-
-    Blocked duplicates are excluded: they are re-rolled by novelty regen instead,
-    and two rewrites of the same thesis in one iteration waste a call each.
-    """
-    if not JEV_DEFECT_REPAIR or route == 'block':
-        return None
-    d = defects or {}
-
-    def bar(kind):
-        if threshold is not None:
-            return threshold
-        return JEV_DEFECT_REPAIR_P_BY_TYPE.get(kind, JEV_DEFECT_REPAIR_P)
-
-    # Prefer the per-type strengths (polarity already resolved in code); the
-    # Choice confidence is a weaker, often-diffuse fallback. A type is eligible
-    # only above ITS OWN bar, because the strengths are not on a common scale.
-    cands = [(k, float(v)) for k, v in (d.get('strengths') or {}).items()
-             if k in JEV_DEFECT_REPAIRABLE and isinstance(v, (int, float))]
-    eligible = [(k, v) for k, v in cands if v >= bar(k)]
-    if eligible:
-        return max(eligible, key=lambda kv: kv[1])
-    dom = d.get('dominant_defect')
-    p = d.get('dominant_probability')
-    if dom in JEV_DEFECT_REPAIRABLE and isinstance(p, (int, float)) and p >= bar(dom):
-        return dom, float(p)
-    return None
-
-
-def _jev_avoid_mechanisms(limit=None):
-    """Recent near-duplicate rationales, newest first, deduped and truncated.
-
-    Reads the shadow log the previous batches wrote. Empty when Jev is off,
-    feedback is disabled, or there is no log yet -- so the first batch is
-    unaffected and a broken log can never starve generation.
-    """
-    if not (JEV_NOVELTY_FEEDBACK and jev_client.JEV_ENABLED):
-        return []
-    if globals().get('_AB_NOVELTY_AVOID') is False:
-        return []          # control arm of the novelty-AVOID A/B: block withheld
-    limit = limit or JEV_NOVELTY_MAX
-    rows = []
-    try:
-        with open(JEV_TRIAGE_LOG) as fh:
-            for line in fh:
-                try:
-                    rows.append(json.loads(line))
-                except Exception:
-                    pass
-    except OSError:
-        return []
-    out, seen = [], set()
-    for r in reversed(rows):
-        if r.get('route') not in ('block', 'review'):
-            continue
-        rationale = str((r.get('thesis') or {}).get('rationale') or '').strip()
-        key = re.sub(r'[^a-z0-9]', '', rationale.lower())[:60]
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        out.append(rationale[:JEV_NOVELTY_CHAR_CAP])
-        if len(out) >= limit:
-            break
-    return out
-
-
-def _jev_avoid_block():
-    """Prompt fragment, or '' when there is nothing to avoid."""
-    avoid = _jev_avoid_mechanisms()
-    if not avoid:
-        return ''
-    return ("\nAVOID -- these mechanisms were just proposed and flagged as "
-            "near-duplicates. Do NOT restate them in new words; pick a different "
-            "mechanism:\n" + "\n".join(f"- {a}" for a in avoid) + "\n")
-
-def _jev_dup_route(jev: dict):
-    """Map one Jev verdict to ('block'|'review'|'proceed', match_id, probability).
-
-    Choice-with-'unclear' means "matches nothing here" and proceeds even if some
-    Noul pair scored high — that is the escape hatch doing its job. A named
-    Choice pick combined with its Noul probability drives the bands.
-    """
-    if not jev.get('available'):
-        return 'proceed', None, None
-    noul = jev.get('noul') or {}
-    closest = jev.get('closest')
-    if closest in (None, 'unclear'):
-        # Escape hatch: the judge saw every option and named none. Proceed even
-        # if some Noul pair scored high -- forcing a label here is the documented
-        # recruiter-dedupe failure.
-        return 'proceed', None, (max(noul.values()) if noul else None)
-    else:
-        cid = closest
-        p = noul.get(closest, jev.get('closest_probability'))
-    if not isinstance(p, (int, float)):
-        return 'proceed', cid, None
-    if cid and p > JEV_DUP_BLOCK:
-        return 'block', cid, float(p)
-    if p >= JEV_DUP_REVIEW:
-        return 'review', cid, float(p)
-    return 'proceed', cid, float(p)
-
-
 # Data-grounded thesis generation (2026-06-16): feed each item the instrument's
 # MEASURED in-sample structure (autocorrelation, efficiency ratio, vol clustering,
 # skew, calendar) so the model designs FOR the data instead of recalling a
@@ -844,11 +626,6 @@ def _ab_pin_pair_offsets() -> None:
         print(f"  [A/B] twin schedule snapshot unavailable ({exc}) — using live "
               f"rotation counters; twin schedules may differ", flush=True)
 
-# Novelty-AVOID A/B (AB_TEST_NOVELTY_AVOID): toggles the AVOID-list prompt block per
-# batch. None = A/B not running (feature keeps its own env default). False = this batch
-# is the CONTROL arm, so the block is withheld and `gen_sha` stays comparable.
-_AB_NOVELTY_AVOID: Optional[bool] = None           # this batch's arm, for _ab_tag_candidate
-
 
 def _ab_git_provenance() -> Dict[str, str]:
     """(sha, branch) of the tree the loop is running from — best effort, never raises.
@@ -973,63 +750,6 @@ def _ab_chain_arm() -> Optional[Dict[str, Any]]:
     return arm
 
 
-def _ab_novelty_arm() -> Optional[Dict[str, Any]]:
-    """Select this batch's arm for AB_TEST_NOVELTY_AVOID (the AVOID-list block).
-
-    Same shape as the chain-head A/B: alternate batches (even = control/off), twin
-    batches share a seed, stamp provenance, tag every candidate that reaches
-    validation via _AB_STATE -> .ab_test/tags-novelty-avoid.jsonl. The treatment is
-    a PROMPT BLOCK, not a model id, so nothing is swapped in a chain.
-    """
-    if os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip() != '1':
-        return None
-    for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT'):
-        if os.environ.get(other, '').strip() and os.environ.get(other, '').strip() != '0':
-            print(f"  [A/B] REFUSING novelty-avoid — {other} is also active; two live "
-                  f"generation A/Bs confound each other.", flush=True)
-            return None
-
-    batch, failed_closed = 0, False
-    try:
-        _AB_DIR.mkdir(exist_ok=True)
-        cf = _AB_DIR / 'counter-novelty-avoid'
-        try:
-            batch = int(cf.read_text().strip())
-        except Exception:
-            batch = 0
-        cf.write_text(str(batch + 1))
-    except Exception as exc:
-        failed_closed = True
-        print(f"  [A/B] counter FAILED ({exc}) — falling back to CONTROL arm", flush=True)
-
-    is_challenger = (not failed_closed) and (batch % 2 == 1)
-    arm = {
-        'chain': 'novelty-avoid',
-        'arm': 'challenger' if is_challenger else 'control',
-        'model': 'avoid-on' if is_challenger else 'avoid-off',
-        'batch': batch,
-        'seed': batch // 2,
-        'failed_closed': failed_closed,
-    }
-    arm.update(_ab_git_provenance())
-    arm.update(_ab_gen_fingerprint())
-
-    global _AB_NOVELTY_AVOID, _AB_PAIR_SEED
-    _AB_NOVELTY_AVOID = is_challenger
-    _AB_PAIR_SEED = arm['seed']
-    _AB_STATE.clear()
-    _AB_STATE.update(arm)              # tag stream reuses the chain A/B sidecar writer
-
-    try:
-        with open(_AB_DIR / 'ledger-novelty-avoid.jsonl', 'a') as f:
-            f.write(json.dumps({**arm, 'start': datetime.utcnow().isoformat()}) + '\n')
-    except Exception as exc:
-        print(f"  [A/B] ledger write failed ({exc}) — continuing", flush=True)
-    print(f"  [A/B] novelty-avoid batch {batch} → {arm['arm'].upper()} "
-          f"(AVOID-list {'ON' if is_challenger else 'OFF'}), seed {arm['seed']}"
-          + ("  [FAILED CLOSED]" if failed_closed else ''), flush=True)
-    return arm
-
 def _ab_thesis_quality_arm() -> Optional[Dict[str, Any]]:
     """Alternate the thesis-quality bundle per batch (AB_TEST_THESIS_QUALITY=1).
 
@@ -1039,7 +759,7 @@ def _ab_thesis_quality_arm() -> Optional[Dict[str, Any]]:
     """
     if os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() != '1':
         return None
-    for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT', 'AB_TEST_NOVELTY_AVOID'):
+    for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT'):
         val = os.environ.get(other, '').strip()
         if val and val != '0':
             print(f"  [A/B] REFUSING thesis-quality — {other} is also active; two live "
@@ -2843,7 +2563,7 @@ CODEGEN_BATCH_SIZE = max(1, int(os.getenv('CODEGEN_BATCH_SIZE', '11')))
 CODEGEN_BATCH_CONCURRENCY = max(1, int(os.getenv('CODEGEN_BATCH_CONCURRENCY', '3')))
 # Single-pass direct batch generation (2026-12-26): collapses thesis_batch +
 # codegen_batch into one slim-prompt LLM stage (`stage='direct_batch'`) when no
-# intermediate LLM gate (SELF_CRITIQUE / JEV) is active. Opt-in via
+# intermediate LLM gate (SELF_CRITIQUE) is active. Opt-in via
 # DIRECT_CODEGEN=1 so pass-rate parity can be verified before retiring 2-stage.
 DIRECT_CODEGEN = os.getenv('DIRECT_CODEGEN', '0').strip().lower() in (
     '1', 'true', 'yes', 'on')
@@ -5124,11 +4844,6 @@ def _generate_thesis_batch(
     n_chunks = (len(schedule) + THESIS_CHUNK - 1) // THESIS_CHUNK
     print(f"  [Batch thesis] Generating {max_iterations} theses in {n_chunks} sub-batches of ≤{THESIS_CHUNK}...", flush=True)
 
-    _avoid_block = _jev_avoid_block()
-    if _avoid_block:
-        print(f"  [Batch thesis] novelty feedback: {len(_jev_avoid_mechanisms())} "
-              f"recent near-duplicate mechanisms to avoid", flush=True)
-
     result = []
     bad_count = 0
 
@@ -5151,17 +4866,6 @@ def _generate_thesis_batch(
             f"{failed_ctx}"
             f"\nITEMS:\n{_render_items(chunk)}\n"
         )
-        # Novelty feedback (capped): inserted only if the chunk still fits the
-        # 12k guard after it, else the block is dropped and this chunk proceeds
-        # exactly as before. A silently-killed chunk costs a whole sub-batch.
-        if _avoid_block:
-            _with_avoid = chunk_prompt.replace("\nITEMS:\n", _avoid_block + "\nITEMS:\n", 1)
-            _total_est = _estimate_tokens(batch_system) + _estimate_tokens(_with_avoid)
-            if _total_est < min(JEV_NOVELTY_TOKEN_HEADROOM, PROMPT_TOKEN_LIMIT - 250):
-                chunk_prompt = _with_avoid
-            else:
-                print("  [Batch thesis] novelty-avoid block dropped: chunk near token guard",
-                      flush=True)
         res = _cascade(chunk_prompt, len(chunk))
         raw = res['candidate'] if res['success'] else None
         if not isinstance(raw, list):
@@ -6213,58 +5917,6 @@ def _validate_thesis(thesis: dict) -> Optional[str]:
 _SELF_CRITIQUE_SYSTEM = 'You are a skeptical senior quant reviewing a junior researcher\'s strategy thesis BEFORE any code is written or backtested. Your ONLY job is to catch fatal DESIGN flaws — NOT to predict whether it will be profitable.\n\nFIRST, before judging anything, classify the entry direction. Getting this backwards is the single most common review error:\n- Buying when price makes a NEW LOW (below a rolling min, below a lower band, below the mean, after a down move) is MEAN-REVERSION / fading. So is selling a NEW HIGH.\n- Buying when price makes a NEW HIGH (above a rolling max, breaking out) is MOMENTUM / continuation. So is selling a new low.\nState this to yourself, then check it against the rationale. Do NOT call a fade a breakout.\n\nReject ONLY if the thesis has a clear, specific, fatal flaw in one of these FOUR categories. The list is EXHAUSTIVE — if your objection does not fit one of them, it is not grounds for rejection and you must PASS.\n\n1. MECHANISM: the rationale names no real economic driver. Reject when it is pure indicator confluence with no story at all ("two moving averages crossing confirms momentum"), or when it describes a DIFFERENT market than the one traded (an oil-inventory story used to trade silver). A vague-but-plausible economic story is FINE — pass it.\n\n2. FIDELITY: the entry/exit logic contradicts the stated mechanism — rationale says mean-REVERSION but the entry buys breakouts, or the rationale claims a pair spread or rate differential drives it but only one leg appears in the logic. Re-read your direction classification above before claiming this.\n\n3. REGIME INDEPENDENCE. Apply this as a two-step mechanical test, in order.\n\n   STEP 3a — REDUNDANCY (mandatory, NOT subject to "when unsure, pass"): compare the filter text against EACH entry condition. Compare it against the entry_condition TEXT ONLY — never against the rationale. Reject only if the filter is\n     - identical to an entry condition (entry "ADX>25" AND filter "ADX>25"), or\n     - strictly implied by one (entry "days_to_event<=2" AND filter "days_to_event<=3"), or\n     - a repetition of a calendar or window flag the entry already requires (entry "turn_of_month==1 AND close>SMA" with filter "turn_of_month==1"; entry "breaks out during the event window" with filter "event_window==1"), or\n     - a disjunction of conditions the entry already requires (entry uses "turn_of_month==1" or "tdom==1" with filter "turn_of_month==1 OR tdom==1"), or\n     - a duplicate of a condition already embedded INSIDE the entry (entry "close < 15-bar min AND realized_vol < median" with filter "realized_vol < median").\n   A gate that cannot be false when the entry is true gates NOTHING. That the RATIONALE says the mechanism only lives inside the window does NOT make the filter redundant: if the entry_condition can fire OUTSIDE that window, the gate adds a real state and this step must PASS. (Measured failure, 2026-09-16: a 5-bar-low fade gated on turn_of_month was rejected as a repetition because the rationale said the flow was month-end. That reasoning is not in the entry text, and it sent the generator back to invent a second calendar condition.) This is an objective textual test, so do not defer to the default-to-pass instruction here: if the filter adds no state the entry did not already require, REJECT with category REGIME. A filter that adds an independent condition ALONGSIDE a repeated one (filter "event_window==1 AND realized_vol > median") is acceptable — the second conjunct does real work.\n\n   STEP 3b — everything else about the gate: PASS. Computing the gate from the same price series is NOT circular by itself — a gate measuring a DIFFERENT property is independent and VALID. Volatility/ATR regime, return autocorrelation, efficiency ratio, Hurst, MA-slope or MA-separation, distance-from-mean, calendar/session and spread/liquidity are all valid gates even though derived from price. A gate confirming the market state the entry\'s RATIONALE merely assumes is VALID, not circular. When unsure, PASS.\n\n4. LOOK-AHEAD: reject only if the logic needs information genuinely unavailable at decision time — future bars, a negative shift (x.shift(-k)), an explicit future index, or acting DURING the bar it is still measuring.\n   These are NOT look-ahead and must NOT be rejected:\n   - A signal computed from a COMPLETED bar\'s own OHLC (close vs open, close vs its SMA) and acted on the NEXT bar. This is the standard execution model here; assume next-bar execution unless the thesis explicitly says otherwise.\n   - A POSITIVE shift such as x.shift(10) — that is a PAST value.\n   - A daily macro series (real yields, policy rates, DXY, yield spreads) compared to its own moving average, where the thesis says nothing about when the figure is published. Assume next-bar execution and PASS. Do NOT invent a publication delay in order to reject.\n   BUT there is one real case here, and it is a REJECT: when the thesis ITSELF states that the input is published or released AFTER the decision point and the entry still acts on it within the SAME bar — e.g. "today\'s us_real_yield, published after the Australian close" used to trade that same Australian session. The tell is the thesis\'s own words naming the timing, not your assumption about it. If the thesis names a release that lands after the bar it trades, reject with category LOOK-AHEAD.\n   - Step-function data that changes infrequently, such as central-bank policy rates.\n\nEXPLICITLY NOT GROUNDS FOR REJECTION:\n- The entry is driven ONLY by an exogenous series (real yields, DXY, a spread) with no price-based trigger on the traded instrument. That is what a macro thesis IS. It is not a fidelity flaw and there is no requirement for a price trigger or a correlation check.\n- A thesis explicitly marked "None — intentionally ungated per slot pin" on an ungated slot (e.g. NNFX without optional volatility filter or gap size-only).\n- The strategy is simple, common, low-edge, or "might not work" — the backtest validator judges performance independently.\n- The regime gate selects a volatility or trend state you would not have chosen.\n\nDefault to PASS. Reject only on a structural design defect you can name in ONE specific sentence, and name which of the four categories it falls under.\n\nReply with ONLY this JSON: {"verdict":"pass"|"reject","reason":"one specific sentence"}'
 
 
-def _diverge_thesis(thesis: dict, avoid_id, avoid_p, instrument: str,
-                    api_key: str = None, _call=None):
-    """Ask for a materially DIFFERENT mechanism for the same slot.
-
-    Called when Jev flags the thesis as a near-duplicate. The labelled sample
-    (2026-10-02) showed the flag is precise but common, so the useful response is
-    a new idea, not a skipped iteration. Identity fields (instrument, timeframe,
-    instrument2) are kept from the original; everything mechanism-bearing comes
-    from the reply. Returns None on any failure -- the caller keeps the original,
-    so this can only add a chance to recover, never lose an iteration.
-    """
-    key = api_key or OPENROUTER_API_KEY
-    if not key and _call is None:
-        return None
-    prompt = (
-        f"This trading-strategy thesis for {instrument} was flagged as a NEAR-DUPLICATE "
-        f"of prior strategy {avoid_id}"
-        + (f" (judge probability {avoid_p})" if isinstance(avoid_p, (int, float)) else "")
-        + ".\n\n"
-        f"Current thesis:\n{json.dumps(thesis, indent=2)}\n\n"
-        "Produce a DIFFERENT thesis for the SAME instrument and timeframe. Keep the same "
-        "JSON keys. The MECHANISM must differ materially: a different economic driver AND "
-        "a different entry trigger. Do NOT rename the same idea, and do not merely change "
-        "a lookback or threshold.\n"
-        "Reply with ONLY the JSON object."
-    )
-    try:
-        call = _call or (lambda p: call_openrouter(
-            system_prompt=('You replace near-duplicate strategy theses with materially '
-                           'different ones. Output ONLY JSON.'),
-            user_prompt=p, model=_chain_order(THESIS_MODELS)[0], api_key=key,
-            temperature=0.85, max_tokens=THESIS_SINGLE_MAX_TOKENS,
-            stage='thesis_diverge'))
-        res = call(prompt)
-        if not res or not res.get('success'):
-            return None
-        alt = res.get('candidate')
-        # A single-object reply sometimes arrives array-wrapped; unwrap it
-        # rather than discarding a usable divergence.
-        if isinstance(alt, list) and len(alt) == 1 and isinstance(alt[0], dict):
-            alt = alt[0]
-        if not isinstance(alt, dict) or not alt.get('rationale'):
-            return None
-        # Identity and slot metadata are the schedule's, never the model's.
-        for k in ('instrument', 'instrument2', 'timeframe', '_pinned', '_slot_label'):
-            if thesis.get(k):
-                alt[k] = thesis[k]
-        return alt
-    except Exception:
-        return None
-
-
 def _repair_thesis_field(thesis: dict, err: str, instrument: str,
                          api_key: str = None, _call=None) -> Optional[dict]:
     """Ask the model to fix ONLY the field _validate_thesis rejected.
@@ -6355,77 +6007,6 @@ def _record_critique(thesis: dict, instrument: str, crit: dict) -> None:
     except Exception as e:
         print(f"  (critique corpus write skipped: {e})", flush=True)
 
-
-_JEV_OUTCOME_LOG = os.getenv(
-    'JEV_OUTCOME_LOG', os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    '.auto-research-logs', 'jev_outcomes.jsonl'))
-
-
-def _record_jev_outcome(strategy_id, instrument, thesis, route, probability,
-                        match_id, regenerated, defects, defect_repaired=False,
-                        repair_holdout=False, novelty_holdout=False) -> None:
-    """Link a Jev decision to the strategy_id it produced.
-
-    Without this the only way to ask "did re-rolled theses score better" is to
-    compare time windows, which confounds the change with everything else that
-    shipped the same night. One line per codegen'd candidate; join to
-    validation_results on strategy_id for per-cohort IS/WF. Best-effort.
-    """
-    try:
-        text = jev_candidates.thesis_text(thesis or {})
-        os.makedirs(os.path.dirname(_JEV_OUTCOME_LOG), exist_ok=True)
-        with open(_JEV_OUTCOME_LOG, 'a') as fh:
-            fh.write(json.dumps({
-                'at': datetime.now(timezone.utc).isoformat(),
-                'strategy_id': strategy_id,
-                'instrument': instrument,
-                'route': route,
-                'probability': probability,
-                'match_id': match_id,
-                'regenerated': bool(regenerated),
-                'defect_repaired': bool(defect_repaired),
-                'repair_holdout': bool(repair_holdout),
-                'novelty_holdout': bool(novelty_holdout),
-                'dominant_defect': (defects or {}).get('dominant_defect'),
-                'thesis_sha': hashlib.sha1(text.encode('utf-8')).hexdigest()[:16],
-                'rationale_head': (str((thesis or {}).get('rationale') or ''))[:120],
-            }) + '\n')
-    except Exception as e:
-        print(f"  (jev outcome write skipped: {e})", flush=True)
-
-
-def _record_jev_triage(thesis: dict, instrument: str, jev: dict,
-                       route: str, match_id, probability, defects=None) -> None:
-    """Append one Jev near-duplicate decision to the shadow corpus.
-
-    Shadow mode decides nothing, so the decision must be recoverable AFTER the
-    fact: the only way to calibrate the bands is to replay these rows against
-    what the fingerprint guard and a human reviewer said. Best-effort — a write
-    failure must never break a batch.
-    """
-    try:
-        os.makedirs(os.path.dirname(JEV_TRIAGE_LOG), exist_ok=True)
-        with open(JEV_TRIAGE_LOG, 'a') as fh:
-            fh.write(json.dumps({
-                'at': datetime.now(timezone.utc).isoformat(),
-                'instrument': instrument,
-                'mode': jev_client.JEV_TRIAGE_MODE,
-                'available': bool(jev.get('available')),
-                'error': jev.get('error'),
-                'route': route,
-                'match_id': match_id,
-                'probability': probability,
-                'thesis_model': thesis.get('_served_by'),
-                'noul': jev.get('noul') or {},
-                'closest': jev.get('closest'),
-                'defects': (defects or {}).get('probs'),
-                'defect_strengths': (defects or {}).get('strengths'),
-                'dominant_defect': (defects or {}).get('dominant_defect'),
-                'dominant_probability': (defects or {}).get('dominant_probability'),
-                'thesis': thesis,
-            }) + '\n')
-    except Exception as e:
-        print(f"  (jev triage log write skipped: {e})", flush=True)
 
 _CODEGEN_FIDELITY_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     '.auto-research-logs', 'codegen_fidelity.jsonl')
@@ -6923,12 +6504,6 @@ def _prefetch_codegen_batch(thesis_batch, schedule, max_iterations):
         return {}
     if SELF_CRITIQUE_ENABLED:
         return {}
-    try:
-        import jev_client
-        if jev_client.JEV_ENABLED:
-            return {}
-    except Exception:
-        pass
     specs = []
     for iteration in range(1, max_iterations + 1):
         item = thesis_batch[iteration - 1] if iteration - 1 < len(thesis_batch) else None
@@ -7330,14 +6905,6 @@ class AutoResearcher:
             'critiqued_out': 0,   # theses the self-critique gate rejected pre-codegen
             'critique_fallback_ignored': 0,  # rejects by a non-primary judge, downgraded to pass
             'fingerprint_rejected': 0,  # theses that contradicted the instrument's measured structure
-            'near_dup_rejected': 0,  # Jev near-duplicate blocked pre-codegen (enforce only)
-            'jev_shadow_near_dup': 0,  # would-have-blocked calls while JEV_TRIAGE_MODE=shadow
-            'jev_defect_flagged': 0,  # theses with a named dominant defect (shadow)
-            'jev_regenerated': 0,  # theses re-rolled to a different mechanism (novelty)
-            'jev_defect_repaired': 0,  # theses repaired on a named dominant defect
-            'jev_repair_holdout': 0,  # flagged theses left UNREPAIRED as randomized control
-            'jev_novelty_holdout': 0,  # block-band theses left UNrolled as randomized control
-            'jev_review_flagged': 0,  # Jev named a match in the review band, still proceeded
             'fidelity_rejected': 0,     # theses LOST to a code/thesis mismatch (subset of errors)
             'start_time': datetime.utcnow().isoformat(),
         }
@@ -7381,7 +6948,7 @@ class AutoResearcher:
             exploit_pool=_exploit_instruments(), steer=loading_steer)
         _log_steering_allocation(loading_steer, schedule)
 
-        _use_direct = DIRECT_CODEGEN and not SELF_CRITIQUE_ENABLED and not jev_client.JEV_ENABLED
+        _use_direct = DIRECT_CODEGEN and not SELF_CRITIQUE_ENABLED
         _direct_batch: Dict[int, Dict[str, Any]] = {}
         thesis_batch = []
         _batch_had_any_valid = False
@@ -7522,12 +7089,6 @@ class AutoResearcher:
                         f"Instrument: {instrument}\nTimeframe: {tf}\n"
                         f"Rationale: {rationale}\nConstraint: {constraint}"
                     )
-                    _jev_route, _jev_p, _jev_match = 'disabled', 0.0, None
-                    _jev_regenerated = False
-                    _jev_defect_repaired = False
-                    _jev_repair_holdout = False
-                    _jev_novelty_holdout = False
-                    _def = None
                     print(f"  [{slot_label}] direct-batch candidate ✓ (tf={tf})", flush=True)
                     print(f"  Rationale: {rationale[:80]}...", flush=True)
                 else:
@@ -7848,111 +7409,6 @@ class AutoResearcher:
                             results['fingerprint_rejected'] += 1
                             time.sleep(self.min_delay)
                             continue
-
-                    # Step A4: Jev near-duplicate triage — the fingerprint guard steps
-                    # below cannot see a near-duplicate (same idea, different lookback).
-                    # Shadow by default: log every decision, block nothing until the
-                    # bands are calibrated against the fingerprint + human labels.
-                    _jev_route = None
-                    _jev_p = None
-                    _jev_match = None
-                    _jev_regenerated = False
-                    _jev_defect_repaired = False
-                    _jev_repair_holdout = False
-                    _jev_novelty_holdout = False
-                    _def = None
-                    if jev_client.JEV_ENABLED:
-                        _jev_cands = jev_candidates.shortlist(thesis_data)
-                        _def = jev_client.judge_thesis_defects(
-                            jev_candidates.thesis_text(thesis_data))
-                        if _def.get('available'):
-                            _dom = _def.get('dominant_defect')
-                            print(f"  · Jev defects: dominant={_dom} probs={_def.get('probs')}",
-                                  flush=True)
-                            if _dom in jev_client.THESIS_DEFECT_MODES:
-                                results['jev_defect_flagged'] += 1
-                        else:
-                            print(f"  ⚠ Jev defect triage unavailable: {_def.get('error')}", flush=True)
-                        _rep = _defect_repair_wanted(_def, None)
-                        if _rep and _repair_holdout(_rep):
-                            _jev_repair_holdout = True
-                            results['jev_repair_holdout'] += 1
-                            print(f"  ⊘ Jev {_rep[0]} defect ({_rep[1]:.2f}) — held out of "
-                                  f"repair (control)", flush=True)
-                        elif _rep:
-                            _dom, _dp = _rep
-                            _err = (f"DOMINANT DEFECT {_dom} (judge probability {_dp:.2f}): "
-                                    + _DEFECT_REPAIR_BRIEF.get(_dom, 'fix the named defect')
-                                    + '. Fix only that.')
-                            _fixed = _repair_thesis_field(thesis_data, _err, instrument,
-                                                         api_key=self.api_key)
-                            if _fixed and not _validate_thesis(_fixed):
-                                thesis_data = _fixed
-                                _jev_defect_repaired = True
-                                results['jev_defect_repaired'] += 1
-                                strategy_family = thesis_data.get('strategy_family', strategy_family)
-                                rationale = thesis_data.get('rationale', rationale)
-                                entry_cond = thesis_data.get('entry_condition', '')
-                                filter_cond = thesis_data.get('filter_condition', '')
-                                exit_cond = thesis_data.get('exit_condition', '')
-                                param_hints = thesis_data.get('param_hints', {})
-                                print(f"  ✎ Jev {_dom} defect ({_dp:.2f}) — repaired thesis once",
-                                      flush=True)
-                            else:
-                                print(f"  ⚠ Jev {_dom} defect ({_dp:.2f}) repair failed", flush=True)
-                        if _jev_cands:
-                            _jev = jev_client.judge_duplicate(
-                                jev_candidates.thesis_text(thesis_data), _jev_cands)
-                            _route, _cid, _p = _jev_dup_route(_jev)
-                            _jev_route, _jev_p, _jev_match = _route, _p, _cid
-                            _record_jev_triage(thesis_data, instrument, _jev, _route, _cid, _p,
-                                               defects=_def)
-                            if not _jev.get('available'):
-                                print(f"  ⚠ Jev triage unavailable, proceeding: {_jev.get('error')}",
-                                      flush=True)
-                            elif _route == 'block':
-                                _diverged = False
-                                if JEV_NOVELTY_REGEN and _novelty_holdout():
-                                    _jev_novelty_holdout = True
-                                    results['jev_novelty_holdout'] += 1
-                                    print(f"  ⊘ Jev near-duplicate of {_cid} (p={_p:.2f}) — "
-                                          f"held out of regeneration (control)", flush=True)
-                                elif JEV_NOVELTY_REGEN:
-                                    _alt = _diverge_thesis(thesis_data, _cid, _p, instrument,
-                                                           api_key=self.api_key)
-                                    _alt_err = (_validate_thesis(_alt)
-                                                if isinstance(_alt, dict) else 'no reply')
-                                    if _alt and not _alt_err:
-                                        thesis_data = _alt
-                                        results['jev_regenerated'] += 1
-                                        # code_prompt is built from these locals further
-                                        # down, so a diverged thesis MUST refresh them.
-                                        strategy_family = thesis_data.get('strategy_family', strategy_family)
-                                        rationale = thesis_data.get('rationale', rationale)
-                                        entry_cond = thesis_data.get('entry_condition', '')
-                                        filter_cond = thesis_data.get('filter_condition', '')
-                                        exit_cond = thesis_data.get('exit_condition', '')
-                                        param_hints = thesis_data.get('param_hints', {})
-                                        _diverged = True
-                                        _jev_regenerated = True
-                                        print(f"  ↻ Jev near-duplicate of {_cid} (p={_p:.2f}) — "
-                                              f"regenerated a different mechanism", flush=True)
-                                    else:
-                                        print(f"  ⚠ Jev novelty regeneration failed for {_cid} "
-                                              f"(p={_p:.2f}): {_alt_err}", flush=True)
-                                if not _diverged:
-                                    if jev_client.JEV_TRIAGE_MODE == 'enforce':
-                                        print(f"  ✗ Jev near-duplicate of {_cid} (p={_p:.2f})", flush=True)
-                                        results['near_dup_rejected'] += 1
-                                        time.sleep(self.min_delay)
-                                        continue
-                                    print(f"  ⚠ Jev near-duplicate of {_cid} (p={_p:.2f}) — shadow, NOT blocked",
-                                          flush=True)
-                                    results['jev_shadow_near_dup'] += 1
-                            elif _route == 'review':
-                                print(f"  ⚠ Jev near-duplicate review band: {_cid} (p={_p:.2f})",
-                                      flush=True)
-                                results['jev_review_flagged'] += 1
 
                     # Step B: Generate code via OpenRouter
                     print(f"  Step B: Generating code (OpenRouter)...", flush=True)
@@ -8404,14 +7860,6 @@ MANDATORY FIX:
                 # Step 7: Save candidate
                 json_path = self._save_candidate(candidate, iteration)
                 print(f"  Saved to: {json_path}")
-                # Link the Jev decision (or its absence) to this strategy_id, so
-                # re-rolled vs untouched cohorts can be scored separately later.
-                # Skip when JEV_ENABLED=0 to avoid appending null-filled rows forever.
-                if jev_client.JEV_ENABLED:
-                    _record_jev_outcome(candidate.get('strategy_id', ''), instrument,
-                                        thesis_data, _jev_route, _jev_p, _jev_match,
-                                        _jev_regenerated, _def, _jev_defect_repaired,
-                                        _jev_repair_holdout, _jev_novelty_holdout)
 
                 # Step 8: Validate — hybrid: dispatch a share to ds81 worker and
                 # keep processing the loop here; drain completed futures below.
@@ -8522,14 +7970,6 @@ MANDATORY FIX:
         print(f"  Failed:         {len(results['failed'])}")
         print(f"  Self-critiqued: {results['critiqued_out']}  (design-gated pre-codegen)")
         print(f"  Struct-rejected:{results['fingerprint_rejected']}  (contradicted measured structure)")
-        print(f"  Jev near-dup:   {results['near_dup_rejected']} blocked | "
-              f"{results['jev_shadow_near_dup']} shadow-would-block | "
-              f"{results['jev_review_flagged']} review-band (mode={jev_client.JEV_TRIAGE_MODE})")
-        print(f"  Jev defects:    {results['jev_defect_flagged']} theses with a named dominant defect (shadow)")
-        print(f"  Jev novelty:    {results['jev_regenerated']} theses re-rolled to a different mechanism")
-        print(f"  Jev repair:     {results['jev_defect_repaired']} theses repaired on a named defect")
-        print(f"  Jev repair ctrl:{results['jev_repair_holdout']} flagged theses held out unrepaired (control)")
-        print(f"  Jev regen ctrl: {results['jev_novelty_holdout']} near-dups held out of regeneration (control)")
         print(f"  Guarded:        {results['guarded']}  (deterministic pre-validation skips: bleed / pair-no-instrument2)")
         print(f"  Errors:         {results['errors']}")
         # The gate that actually READ the code. Booked as `errors` until
@@ -8625,7 +8065,6 @@ def main():
               flush=True)
 
     # Chain-head A/B: swap the head of one model chain for this batch (AB_TEST_CHAIN).
-    _ab_novelty_arm()      # no-op unless AB_TEST_NOVELTY_AVOID=1 (sets _AB_STATE itself)
     _ab_thesis_quality_arm()   # no-op unless AB_TEST_THESIS_QUALITY=1
     _ab_arm = _ab_chain_arm()
     if _ab_arm is not None:

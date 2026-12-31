@@ -884,8 +884,7 @@ class TestMechanismClassifierEvent:
 class TestABFreezeGuard:
     def _clear_ab(self, monkeypatch):
         for k in ('AB_TEST_CHAIN', 'AB_ARM_CONTROL', 'AB_ARM_CHALLENGER',
-                  'AB_TEST_NOVELTY_AVOID', 'AB_TEST_THESIS_QUALITY',
-                  'AB_TEST_FINGERPRINT'):
+                  'AB_TEST_THESIS_QUALITY', 'AB_TEST_FINGERPRINT'):
             monkeypatch.delenv(k, raising=False)
 
     def test_active_ab_flags_ignores_falsey_refused_and_mutually_conflicting_combos(self, monkeypatch):
@@ -899,17 +898,15 @@ class TestABFreezeGuard:
         assert mr.active_ab_flags() == []
 
         # Mutually-conflicting refused combos (auto_research refuses BOTH arms)
-        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
-        assert mr.active_ab_flags() == []  # chain missing arms + novelty refuses chain
         monkeypatch.setenv('AB_TEST_CHAIN', 'false')
         monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
         assert mr.active_ab_flags() == []
 
-        # AB_TEST_CHAIN=0 does NOT block novelty/thesis-quality (matches != '0')
+        # AB_TEST_CHAIN=0 does NOT block thesis-quality (matches != '0')
         self._clear_ab(monkeypatch)
         monkeypatch.setenv('AB_TEST_CHAIN', '0')
-        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
-        assert mr.active_ab_flags() == ['AB_TEST_NOVELTY_AVOID=1']
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        assert mr.active_ab_flags() == ['AB_TEST_THESIS_QUALITY=1']
 
         # Valid chain with both arms freezes
         self._clear_ab(monkeypatch)
@@ -920,8 +917,8 @@ class TestABFreezeGuard:
 
         # Individual A/B flags and ab_state dedup
         self._clear_ab(monkeypatch)
-        monkeypatch.setenv('AB_TEST_NOVELTY_AVOID', '1')
-        assert mr.active_ab_flags({'chain': 'novelty-avoid'}) == ['AB_STATE(novelty-avoid)']
+        monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
+        assert mr.active_ab_flags({'chain': 'thesis-quality'}) == ['AB_STATE(thesis-quality)']
         self._clear_ab(monkeypatch)
         monkeypatch.setenv('AB_TEST_FINGERPRINT', '1')
         assert mr.active_ab_flags() == ['AB_TEST_FINGERPRINT=1']
@@ -984,13 +981,11 @@ class TestMetaReviewHardening:
         for var in (
             'ROLE_PROPOSAL', 'CLEAN_ERA_START',
             'STEER_FAMILIES_PATH', 'SATURATION_PATH', 'SATURATION_WINDOW_DAYS',
-            'JEV_CATEGORY_MAX', 'JEV_CATEGORY_LOG',
         ):
             monkeypatch.delenv(var, raising=False)
         for attr in (
             'ROLE_PROPOSAL_ENABLED', 'CLEAN_ERA_START',
             'STEER_FAMILIES_PATH', 'SATURATION_PATH', 'SATURATION_WINDOW_DAYS',
-            'JEV_CATEGORY_MAX', 'JEV_CATEGORY_LOG',
             'OPENROUTER_API_KEY', 'BYTEPLUS_BASE', 'BYTEPLUS_KEY',
             'ALIBABA_BASE', 'ALIBABA_KEY', 'DEEPSEEK_BASE', 'DEEPSEEK_KEY',
             'NINEROUTER_BASE', 'NINEROUTER_KEY',

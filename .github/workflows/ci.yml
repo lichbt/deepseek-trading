@@ -76,7 +76,6 @@ jobs:
             tests/test_token_budget.py \
             tests/test_ab_chain_head.py \
             tests/test_ab_ratio.py \
-            tests/test_jev_triage.py \
             tests/test_batch_schedule.py \
             tests/test_steering.py \
             tests/test_steer_families.py \

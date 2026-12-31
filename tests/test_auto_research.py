@@ -2560,7 +2560,7 @@ class TestThesisQualityAB:
     def test_arm_alternates_control_challenger_and_writes_ledger(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ar, '_AB_DIR', tmp_path / '.ab_test')
         monkeypatch.setenv('AB_TEST_THESIS_QUALITY', '1')
-        for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT', 'AB_TEST_NOVELTY_AVOID'):
+        for other in ('AB_TEST_CHAIN', 'AB_TEST_FINGERPRINT'):
             monkeypatch.delenv(other, raising=False)
         old_state = dict(ar._AB_STATE)
         old_seed = ar._AB_PAIR_SEED
