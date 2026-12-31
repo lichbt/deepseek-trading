@@ -98,6 +98,49 @@ if [ "$LIVE_RELOAD" = "0" ]; then
 fi
 
 if [ -n "$DB" ]; then
+  # Record exact sleeve additions/removals BEFORE replacing pipeline.db so the
+  # prop book equity page can mark and measure every composition change.
+  python3 - "$DATA/pipeline.db" "$DB" "$DATA/book_changelog.json" "$REASON" <<'PY' || true
+import json, os, sqlite3, sys
+from datetime import datetime, timezone
+
+old_db, new_db, out_path, reason = sys.argv[1:5]
+def _sids(path):
+    if not os.path.exists(path):
+        return []
+    con = sqlite3.connect(path)
+    try:
+        return sorted(r[0] for r in con.execute(
+            "SELECT id FROM strategies WHERE status='paper_trading'"))
+    finally:
+        con.close()
+
+old_sids = set(_sids(old_db))
+new_sids = set(_sids(new_db))
+added = sorted(new_sids - old_sids)
+removed = sorted(old_sids - new_sids)
+if added or removed:
+    now = datetime.now(timezone.utc)
+    try:
+        entries = json.load(open(out_path))
+        if not isinstance(entries, list):
+            entries = []
+    except Exception:
+        entries = []
+    entries.append({
+        "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "date": now.strftime("%Y-%m-%d"),
+        "added": added,
+        "removed": removed,
+        "book_before": len(old_sids),
+        "book_after": len(new_sids),
+        "reason": reason,
+    })
+    tmp = out_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(entries, f, indent=2)
+    os.replace(tmp, out_path)
+PY
   cp "$DATA/pipeline.db" "$DATA/pipeline.db.prev"
   install -m 644 -o btl -g btl "$DB" "$DATA/pipeline.db"
   if [ -f "$DATA/portfolio_state.json" ]; then

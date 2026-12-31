@@ -53,10 +53,17 @@ def fetch(client, since_ms, with_positions=False, strict=False):
         end = min(start + WINDOW_DAYS * DAY_MS, now_ms)
         try:
             for o in client.get_orders(start, end):
-                if o['client_order_id']:
-                    owner[o['order_id']] = o['client_order_id']
-                    if o.get('position_id'):
-                        pos_owner[o['position_id']] = o['client_order_id']
+                cid = o['client_order_id']
+                if cid:
+                    owner[o['order_id']] = cid
+                    pid = o.get('position_id')
+                    if pid:
+                        # Entry orders carry `fix_<sleeve>`; close/SL orders can
+                        # carry a broker-assigned numeric clientOrderId. Never let
+                        # a non-fix_ order overwrite an existing fix_ stamp.
+                        prev = pos_owner.get(pid)
+                        if str(cid).startswith('fix_') or not (prev and str(prev).startswith('fix_')):
+                            pos_owner[pid] = cid
             chunk, more = client.get_deals(start, end)
         except Exception as exc:      # one bad window must not kill the whole report
             print('  window %s..%s FAILED: %s' % (start, end, exc), file=sys.stderr)
@@ -131,8 +138,12 @@ def main():
     for d in deals:
         if not d['closed']:
             continue
-        cid = pos_owner.get(d.get('position_id')) or owner.get(d['order_id'])
-        if cid and cid.startswith('fix_'):
+        cid = None
+        for cand in (pos_owner.get(d.get('position_id')), owner.get(d['order_id'])):
+            if cand and str(cand).startswith('fix_'):
+                cid = str(cand)
+                break
+        if cid:
             key = 'sleeve ' + cid[4:]
         else:
             sym = names.get(d['symbol_id'], d['symbol_id'])

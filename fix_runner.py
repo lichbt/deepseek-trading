@@ -121,6 +121,9 @@ RECEIPT_FILE  = os.path.join(_STATE_DIR, 'last_pass.json')
 EQUITY_TRIGGER = os.path.join(_STATE_DIR, 'equity_now')
 EQUITY_PAGE    = os.path.join(_STATE_DIR, 'book_equity.html')
 EQUITY_BACKTEST = os.path.join(_STATE_DIR, 'book_backtest.json')
+EQUITY_CHANGELOG = os.path.join(_STATE_DIR, 'book_changelog.json')
+EQUITY_DEPLOY_LOG = os.path.join(_STATE_DIR, 'deploy_book_local.log')
+EQUITY_GUARD_STATE = os.path.join(_STATE_DIR, 'prop_guard_state_ctrader.json')
 TRIGGER_POLL  = int(os.getenv('TRIGGER_POLL', '60'))
 # Seconds between startup adapter-build attempts. See build_live_adapters_retrying:
 # the old behaviour (raise on the first failed handshake) let one 20s cTrader auth
@@ -2199,17 +2202,23 @@ def refresh_equity_page():
         print('  [equity] skipped — page needs the cTrader deal history', flush=True)
         return None
     from ctrader_client import get_client
-    from book_equity_page import write_from_client, load_backtest
+    from book_equity_page import (
+        write_from_client, load_backtest, load_book_changes, load_guard_state,
+    )
     model = write_from_client(
         get_client(), EQUITY_PAGE,
         db=os.path.join(_STATE_DIR, 'pipeline.db'),
-        backtest=load_backtest(EQUITY_BACKTEST))
+        backtest=load_backtest(EQUITY_BACKTEST),
+        changes=load_book_changes(EQUITY_CHANGELOG, EQUITY_DEPLOY_LOG),
+        guard_state=load_guard_state(EQUITY_GUARD_STATE),
+    )
     attributed = [x for x in model['series'] if x['attributed']]
     current = sum(1 for x in attributed if x.get('book'))
-    print('  [equity] wrote %s — %d current sleeves (+%d closed, +%d unattributed), '
-          'net %+.2f, %+.2f%%'
+    print('  [equity] wrote %s — %d active (+%d removed, +%d unattr), '
+          'actual %+.2f (current %+.2f, removed %+.2f), %+.2f%%'
           % (EQUITY_PAGE, current, len(attributed) - current,
              len(model['series']) - len(attributed), model['total'],
+             model.get('current_book_pnl', 0.0), model.get('removed_pnl', 0.0),
              100.0 * model['return']), flush=True)
     return model
 
