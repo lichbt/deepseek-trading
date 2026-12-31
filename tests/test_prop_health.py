@@ -460,6 +460,13 @@ def test_order_rejects_trading_disabled_fails_immediately():
     assert c.status == ph.FAIL
     assert 'CN50_USD' in c.detail and 'TRADING_DISABLED' in c.detail
 
+    retired = (
+        log
+        + 'reloaded 34 cTrader-tradeable sleeves; skipped 0:\n'
+        + '  [defer] cn50usd_auto_20261224_193030_i22 no longer in the book — intent dropped\n'
+    )
+    assert ph.check_order_rejects(retired)[0].status == ph.OK
+
 
 def test_order_rejects_transient_single_warns_and_drain_clears():
     one = '  [ctrader] DE30_EUR order REJECTED: MARKET_CLOSED Market is closed\n'

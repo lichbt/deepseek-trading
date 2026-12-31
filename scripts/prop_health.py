@@ -452,7 +452,11 @@ def parse_order_rejects(log):
             continue
         m = _RE_DEFER_DROP.search(line)
         if m:
-            defer_fails.pop(m.group(1), None)
+            dropped = defer_fails.pop(m.group(1), None)
+            if dropped and 'no longer in the book' in line:
+                # A retired sleeve's pre-reload broker rejects must not keep
+                # paging after the sleeve leaves the book.
+                order_rejects.pop(dropped['inst'], None)
             continue
         m = _RE_ORDER_REJECT.search(line)
         if m:
