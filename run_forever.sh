@@ -30,8 +30,8 @@ MAX_ITER=31   # RESTORED to 31 on 2026-08-27; it was cut to 20 on 2026-07-24
 # pre-generated thesis ideas get backtested (the thesis batch is one fixed LLM
 # call upfront; stopping at the first pass threw the rest of the batch away).
 TARGET="$MAX_ITER"
-SLEEP_BETWEEN=30
-GATE_SLEEP=600   # how long to wait before re-checking a budget/window hold
+SLEEP_BETWEEN="${SLEEP_BETWEEN:-30}"
+GATE_SLEEP="${GATE_SLEEP:-600}"   # how long to wait before re-checking a budget/window hold
 # Watchdog thresholds. A batch is killed only when it HANGS — detected as the
 # log file going silent for STALE_LIMIT seconds. A slow-but-progressing batch
 # keeps writing the log and is left to finish (so it can send its report); a
@@ -75,13 +75,13 @@ cap_launchd_logs() {
     fi
 }
 
-# Load env vars and ensure full PATH
-source ~/.zshrc 2>/dev/null
-export PATH="/Users/lich/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# Load env vars and ensure full PATH (preserve caller PATH precedence, e.g. systemd Environment=PATH)
+source ~/.zshrc 2>/dev/null || true
 # Ensure keychain-accessible env vars are set (required for claude CLI auth)
-export USER="${USER:-lich}"
-export LOGNAME="${LOGNAME:-lich}"
+export USER="${USER:-$(whoami 2>/dev/null || echo lich)}"
+export LOGNAME="${LOGNAME:-$USER}"
 export HOME="${HOME:-/Users/lich}"
+export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 # Data-driven generation (fingerprint + exploit slots) is ON by default as of
 # 2026-06-18 — the DRIVEN-vs-NORMAL A/B graduated DRIVEN, so there is no per-batch
@@ -92,9 +92,92 @@ PIDFILE="$LOG_DIR/run_forever.pid"
 LOCKDIR="$LOG_DIR/run_forever.lock"
 BATCH_PID=""
 WATCHDOG_PID=""
-CAFFEINATE_PID=""
+INHIBIT_PID=""
+LOOP_SLEEP_PID=""
 
 mkdir -p "$LOG_DIR"
+
+# Background sleep + wait so SIGTERM/SIGINT traps fire immediately instead of
+# blocking for up to GATE_SLEEP (600s).
+interruptible_sleep() {
+    sleep "$1" &
+    LOOP_SLEEP_PID=$!
+    wait "$LOOP_SLEEP_PID" 2>/dev/null || true
+    LOOP_SLEEP_PID=""
+}
+
+sleep_inhibit_enabled() {
+    case "$(printf '%s' "${AUTO_RESEARCH_PREVENT_SUSPEND:-1}" | tr '[:upper:]' '[:lower:]')" in
+        0|false|no|off) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+pick_inhibit_python() {
+    if [ -x /usr/bin/python3 ]; then
+        echo "/usr/bin/python3"
+    elif command -v python3 >/dev/null 2>&1; then
+        command -v python3
+    elif [ -x "$PYTHON" ]; then
+        echo "$PYTHON"
+    fi
+}
+
+# Hold a single continuous sleep/suspend inhibitor across the entire active
+# research session (batches AND the SLEEP_BETWEEN gap between them), releasing
+# it only when token_budget.py holds the loop (off-window / budget cap) or
+# when run_forever.sh exits. Tied to $$ so even SIGKILL releases the lock.
+ensure_sleep_inhibit() {
+    sleep_inhibit_enabled || return 0
+    if [ -n "$INHIBIT_PID" ] && pid_alive "$INHIBIT_PID"; then
+        return 0
+    fi
+    INHIBIT_PID=""
+    if command -v caffeinate >/dev/null 2>&1; then
+        caffeinate -i -w "$$" >/dev/null 2>&1 &
+        INHIBIT_PID=$!
+    elif command -v systemd-inhibit >/dev/null 2>&1; then
+        local inhibit_py
+        inhibit_py=$(pick_inhibit_python)
+        if [ -n "$inhibit_py" ] && [ -f "$PROJECT_DIR/sleep_inhibit.py" ]; then
+            systemd-inhibit --what=idle:sleep --who="auto-research" \
+                --why="Auto-research running (PID $$)" --mode=block \
+                "$inhibit_py" "$PROJECT_DIR/sleep_inhibit.py" \
+                --hold --watch-pid "$$" --who "auto-research" \
+                --why "Auto-research running (PID $$)" \
+                >/dev/null 2>&1 &
+            INHIBIT_PID=$!
+        else
+            systemd-inhibit --what=idle:sleep --who="auto-research" \
+                --why="Auto-research running (PID $$)" --mode=block \
+                tail --pid="$$" -f /dev/null >/dev/null 2>&1 &
+            INHIBIT_PID=$!
+        fi
+    elif [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -f "$PROJECT_DIR/sleep_inhibit.py" ]; then
+        local inhibit_py
+        inhibit_py=$(pick_inhibit_python)
+        if [ -n "$inhibit_py" ]; then
+            "$inhibit_py" "$PROJECT_DIR/sleep_inhibit.py" \
+                --hold --watch-pid "$$" --who "auto-research" \
+                --why "Auto-research running (PID $$)" \
+                >/dev/null 2>&1 &
+            INHIBIT_PID=$!
+        fi
+    fi
+    if [ -n "$INHIBIT_PID" ]; then
+        echo "[$(date)] Sleep inhibit acquired (PID $INHIBIT_PID)"
+    fi
+}
+
+stop_sleep_inhibit() {
+    if [ -n "$INHIBIT_PID" ]; then
+        local old_pid="$INHIBIT_PID"
+        kill_pid_tree "$old_pid"
+        wait "$old_pid" 2>/dev/null || true
+        INHIBIT_PID=""
+        echo "[$(date)] Sleep inhibit released (PID $old_pid)"
+    fi
+}
 
 collect_descendants() {
     local parent="$1"
@@ -240,8 +323,12 @@ acquire_lock() {
 }
 
 cleanup_on_exit() {
-    # Stop active watchdog/batch/caffeinate BEFORE releasing the lock so a
+    # Stop active watchdog/batch/inhibitor/sleep BEFORE releasing the lock so a
     # restarted supervisor can never run concurrently with a surviving batch.
+    if [ -n "$LOOP_SLEEP_PID" ]; then
+        kill "$LOOP_SLEEP_PID" 2>/dev/null || true
+        LOOP_SLEEP_PID=""
+    fi
     if [ -n "$WATCHDOG_PID" ]; then
         kill_pid_tree "$WATCHDOG_PID"
         WATCHDOG_PID=""
@@ -250,10 +337,7 @@ cleanup_on_exit() {
         kill_pid_tree "$BATCH_PID"
         BATCH_PID=""
     fi
-    if [ -n "$CAFFEINATE_PID" ]; then
-        kill "$CAFFEINATE_PID" 2>/dev/null || true
-        CAFFEINATE_PID=""
-    fi
+    stop_sleep_inhibit
     if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
         rm -rf "$LOCKDIR"
     fi
@@ -295,32 +379,36 @@ while true; do
         GATE=$("$PYTHON" "$PROJECT_DIR/scripts/token_budget.py" 2>&1)
         GATE_RC=$?
         if [ "$GATE_RC" -eq 1 ]; then
+            stop_sleep_inhibit
             echo "[$(date)] $GATE — holding ${GATE_SLEEP}s" >&2
-            sleep "$GATE_SLEEP"
+            interruptible_sleep "$GATE_SLEEP"
             continue
         fi
         echo "[$(date)] budget $GATE"
     fi
+
+    # Keep the machine awake continuously while the research window is open —
+    # including across the SLEEP_BETWEEN gap between consecutive batches — and
+    # only release when token_budget.py holds (above) or on exit.
+    ensure_sleep_inhibit
 
     TIMESTAMP=$(date +%Y%m%d_%H%M%S)
     LOG_FILE="$LOG_DIR/forever_${TIMESTAMP}.log"
 
     echo "[$(date)] Starting batch..." | tee -a "$LOG_FILE"
 
-    # Launch Python directly so $BATCH_PID IS auto_research.py (not tee or
-    # caffeinate), and attach `caffeinate -i -w "$BATCH_PID"` separately. This
-    # avoids reparenting races and collateral tee kills during watchdog cleanup.
+    # Launch Python directly so $BATCH_PID IS auto_research.py (not tee or an
+    # inhibitor wrapper). This avoids reparenting races and collateral tee
+    # kills during watchdog cleanup. Export AUTO_RESEARCH_SLEEP_INHIBITED=1
+    # when our session inhibitor is active so auto_research.py does not spawn
+    # a redundant per-batch inhibitor.
+    AUTO_RESEARCH_SLEEP_INHIBITED="${INHIBIT_PID:+1}" \
     PYTHONUNBUFFERED=1 \
     "$PYTHON" -u "$PROJECT_DIR/auto_research.py" \
         --max-iter "$MAX_ITER" \
         --target "$TARGET" \
         > >(tee -a "$LOG_FILE") 2>&1 &
     BATCH_PID=$!
-    CAFFEINATE_PID=""
-    if command -v caffeinate >/dev/null 2>&1; then
-        caffeinate -i -w "$BATCH_PID" >/dev/null 2>&1 &
-        CAFFEINATE_PID=$!
-    fi
 
     # Watchdog: kill the batch only when it HANGS. A hung batch (stuck network
     # call) stops writing the log; a slow-but-progressing batch keeps writing.
@@ -351,15 +439,10 @@ while true; do
 
     wait "$BATCH_PID" 2>/dev/null || true
     BATCH_PID=""
-    if [ -n "$CAFFEINATE_PID" ]; then
-        kill "$CAFFEINATE_PID" 2>/dev/null || true
-        wait "$CAFFEINATE_PID" 2>/dev/null || true
-        CAFFEINATE_PID=""
-    fi
     kill_pid_tree "$WATCHDOG_PID"
     wait "$WATCHDOG_PID" 2>/dev/null || true
     WATCHDOG_PID=""
 
     echo "[$(date)] Batch done. Sleeping ${SLEEP_BETWEEN}s before next batch..." | tee -a "$LOG_FILE"
-    sleep "$SLEEP_BETWEEN"
+    interruptible_sleep "$SLEEP_BETWEEN"
 done
