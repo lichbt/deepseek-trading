@@ -122,16 +122,19 @@ focus_slot_every: 10           # 1 focus slot per N non-wild iterations (~10% at
 
 avoid_instruments: [XPD_USD, XPT_USD, SOYBN_USD]   # RT cost 0.29%/0.14%/0.09%, 0 wins in 9,995 gens; re-add only with evidence
 
-timeframe_rotation: [D, H4, D, D, H4, D, H4, D, D, H1, D, H4, D, D, H4, D, H4, D, H4]
-# Bounded intraday trial — prime length 19 (7 H4 = 36.8%, 1 H1 = 5.3%, 11 D = 57.9%)
-# so gcd(stride, 19) == 1 across macro/standard/pair (zero modulus aliasing).
-# Effective batch share (only pair/standard/macro read tf_rotation + wild free):
-# ~14.5% H4 (~700/night), ~2.5% H1 (~120/night sentinel), ~83% D.
+timeframe_rotation: [D, H4, D, W, H4, D, H4, D, D, H1, D, H4, D, D, H4, D, H4, D, H4]
+# Bounded multi-TF trial — prime length 19 (7 H4 = 36.8%, 1 H1 = 5.3%,
+# 1 W = 5.3%, 10 D = 52.6%) so gcd(stride, 19) == 1 across macro/standard/pair
+# (zero modulus aliasing). Effective batch share (only pair/standard/macro read
+# tf_rotation + wild free + W re-enables ACADEMIC Long-Term Reversal):
+# ~14.5% H4 (~700/night), ~2.5% H1 (~120/night sentinel), ~2% W (~100/night),
+# ~81% D (~3,700/night).
 # 2026-12-31 bump (from 15% H4 / 5% H1): post-fix day-1 audit (n=4,612) showed
 # H4 non-crypto matching/edging D across IS/WF/HO (36.2% IS, 1.71% WF>=0.5,
 # 0.85% HO>0 vs D 39.9%/1.34%/0.26% on the same 4 slots, +1.8% batch runtime),
-# while non-crypto H1 lagged (19.5% IS, 0/118 HO>0). Bump H4 to hit ~2k evals
-# in 2-3 nights before deciding on fix_runner H4 support; hold H1 as sentinel.
+# while non-crypto H1 lagged (19.5% IS, 0/118 HO>0). Re-add 1 W sentinel to
+# measure post-fix W (0 W gens since 2b4dae4 fixed 2.2x over-scoring) and
+# re-enable Long-Term Reversal (W is already supported in fix_runner.py).
 # Background: 2026-12-30 fixed (1) 252-bar annualization bug in compute_gt_score
 # + eval_stop_net_gt_c and (2) per-bar roll-flat carry overcharge in
 # apply_trading_costs on ROLL_FLAT_SCOPE instruments.
