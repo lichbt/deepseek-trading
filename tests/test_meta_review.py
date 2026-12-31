@@ -769,12 +769,32 @@ class TestSaturation:
         self._seed(1, 'NAS100_USD', 'MACRO', status='passed')
         assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 1
 
-    def test_divisor_is_capped_at_four(self, temp_db):
-        # 30/60 is a 50% pass rate against a ~0.6% base: unbounded that is 32x.
+    def test_divisor_is_capped_at_two(self, temp_db):
+        # 30/60 is a 50% pass rate against a ~0.6% base: unbounded that is 32x,
+        # capped at SATURATION_CAP == 2 so hot buckets/instruments keep half share.
         self._book(background=5000, background_passes=1)
         self._seed(30, 'NAS100_USD', 'MACRO', status='research_failed')
         self._seed(30, 'NAS100_USD', 'MACRO', status='passed')
-        assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 4
+        assert mr.compute_saturation(30)['bucket_divisor']['macro'] == 2
+
+    def test_fragile_passes_are_excluded_from_saturation(self, temp_db):
+        # Regression (2026-12-31): counting passed_but_fragile 1:1 damped
+        # GBP_USD (9/12 fragile) and EUR_USD (5/6 fragile) while their clean
+        # pass rates were at/below book base rate.
+        self._book(background=2000, background_passes=2)
+        self._seed(500, 'GBP_USD', 'STANDARD', status='research_failed')
+        self._seed(9, 'GBP_USD', 'STANDARD', status='passed_but_fragile')
+        self._seed(1, 'GBP_USD', 'STANDARD', status='passed')
+        sat = mr.compute_saturation(30)
+        assert sat['instrument_passes'].get('GBP_USD', 0) == 1
+        assert sat['instrument_divisor']['GBP_USD'] == 1
+        # Live/incubating clean passes still count toward saturation
+        self._seed(500, 'NAS100_USD', 'MACRO', status='research_failed')
+        self._seed(4, 'NAS100_USD', 'MACRO', status='paper_trading')
+        self._seed(2, 'NAS100_USD', 'MACRO', status='incubating')
+        sat2 = mr.compute_saturation(30)
+        assert sat2['instrument_passes']['NAS100_USD'] == 6
+        assert sat2['instrument_divisor']['NAS100_USD'] == 2
 
     def test_dominant_mechanism_raises_the_bucket_divisor(self, temp_db):
         """Phase 2: a bucket whose passes are mostly ONE mechanism inherits it.

@@ -5087,6 +5087,80 @@ def _check_and_repair_param_keys(code: str, param_grid: Optional[dict]) -> tuple
     return (sorted(other_missing), updated)
 
 
+def _prune_unused_param_keys(code: str, param_grid: Optional[dict]) -> tuple:
+    """Drop `param_grid` keys never read by `generate_signals(df, params)`.
+
+    DIRECT_CODEGEN=1 emits an unused dummy grid key in ~9-10% of candidates
+    (e.g. declaring `mid_n` or `vol_n` in `param_grid` while hard-coding the
+    window in `generate_signals`), silently burning 3x grid evaluations on
+    identical copies.
+
+    Conservative by design: only prunes when every reference to the `params`
+    argument inside `generate_signals` is a static string-key access
+    (`params['k']`, `params.get('k', ...)`, or `'k' in params`), and never
+    empties `param_grid`. Returns `(pruned_keys_list, updated_param_grid)`.
+    """
+    if not isinstance(param_grid, dict) or len(param_grid) <= 1 or not code:
+        return ([], param_grid)
+    import ast
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return ([], param_grid)
+    gs_fn = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == 'generate_signals':
+            gs_fn = node
+            break
+    if gs_fn is None or len(gs_fn.args.args) < 2:
+        return ([], param_grid)
+    param_arg = gs_fn.args.args[1].arg
+    used_keys = set()
+    safe_name_ids = set()
+    for node in ast.walk(gs_fn):
+        if (isinstance(node, ast.Subscript)
+                and isinstance(node.ctx, ast.Load)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == param_arg
+                and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)):
+            used_keys.add(node.slice.value)
+            safe_name_ids.add(id(node.value))
+        elif (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'get'
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == param_arg
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            used_keys.add(node.args[0].value)
+            safe_name_ids.add(id(node.func.value))
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            op = node.ops[0]
+            comp = node.comparators[0]
+            if (isinstance(op, (ast.In, ast.NotIn))
+                    and isinstance(comp, ast.Name)
+                    and comp.id == param_arg
+                    and isinstance(node.left, ast.Constant)
+                    and isinstance(node.left.value, str)):
+                used_keys.add(node.left.value)
+                safe_name_ids.add(id(comp))
+    # Any dynamic reference (params[var], params.items(), helper(params), **params)
+    # disables pruning so we never drop a dynamically read key.
+    for node in ast.walk(gs_fn):
+        if (isinstance(node, ast.Name)
+                and node.id == param_arg
+                and isinstance(node.ctx, ast.Load)
+                and id(node) not in safe_name_ids):
+            return ([], param_grid)
+    unused = [k for k in param_grid if k not in used_keys]
+    if not unused or len(unused) >= len(param_grid):
+        return ([], param_grid)
+    kept = {k: v for k, v in param_grid.items() if k in used_keys}
+    return (unused, kept)
+
+
 def _validate_code(code: str, param_grid: Optional[dict] = None) -> tuple:
     """Validate strategy code before execution. Returns (error_str_or_None, cleaned_code)."""
     if not code or 'generate_signals' not in code:
@@ -7532,6 +7606,14 @@ class AutoResearcher:
                     results['errors'] += 1
                     continue
 
+                # Drop unused param_grid keys before shape/signal checks so
+                # dead keys don't burn 3x grid evaluations or trip max-4/max-200.
+                _unused_pk, _kept_pg = _prune_unused_param_keys(
+                    candidate.get('code', ''), candidate.get('param_grid'))
+                if _unused_pk:
+                    candidate['param_grid'] = _kept_pg
+                    print(f"  ↳ pruned unused param_grid keys: {_unused_pk}", flush=True)
+
                 # REGENERATE ONCE on a grid-shape violation (2026-08-03), mirroring
                 # the fidelity retry above. This was the single most wasteful reject
                 # in the funnel: 479 violations in 54 batches, each destroying a whole
@@ -7560,6 +7642,11 @@ class AutoResearcher:
                     grid_cand = grid_retry.get('candidate') if grid_retry.get('success') else None
                     if grid_cand is not None:
                         _normalize_param_grid(grid_cand)
+                        _unused_g, _kept_g = _prune_unused_param_keys(
+                            grid_cand.get('code', ''), grid_cand.get('param_grid'))
+                        if _unused_g:
+                            grid_cand['param_grid'] = _kept_g
+                            print(f"  ↳ pruned unused param_grid keys: {_unused_g}", flush=True)
                     grid_err2 = (_validate_param_grid_shape(grid_cand.get('param_grid'))
                                  if grid_cand is not None
                                  else 'grid retry produced no candidate')
@@ -7664,6 +7751,11 @@ THESIS (DO NOT CHANGE):
                         if not _normalize_param_grid(candidate):
                             results['errors'] += 1
                             continue
+                        _unused_pk_cv, _kept_pg_cv = _prune_unused_param_keys(
+                            candidate.get('code', ''), candidate.get('param_grid'))
+                        if _unused_pk_cv:
+                            candidate['param_grid'] = _kept_pg_cv
+                            print(f"  ↳ pruned unused param_grid keys: {_unused_pk_cv}", flush=True)
                         grid_err_cv = _validate_param_grid_shape(candidate.get('param_grid'))
                         if grid_err_cv:
                             print(f"  ✗ Retry grid error: {grid_err_cv}")

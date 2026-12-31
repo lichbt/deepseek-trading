@@ -713,3 +713,44 @@ class TestValidateCodeZeroTokenSafetyRewrites:
         err_bad, _ = ar._validate_code(bad, param_grid={'w': [10, 20]})
         assert err_bad is not None and 'mixed "&"' in err_bad
 
+    def test_prune_unused_param_keys_drops_dead_keys_and_preserves_dynamic(self):
+        code_static = (
+            "def generate_signals(df, params):\n"
+            "    w = int(params['z_n'])\n"
+            "    th = float(params.get('entry_th', 1.2))\n"
+            "    return (df['close'].rolling(w).mean() > th).astype(int)\n"
+        )
+        grid = {'z_n': [20, 30], 'entry_th': [1.0, 1.5], 'vol_n': [20, 26, 30]}
+        pruned, kept = ar._prune_unused_param_keys(code_static, grid)
+        assert pruned == ['vol_n']
+        assert kept == {'z_n': [20, 30], 'entry_th': [1.0, 1.5]}
+
+        # Dynamic lookup disables pruning so no key is dropped falsely
+        code_dyn = (
+            "def generate_signals(df, params):\n"
+            "    k = 'vol_n'\n"
+            "    w = int(params[k])\n"
+            "    return (df['close'].rolling(w).mean() > 0).astype(int)\n"
+        )
+        pruned_d, kept_d = ar._prune_unused_param_keys(code_dyn, grid)
+        assert pruned_d == []
+        assert kept_d == grid
+
+        # Passing params to a helper disables pruning
+        code_helper = (
+            "def generate_signals(df, params):\n"
+            "    return _helper(df, params)\n"
+        )
+        pruned_h, kept_h = ar._prune_unused_param_keys(code_helper, grid)
+        assert pruned_h == []
+        assert kept_h == grid
+
+        # Never empties param_grid when zero keys match
+        code_none = (
+            "def generate_signals(df, params):\n"
+            "    return (df['close'] > 0).astype(int)\n"
+        )
+        pruned_n, kept_n = ar._prune_unused_param_keys(code_none, grid)
+        assert pruned_n == []
+        assert kept_n == grid
+
