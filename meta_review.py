@@ -43,15 +43,6 @@ REVIEWER_MD = Path(__file__).parent / 'reviewer.md'
 # calendar archetype) — excludes the ~30k contaminated pre-fix corpus. A date filter,
 # NOT a new DB: the live book + history stay in pipeline.db untouched.
 CLEAN_ERA_START = os.getenv('CLEAN_ERA_START', '2026-06-30')
-# Jev category triage, shadow only (2026-10-XX). `gate_counts` gives one label
-# per failed strategy and conflates a broken generator with a never-firing
-# signal and a dead mechanism. Jev scores four atomic modes independently; the
-# combination (argmax) happens in code, and nothing in the report changes until
-# the log below has been calibrated against refine_codes' MECHANICAL/VERDICT
-# partition. Opt-in via JEV_ENABLED, best-effort always.
-JEV_CATEGORY_MAX = int(os.getenv('JEV_CATEGORY_MAX', '40'))
-JEV_CATEGORY_LOG = os.getenv(
-    'JEV_CATEGORY_LOG', str(REPO / '.auto-research-logs' / 'jev_categories.jsonl'))
 
 _VALID_AB_CHAINS = frozenset(('thesis', 'codegen', 'critique'))
 _ROLE_MODELS_DEFAULT = (
@@ -65,7 +56,7 @@ def active_ab_flags(ab_state: Optional[Dict[str, Any]] = None) -> List[str]:
 
     Single source of truth shared by auto_research.py and meta_review.py.
     Mirrors auto_research.py's acceptance and mutual-exclusion refusal rules
-    (_ab_chain_arm, _ab_novelty_arm, _ab_thesis_quality_arm, AB_TEST_FINGERPRINT)
+    (_ab_chain_arm, _ab_thesis_quality_arm, AB_TEST_FINGERPRINT)
     so a disabled, invalid, or mutually-refused A/B config can never freeze
     meta-review and saturation updates.
     """
@@ -83,8 +74,6 @@ def active_ab_flags(ab_state: Optional[Dict[str, Any]] = None) -> List[str]:
     if not ab_state:
         chain_raw = os.environ.get('AB_TEST_CHAIN', '').strip().lower()
         chain_set = bool(chain_raw) and chain_raw != '0'
-        novelty_raw = os.environ.get('AB_TEST_NOVELTY_AVOID', '').strip()
-        novelty_set = bool(novelty_raw) and novelty_raw != '0'
         tq_on = os.environ.get('AB_TEST_THESIS_QUALITY', '').strip() == '1'
 
         if (chain_raw in _VALID_AB_CHAINS
@@ -92,9 +81,7 @@ def active_ab_flags(ab_state: Optional[Dict[str, Any]] = None) -> List[str]:
                 and os.environ.get('AB_ARM_CONTROL', '').strip()
                 and os.environ.get('AB_ARM_CHALLENGER', '').strip()):
             reasons.append(f'AB_TEST_CHAIN={chain_raw}')
-        if novelty_raw == '1' and not chain_set and not fp_set:
-            reasons.append('AB_TEST_NOVELTY_AVOID=1')
-        if tq_on and not chain_set and not fp_set and not novelty_set:
+        if tq_on and not chain_set and not fp_set:
             reasons.append('AB_TEST_THESIS_QUALITY=1')
     return reasons
 
@@ -108,7 +95,7 @@ def _load_cli_env() -> None:
     global ROLE_MODELS, ROLE_MODEL, ROLE_PROPOSAL_ENABLED
     global STEER_FAMILIES_PATH, SATURATION_PATH, SATURATION_WINDOW_DAYS
     global META_REVIEW_COOLDOWN_MINUTES, META_REVIEW_STAMP_PATH, META_REVIEW_LLM
-    global CLEAN_ERA_START, JEV_CATEGORY_MAX, JEV_CATEGORY_LOG
+    global CLEAN_ERA_START
     try:
         from env_loader import load_env
         load_env(REPO / '.env')
@@ -125,9 +112,6 @@ def _load_cli_env() -> None:
     META_REVIEW_LLM = os.getenv('META_REVIEW_LLM', '1').strip().lower() not in (
         '0', 'false', 'no', 'off')
     CLEAN_ERA_START = os.getenv('CLEAN_ERA_START', '2026-06-30')
-    JEV_CATEGORY_MAX = int(os.getenv('JEV_CATEGORY_MAX', '40'))
-    JEV_CATEGORY_LOG = os.getenv(
-        'JEV_CATEGORY_LOG', str(REPO / '.auto-research-logs' / 'jev_categories.jsonl'))
     ROLE_PROPOSAL_ENABLED = os.getenv('ROLE_PROPOSAL', '1') != '0'
     OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
     BYTEPLUS_BASE = os.getenv('BYTEPLUS_BASE_URL', '')
@@ -144,161 +128,6 @@ def _load_cli_env() -> None:
     META_MODEL_FALLBACK = META_MODELS[1] if len(META_MODELS) > 1 else META_MODELS[0]
     ROLE_MODELS = _chain('ROLE_MODELS', _ROLE_MODELS_DEFAULT)
     ROLE_MODEL = ROLE_MODELS[0]
-
-
-def _conversion_trend(days: int = 14) -> List[Dict]:
-    """Daily proposed/passed counts for the last `days` days.
-
-    `mined_out` asks whether conversion is declining across successive batches,
-    which cannot be answered from one batch's gate_counts. Cheap read of the
-    same pipeline.db the loop writes; fail-soft to [].
-    """
-    marks = "'passed','passed_but_fragile','paper_trading','incubating'"
-    try:
-        with sqlite3.connect(str(DB_PATH)) as conn:
-            rows = conn.execute(
-                "SELECT substr(created_at,1,10) d, count(*), "
-                f"sum(CASE WHEN status IN ({marks}) THEN 1 ELSE 0 END) "
-                "FROM strategies WHERE created_at >= date('now', ?) "
-                "GROUP BY d ORDER BY d",
-                (f'-{int(days)} day',)).fetchall()
-        return [{'day': d, 'proposed': n, 'passed': p or 0} for d, n, p in rows]
-    except Exception:
-        return []
-
-
-def record_jev_failure_modes(results: List[Dict]) -> int:
-    """Shadow-log ONE batch-level Jev verdict for this meta-review. No output
-    change, no directives. Returns rows written (0 when disabled or no failures).
-
-    Batch-level, not per-strategy: the questions are about the generator and the
-    batch (reject rate, scoreable sample, conversion trend), so asking them once
-    per failed row would answer a different question than the one the spec asks.
-    """
-    try:
-        import jev_client
-        if not jev_client.JEV_ENABLED:
-            return 0
-    except Exception:
-        return 0
-    failed = [r for r in results
-              if 'fail' in (r.get('final_status') or '').lower()]
-    if not failed:
-        return 0
-
-    def _avg(key):
-        vals = [r[key] for r in failed
-                if isinstance(r.get(key), (int, float)) and math.isfinite(r[key])]
-        return round(sum(vals) / len(vals), 4) if vals else None
-
-    gate_counts = Counter(_classify_gate(r.get('final_status') or '') for r in failed)
-    ctx = {
-        'batch_size': len(results),
-        'failed': len(failed),
-        'passed': len(results) - len(failed),
-        'reject_rate': round(len(failed) / max(len(results), 1), 3),
-        'gate_counts': dict(gate_counts),
-        'failed_avg_is': _avg('is_gt_score'),
-        'failed_avg_wf': _avg('walk_forward_gt_score'),
-        'sample_statuses': [r.get('final_status') for r in failed[:5]],
-        'conversion_trend': _conversion_trend(14),
-        'jev_recent': _jev_recent_stats(200),
-    }
-    try:
-        jm = jev_client.judge_failure_modes(ctx)
-        os.makedirs(os.path.dirname(JEV_CATEGORY_LOG), exist_ok=True)
-        with open(JEV_CATEGORY_LOG, 'a') as fh:
-            fh.write(json.dumps({
-                'at': datetime.now(timezone.utc).isoformat(),
-                'available': jm.get('available'),
-                'error': jm.get('error'),
-                'context': ctx,
-                'probs': jm.get('probs'),
-                'combined': jm.get('combined'),
-                'recommended_action': jm.get('recommended_action'),
-            }) + '\n')
-        return 1
-    except Exception as e:
-        print(f'  (jev category log skipped: {e})')
-        return 0
-
-def _jev_recent_stats(limit: int = 200) -> Dict[str, Any]:
-    """Recent shadow-log rollup: {n, routes, defects}. Cold log -> n=0.
-
-    Shared by the directive evidence block and the batch question context, so the
-    batch judge can weigh `generator_broken` against `mined_out` with the same
-    near-dup / defect evidence a human reviewer reads.
-    """
-    log_path = os.getenv('JEV_TRIAGE_LOG') or str(
-        REPO / '.auto-research-logs' / 'jev_triage.jsonl')
-    rows = []
-    try:
-        with open(log_path) as fh:
-            for line in fh:
-                try:
-                    rows.append(json.loads(line))
-                except Exception:
-                    pass
-    except OSError:
-        return {'n': 0, 'routes': {}, 'defects': {}, 'models': {}}
-    rows = rows[-limit:]
-    return {
-        'n': len(rows),
-        'routes': dict(Counter(r.get('route') for r in rows)),
-        'defects': dict(Counter(r.get('dominant_defect') for r in rows
-                                if r.get('dominant_defect'))),
-        'models': dict(Counter(r.get('thesis_model') for r in rows
-                               if r.get('thesis_model'))),
-    }
-
-
-def _jev_signal_block(limit: int = 200) -> str:
-    """Compact Jev evidence for the directive prompt. '' when Jev is off or cold.
-
-    Shadow-only so far: these are probabilities and route counts, NOT orders. The
-    directive LLM sees them as evidence of what the generator keeps getting wrong
-    (defect mix) and how much it recycles (near-dup routes), which is the same
-    signal a human reviewer would use. Read from the logs, so nothing new is
-    stored and a missing log just yields ''.
-    """
-    try:
-        import jev_client
-        if not jev_client.JEV_ENABLED:
-            return ''
-    except Exception:
-        return ''
-    stats = _jev_recent_stats(limit)
-    if not stats['n']:
-        return ''
-    dom = Counter(stats['defects'])
-    routes = Counter(stats['routes'])
-    n = stats['n']
-    models = stats.get('models') or {}
-    lines = []
-    if models:
-        lines.append("  thesis head mix: " + ", ".join(
-            f"{k}={v}" for k, v in Counter(models).most_common()))
-    lines += [
-        f"  dominant defect mix (n={n} theses): " + ", ".join(
-            f"{k}={v} ({v * 100 // n}%)" for k, v in dom.most_common()),
-        "  near-dup routes: " + ", ".join(
-            f"{k}={routes.get(k, 0)} ({routes.get(k, 0) * 100 // n}%)"
-            for k in ('block', 'review', 'proceed')) + f" of {n}",
-    ]
-    try:
-        with open(JEV_CATEGORY_LOG) as fh:
-            last = None
-            for line in fh:
-                try:
-                    last = json.loads(line)
-                except Exception:
-                    pass
-        if last:
-            lines.append(f"  last batch verdict: {last.get('combined')} "
-                         f"(recommended_action={last.get('recommended_action')})")
-    except OSError:
-        pass
-    return "\n".join(lines)
 
 
 OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
@@ -412,9 +241,6 @@ Recent Stats:
 Gate failure breakdown:
 {gate_breakdown}
 
-Generator defect mix (Jev shadow judge; probabilities and counts, not orders — treat as evidence for what keeps going wrong):
-{jev_signals}
-
 Timeframe breakdown:
 {tf_breakdown}
 
@@ -446,15 +272,14 @@ Scheduler allocation for the NEXT batch (fixed in Python BEFORE the thesis model
 
 Generate 3 new bullet points (under 100 chars each) for research focus. Base them on the OVERALL picture above: push toward families/instruments that survive or near-miss, away from those dying at the IS gate. Coarse direction only.
 
-FOUR HARD RULES for these bullets:
+THREE HARD RULES for these bullets:
 
 1. Do NOT prescribe a TIMEFRAME. Timeframe is chosen in Python by the scheduler BEFORE the thesis model is ever called, from the rotation in steering.md — a directive cannot move it, so timeframe advice is inert to the pipeline and misleading to the humans reading it. Say it in steering.md or not at all. (The same applies to instrument SELECTION: name instruments only as context for a mechanism, never as "generate more X".)
 
 2. Do NOT infer from a difference this window cannot resolve. The bracketed baselines above give the all-time rate and the number of passes this window could even show — where that expected number is below ~1, a '0 passed' is what the base rate predicts and is NOT evidence the timeframe or family is broken. Only claim something has stopped working when the window is large enough to have seen it work.
 
 Advise on MECHANISM and DESIGN — the things a thesis prompt can actually change.
-3. Jev signals are EVIDENCE, not instructions. Base the research DIRECTION on them, but never tell the pipeline to hand-craft strategies, to retire or switch the generator, or to change process -- the only lever here is which mechanism the next theses try.
-4. Do NOT prescribe FAMILY/BUCKET ALLOCATION ("push the MACRO slot", "generate MORE event", "cut pair slots"). Family shares are fixed in Python by steering.md bucket_weights + saturation before the thesis model is called; the Scheduler allocation block above is fixed for the next batch. Advise on MECHANISM and DESIGN inside whatever slot the model is given — never on which family gets more slots."""
+3. Do NOT prescribe FAMILY/BUCKET ALLOCATION ("push the MACRO slot", "generate MORE event", "cut pair slots"). Family shares are fixed in Python by steering.md bucket_weights + saturation before the thesis model is called; the Scheduler allocation block above is fixed for the next batch. Advise on MECHANISM and DESIGN inside whatever slot the model is given — never on which family gets more slots."""
 
 
 # ============================================================================
@@ -1195,7 +1020,6 @@ def _build_llm_prompt(analysis: Dict, current_directive: Optional[str]) -> str:
         family_breakdown=family_breakdown,
         near_miss_themes=near_miss_themes,
         dd_blocked=(analysis.get('dd_blocked') or '  (none)'),
-        jev_signals=(_jev_signal_block() or '  (none)'),
         failed_rationales=failed_rationales,
         measured_features=(_measured_feature_block() or '  (unavailable)'),
         current_directive=current,
@@ -2040,12 +1864,6 @@ def run_meta_review(trigger_threshold: int = 15, force: bool = False) -> str:
     # Wide-window "real edge, blocked only by drawdown" steer (rare/slow to
     # accumulate, so all-history, not the recent window).
     analysis['dd_blocked'] = dd_blocked_families()
-    # Step 2b (shadow): four atomic Jev mode probabilities per failed strategy.
-    # Logged only -- analysis/gate_counts/directives are untouched until the
-    # calibration window closes.
-    _jev_rows = record_jev_failure_modes(results)
-    if _jev_rows:
-        print(f'  Jev category triage (shadow): {_jev_rows} rows -> {JEV_CATEGORY_LOG}')
     print(f'  Pattern analysis: avg_IS={analysis["avg_is"]:.4f} avg_WF={analysis["avg_wf"]:.4f}')
     print(f'  Regime silence: {analysis["regime_silence"]}/{analysis["total"]} | Low IS: {analysis["low_is"]}/{analysis["total"]}')
 
