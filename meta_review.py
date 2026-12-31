@@ -35,6 +35,11 @@ META_REVIEW_STAMP_PATH = Path(
 META_REVIEW_LLM = os.getenv('META_REVIEW_LLM', '1').strip().lower() not in (
     '0', 'false', 'no', 'off')
 _PASSED_STATUSES = ('passed', 'passed_but_fragile', 'paper_trading', 'incubating')
+# Saturation counts clean passes only (2026-12-31 audit): counting
+# `passed_but_fragile` 1:1 damped GBP_USD (9/12 fragile) and EUR_USD (5/6
+# fragile) to /4 on non-deployable fragile passes while their clean pass rates
+# were at/below book base rate.
+_SATURATION_PASSED_STATUSES = ('passed', 'paper_trading', 'incubating')
 PROGRAM_MD = Path(__file__).parent / 'program.md'
 THESIS_MD  = Path(__file__).parent / 'thesis.md'
 REVIEWER_MD = Path(__file__).parent / 'reviewer.md'
@@ -1566,12 +1571,15 @@ SATURATION_ALPHA = 25        # pseudo-count: a 2/2 bucket must not look saturate
 SATURATION_MIN_GEN = 50      # below this many attempts there is no evidence
 SATURATION_MIN_PASSES = 2    # one pass is never a signal
 SATURATION_RATIO_FLOOR = 2.0 # must be >=2x the book's base pass rate
-SATURATION_CAP = 4           # v1 allowed 8x; 4x is the most 7 events can justify
+SATURATION_CAP = 2           # v1 allowed 8x, v2 allowed 4x; /4 taxed clean pass
+                             # yield >40% and created a sticky denominator ratchet
+                             # on damped instruments — /2 preserves diversity while
+                             # keeping hot buckets/instruments at ~half share.
 
 
 def _saturation_divisor(passed: int, generated: int = 0,
                         base_rate: float = 0.0) -> int:
-    """Rate-based damping divisor for one bucket/instrument, 1 (no damping) .. 4.
+    """Rate-based damping divisor for one bucket/instrument, 1 (no damping) .. 2.
 
     `passed`/`generated` are within the window; `base_rate` is the book-wide pass
     rate over the same window. Shrinkage (alpha) keeps small samples honest, and
@@ -1642,7 +1650,7 @@ def compute_saturation(window_days: int = None) -> Dict[str, Any]:
     total_rows = total_passes = 0
     for inst, label, rationale, status in rows:
         total_rows += 1
-        passed = status in _PASSED_STATUSES
+        passed = status in _SATURATION_PASSED_STATUSES
         total_passes += 1 if passed else 0
         bucket = _bucket_of_slot(label)
         mech = _mechanism_of(rationale)

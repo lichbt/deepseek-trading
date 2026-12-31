@@ -103,16 +103,22 @@ rates flatten.
 
 **Automatic saturation damp.** The weights above are also divided at load time by
 `.auto-research-logs/saturation.json`, which `meta_review.write_saturation()`
-rewrites at the end of every batch (skipped during a generation A/B). It counts
-PASSES in the last `SATURATION_WINDOW_DAYS` (default 30) and halves a bucket's /
-instrument's future share for every two: 2 passes → /2, 4 → /4, 6 → /8, floored
-at 1 so the family stays measured and the instrument stays in the rotation.
-Passes therefore count AGAINST future generation share here — the opposite of the
-pass-rate steerer above — because the worry is piling more book into an
-already-represented category (e.g. NAS100 or an interest-rate-style macro thesis).
-Instruments are damped by keeping only 1-in-d of their normal rotation slots and
-handing the rest to the next instrument; they are never dropped. Delete
-`saturation.json` (or empty its divisor maps) to return to the raw weights.
+rewrites at the end of every batch (skipped during a generation A/B). Over the
+rolling `SATURATION_WINDOW_DAYS` (default 30) window, it compares each bucket's,
+mechanism's, and instrument's shrunk clean-pass rate (`status IN ('passed',
+'paper_trading', 'incubating')`, excluding `passed_but_fragile`, with
+`alpha=25` pseudo-count shrinkage, `min_gen=50`, `min_passes=2`) against the
+book-wide base pass rate. Any entity at `>= 2x` the base rate gets damped `/2`
+(capped at `SATURATION_CAP=2`, floored at weight `1` so every family stays
+measured and every instrument stays in the rotation). A bucket performing at or
+above base rate also inherits its dominant mechanism's divisor when a single
+mechanism holds a strict majority (`>50%`, `>=2` passes) of that bucket's
+passes. Passes therefore count AGAINST future generation share here — the
+opposite of the pass-rate steerer above — because the worry is piling more book
+into an already-represented category (e.g. NAS100 or an interest-rate-style
+macro thesis). Instruments are damped via a smooth weighted rotation cycle
+keeping `1/d` share without starving tail symbols. Delete `saturation.json` (or
+empty its divisor maps) to return to the raw weights.
 
 ```yaml
 # ---- edit below this line ----
