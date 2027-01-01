@@ -146,17 +146,17 @@ timeframe_rotation: [D, H4, D, W, H4, D, H4, D, D, H1, D, H4, D, D, H4, D, H4, D
 # apply_trading_costs on ROLL_FLAT_SCOPE instruments.
 
 bucket_weights_mode: baseline  # baseline = saturation divides; target = final weights
-bucket_weights:                # evidence-weighted baseline (2026-12-24 14d audit, n=22,206); every bucket >= 2
-  macro: 6      # 0.37% 14d pass (5/1,345), 57.7% IS / 8.1% WF — keeps 3 slots even when /2 damped
-  pair: 5       # 0.23% 14d pass (6/2,636), 67.2% IS / 17.0% WF
-  gap: 4        # 0.26% 14d pass (5/1,918)
-  standard: 4   # 0.11% 14d pass (3/2,719), 48.2% IS / 5.2% WF
-  asset: 3      # 0.25% 14d pass (4/1,593), trimmed to reduce calendar overlap
-  academic: 3   # 0.04% 14d pass (1/2,554)
-  nnfx: 3       # 0.11% 14d pass (2/1,844), recovering after per-visit vol alternation
-  wild: 3       # 0.07% 14d pass (2/2,941), trimmed while W lookback cap proves out
-  event: 2      # 0.04% 14d pass (1/2,835), 12.5% IS / 0.3% WF — halved while US-only pool proves out
-  calendar: 2   # 0.00% 14d pass (0/1,733), 0.6% WF — halved while wider expiry/rebalance windows prove out
+bucket_weights:                # evidence-weighted baseline (2027-01-01 36d audit, n=64,681 + 8d n=34,394); every bucket >= 2
+  macro: 8      # 0.40% 36d pass (21/5,232), 0.29% 8d (8/2,757), 7.98% 8d WF — keeps 4 slots even when /2 damped
+  pair: 5       # 0.12% 36d pass (13/10,423), 54.6% IS / 3.57% 8d WF — 2nd exogenous-data family
+  standard: 4   # 0.09% 36d pass (8/8,425), 0.13% 8d (6/4,695), 89.3% DB conversion
+  event: 3      # 0.09% 8d pass (2/2,165) after US-only pool fix, 33.3% IS / 2.49% WF
+  gap: 3        # 0.05% 36d pass (3/6,598), 0.07% 8d (3/4,030)
+  wild: 3       # 0.05% 36d pass (4/7,410), kept while post-Dec-30 H4 fix (2.46% WF) proves out
+  academic: 2   # 0.03% 36d pass (2/6,238), 0/3,065 8d — high HO decay (7.4% survival)
+  nnfx: 2       # 0.02% 36d pass (1/5,620; 0/4,535 non-crypto), 0/3,104 8d — trimmed while loop/timeout fix proves out
+  asset: 2      # 0.02% 36d pass (1/4,818), 0/2,746 8d, 33% pre-DB signal-check drop
+  calendar: 2   # 0.00% 36d pass (0/3,894), 0.66% 8d WF, 41% pre-DB drop — floor=2 keeps measurement live
 ```
 
 Each batch reloads this baseline and applies the current rolling-window

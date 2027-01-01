@@ -11,7 +11,7 @@ NNFX MODE: design a lean No Nonsense Forex strategy with TWO mandatory independe
 
 3. OPTIONAL VOLATILITY/STRUCTURE FILTER — only when it does not starve entries: Bollinger-width vs its 60-bar median, realized-volatility vs its 60-bar median, or ATR vs its 60-bar median. Do not require this fourth gate; when omitted or pinned to `none`, set `filter_condition` to `"None — intentionally ungated per slot pin"`.
 
-EXIT — baseline cross or confirmation reversal. The validator owns the ATR stop through `compute_returns_with_stop`; generated code MUST NOT implement ATR/Chandelier trailing-stop state, per-bar position loops, or entry-price tracking.
+EXIT — baseline cross or confirmation reversal PLUS a hard bar-count timeout (e.g. 15–30 bars) so losing trends do not breach the 30% max-DD gate. The validator owns the ATR stop through `compute_returns_with_stop`; generated code MUST NOT implement ATR/Chandelier trailing-stop state or entry-price stop tracking, but ONE causal single-pass loop carrying `(in_pos, bars_held)` for mechanism exit + timeout IS allowed and preferred over `.ffill()`.
 
 Default example: EMA-slope baseline + Fisher confirmation + optional Bollinger-width regime; exit on baseline cross or Fisher reversal. Use no more than 3 tunable parameters for this example.
 

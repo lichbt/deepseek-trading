@@ -3,7 +3,7 @@
 
 ## CONSTRAINT
 
-Cross-market PAIR: trade the SPREAD/RATIO between the instrument and a SECOND tradeable OANDA instrument (e.g. XAU_USD vs XAG_USD, EUR_USD vs EUR_JPY, AUD_USD vs XCU_USD). You MUST set the "instrument2" field to that second instrument's OANDA symbol (INSTRUMENT_UNDERSCORE format, a REAL instrument, never a ratio like ETH_BTC) — the entry/exit reference close_leg2 / the spread. A pair thesis WITHOUT the instrument2 field is DISCARDED. (For a macro FACTOR instead of a pair — DXY, a rate differential — use the macro archetype, not this.)
+Cross-market PAIR: trade the SPREAD/RATIO between the instrument and a SECOND tradeable OANDA instrument (e.g. XAU_USD vs XAG_USD, EUR_USD vs EUR_JPY, AUD_USD vs XCU_USD). You MUST set the "instrument2" field to that second instrument's OANDA symbol (INSTRUMENT_UNDERSCORE format, a REAL instrument, never a ratio like ETH_BTC) — the entry/exit reference close_leg2 / the spread. A pair thesis WITHOUT the instrument2 field is DISCARDED. Use strictly ROLLING spread/ratio/hedge estimates (never full-series mean/std/OLS/quantile, which fail truncation look-ahead) and keep loosest entry thresholds broad (`|z| <= 1.5` or rolling quantile `<= 0.80`) so every walk-forward year trades consistently. (For a macro FACTOR instead of a pair — DXY, a rate differential — use the macro archetype, not this.)
 
 ## GUIDANCE
 
