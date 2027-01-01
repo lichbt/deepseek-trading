@@ -8182,10 +8182,13 @@ def main():
         temperature=args.temperature,
     )
 
-    results = ar.run(
-        target_passed=args.target,
-        max_iterations=args.max_iter,
-    )
+    from sleep_inhibit import prevent_suspend
+
+    with prevent_suspend(reason=f'Auto-research batch ({args.max_iter} iters)'):
+        results = ar.run(
+            target_passed=args.target,
+            max_iterations=args.max_iter,
+        )
 
     # Exit code: 0 if target reached, 2 if exhausted iterations
     sys.exit(0 if results['passed'] else 2)
