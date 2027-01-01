@@ -381,3 +381,30 @@ class TestCategoryHardening20261224:
         e = ar._category_constraint('event')
         assert 'compute_returns_with_stop' in e
         assert 'atr_stop_mult' in e
+
+
+class TestDirectCodegenPromptAlignment20270101:
+    """Regression pins for the 2027-01-01 category pass-rate audit fixes."""
+
+    def test_nnfx_and_academic_allow_causal_timeout_loop_matching_direct_codegen(self):
+        for name in ('nnfx', 'academic'):
+            for text in (ar._category_constraint(name), ar._FALLBACK_CONSTRAINTS[name]):
+                assert 'per-bar position loops' not in text
+                assert '(in_pos, bars_held)' in text
+                assert 'compute_returns_with_stop' in text
+                assert 'timeout' in text.lower()
+
+    def test_pair_and_asset_constraints_carry_causality_and_starvation_guards(self):
+        for text in (ar._category_constraint('pair'), ar._FALLBACK_CONSTRAINTS['pair']):
+            assert 'ROLLING' in text
+            assert 'truncation look-ahead' in text
+            assert '|z| <= 1.5' in text
+        for text in (ar._category_constraint('asset'), ar._FALLBACK_CONSTRAINTS['asset']):
+            assert '60-bar rolling median' in text
+            assert 'outer quantile' in text
+
+    def test_direct_codegen_covers_all_category_mechanics(self):
+        tpl = ar._get_direct_codegen_template()
+        for token in ('`macro`', '`pair`', '`nnfx`', '`gap`', '`event`',
+                      '`calendar`', '`asset`', '`academic`', '`wild`'):
+            assert token in tpl, f'direct_codegen.md missing category recipe for {token}'

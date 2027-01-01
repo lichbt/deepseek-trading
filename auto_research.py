@@ -972,8 +972,10 @@ _FALLBACK_ASSET = (  # {instrument} {chosen} tokens; the literal braces are inte
     "(never .dt.day_of_month which raises AttributeError, and never hour — "
     "asset slots are daily bars stamped at bar OPEN: 6=Mon, 0=Tue, 1=Wed, "
     "2=Thu, 3=Fri; 4/5 are empty on OANDA daily). "
-    "The filter_condition MUST be a SEPARATE price/volatility regime gate "
-    "(e.g. an ATR-vs-median vol regime, or trend-strength) — it must NOT "
+    "The filter_condition MUST be a SEPARATE broad price/volatility regime gate "
+    "(e.g. ATR or realized vol vs its 60-bar rolling median — NEVER an outer "
+    "quantile or strict ER/ADX cut that starves sparse date windows across "
+    "walk-forward years) — it must NOT "
     "restate the calendar pattern; a filter that repeats the entry's date "
     "condition is a circular gate and is REJECTED. Do NOT reference "
     "event-tag columns like 'cot_report_change', 'china_cpi_release', "
@@ -1032,6 +1034,9 @@ _FALLBACK_CREATIVE = [
     "MUST set the \"instrument2\" field to that second instrument's OANDA symbol "
     "(INSTRUMENT_UNDERSCORE format, a REAL instrument, never a ratio like ETH_BTC) — the entry/exit "
     "reference close_leg2 / the spread. A pair thesis WITHOUT the instrument2 field is DISCARDED. "
+    "Use strictly ROLLING spread/ratio/hedge estimates (never full-series mean/std/OLS/quantile, "
+    "which fail truncation look-ahead) and keep loosest entry thresholds broad (`|z| <= 1.5` or "
+    "rolling quantile `<= 0.80`) so every walk-forward year trades consistently. "
     "(For a macro FACTOR instead of a pair — DXY, a rate differential — use the macro archetype, not this.)",
     "Gate the edge with a volatility regime (realized vol or ATR vs its median) or a calendar "
     "window — do NOT gate with autocorrelation or efficiency ratio.",
@@ -1060,7 +1065,7 @@ _FALLBACK_NNFX = (
     '\n' +
     '' +
     '\n' +
-    'EXIT — baseline cross or confirmation reversal. The validator owns the ATR stop through `compute_returns_with_stop`; generated code MUST NOT implement ATR/Chandelier trailing-stop state, per-bar position loops, or entry-price tracking.' +
+    'EXIT — baseline cross or confirmation reversal PLUS a hard bar-count timeout (e.g. 15–30 bars) so losing trends do not breach the 30% max-DD gate. The validator owns the ATR stop through `compute_returns_with_stop`; generated code MUST NOT implement ATR/Chandelier trailing-stop state or entry-price stop tracking, but ONE causal single-pass loop carrying `(in_pos, bars_held)` for mechanism exit + timeout IS allowed and preferred over `.ffill()`.' +
     '\n' +
     '' +
     '\n' +
@@ -1077,7 +1082,7 @@ _FALLBACK_ACADEMIC = (
     "If the assigned anomaly is driven by macro data (carry, value/PPP, policy divergence, real yields), you MUST reference one or more of these EXACT macro columns, which are the ONLY ones available for {instrument}: {cols}. Do NOT invent a column name outside that list — it will not be injected and the strategy will fail. Declare this a macro-archetype strategy when you use them. Macro values arrive with real-world PUBLICATION lags (daily rates/yields ~1 day, dollar index ~1 week, CPI and monthly series ~6 weeks), so design around persistent conditions and slow-moving differentials, never same-day reactions. For turn-of-month calendar anomalies, use the calendar columns (`turn_of_month`/`tdom`/`tdom_left`) and declare a calendar-archetype strategy. If the anomaly is price-based (momentum, reversal, breakout, volatility), use OHLC only and declare a standard-archetype strategy.\n\n"
     "The published version of an anomaly is a starting point, not the strategy: state the regime dependency the literature documents and encode it as the `filter_condition`. Prefer a two-sided edge — the time-series form of most of these anomalies flips sign, and a one-sided long-only version of a drifting instrument is a beta harvest, not the anomaly.\n\n"
     "⚠ SIGNAL STARVATION is how this category actually fails (observed live 2026-08-09): a 12-1 momentum thesis on daily bars used a 252-bar lookback AND a \"realized vol below its median\" filter, and produced 0 signals across every parameter combination — the strategy was discarded before it was ever scored. A long lookback consumes most of the sample before the first signal can fire, and a second selective filter on top leaves nothing. So: when your anomaly is SLOW (12-1 momentum, long-term reversal, PPP value, policy divergence), put the anomaly itself in `filter_condition` — it is the STATE that says when the edge is live — and put a PRICE/VOL trigger that fires often inside that state in `entry_condition`. Do NOT stack a second selective filter on top of a slow anomaly. Keep the total lookback well under half the available history, and prefer a lookback expressed in bars that the timeframe can actually supply.\n\n"
-    "HARD LIMITS: deterministic vectorized code, at most 4 tunable parameters, at most 200 original grid combinations. Never call `.rolling(...).apply(...)`; use `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. The validator owns the ATR stop through `compute_returns_with_stop` — generated code MUST NOT implement trailing-stop state, per-bar position loops, or entry-price tracking."
+    "HARD LIMITS: deterministic vectorized indicators, at most 4 tunable parameters, at most 200 original grid combinations. Never call `.rolling(...).apply(...)`; use `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. The validator owns the ATR stop through `compute_returns_with_stop` — generated code MUST NOT implement trailing-stop state or entry-price stop tracking, but ONE causal single-pass loop carrying `(in_pos, bars_held)` for mechanism exit + hard timeout IS allowed so positions do not drift across regime shifts."
 )
 # GAP CATEGORY (2026-08-27). Free-form gap theses have been generated ~1,980
 # times (any "gap" in the rationale) for ZERO passes, so this slot is deliberately
