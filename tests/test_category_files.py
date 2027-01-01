@@ -409,3 +409,10 @@ class TestDirectCodegenPromptAlignment20270101:
                       '`calendar`', '`asset`', '`academic`', '`wild`'):
             assert token in tpl, f'direct_codegen.md missing category recipe for {token}'
         assert 'NEVER set `"archetype"` to a slot name' in tpl
+
+    def test_nnfx_v2_replaces_dead_confirmations_and_kijun(self):
+        baselines = {b for b, _ in ar._NNFX_BASELINES}
+        assert baselines == {'EMA-slope', 'Donchian-midpoint-slope', 'regression-slope', 'ZLEMA-slope'}
+        confs = {c for c, _ in ar._NNFX_CONFIRMATIONS_V2}
+        assert confs == {'Vortex', 'DMI', 'Williams-R', 'Stochastic', 'Awesome-Oscillator'}
+        assert len(ar._NNFX_COMBOS) == 20
