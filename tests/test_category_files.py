@@ -416,3 +416,5 @@ class TestDirectCodegenPromptAlignment20270101:
         confs = {c for c, _ in ar._NNFX_CONFIRMATIONS_V2}
         assert confs == {'Vortex', 'DMI', 'Williams-R', 'Stochastic', 'Awesome-Oscillator'}
         assert len(ar._NNFX_COMBOS) == 20
+        assert 'aligned & ~aligned.shift(1)' in ar._category_constraint('nnfx')
+        assert 'aligned & ~aligned.shift(1)' in ar._get_direct_codegen_template()
