@@ -408,3 +408,4 @@ class TestDirectCodegenPromptAlignment20270101:
         for token in ('`macro`', '`pair`', '`nnfx`', '`gap`', '`event`',
                       '`calendar`', '`asset`', '`academic`', '`wild`'):
             assert token in tpl, f'direct_codegen.md missing category recipe for {token}'
+        assert 'NEVER set `"archetype"` to a slot name' in tpl

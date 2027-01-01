@@ -157,6 +157,15 @@ def test_single_series_code_clears_phantom_pair_archetype_and_instrument2():
     assert ar._reconcile_pair_metadata(pair_cand) == 'pair'
     assert pair_cand['instrument2'] == 'EUR_USD'
 
+    # Slot category names echoed as declared archetype must normalize to 'standard'
+    # when code uses OHLC only, while still inferring real data archetypes when referenced.
+    for bogus in ('wild', 'academic', 'nnfx', 'gap', 'asset', 'event', '', None):
+        assert portfolio._infer_archetype(single_code, declared=bogus) == 'standard'
+        assert ar._infer_archetype(single_code, declared=bogus) == 'standard'
+        assert live_test._infer_archetype(single_code, declared=bogus) == 'standard'
+    macro_code = "def generate_signals(df, params):\n    return (df['us_real_yield'] < 0).astype(int)\n"
+    assert portfolio._infer_archetype(macro_code, declared='academic') == 'macro'
+
 
 def test_validate_code_preserves_scalar_loops_and_still_catches_series_misuse():
     """Stateful numpy loops (bare, parenthesized, inline scalar assignment, if(...))
