@@ -1053,11 +1053,11 @@ _FALLBACK_NNFX = (
     '\n' +
     '' +
     '\n' +
-    '1. BASELINE — one cheap vectorized direction indicator: EMA slope, Donchian midpoint slope, vectorized linear-regression slope, or Kijun-Sen. Rotate choices; DO NOT default to Kijun-Sen.' +
+    '1. BASELINE — one cheap vectorized direction indicator: EMA slope, Donchian midpoint slope, vectorized linear-regression slope, or Zero-Lag EMA (ZLEMA) slope. Rotate choices; DO NOT default to Kijun-Sen.' +
     '\n' +
     '' +
     '\n' +
-    '2. CONFIRMATION — one independent momentum family: Fisher transform, ROC, CCI, Stochastic, or Awesome Oscillator. It must not derive from the baseline family. DO NOT default to MACD.' +
+    '2. CONFIRMATION — one independent vectorized momentum/directional family: Stochastic, Awesome Oscillator, Vortex (VI+/VI-), DMI (+DI/-DI), or Williams %R. It must not derive from the baseline family. DO NOT default to MACD.' +
     '\n' +
     '' +
     '\n' +
@@ -1069,11 +1069,11 @@ _FALLBACK_NNFX = (
     '\n' +
     '' +
     '\n' +
-    'Default example: EMA-slope baseline + Fisher confirmation + optional Bollinger-width regime; exit on baseline cross or Fisher reversal. Use no more than 3 tunable parameters for this example.' +
+    'Default example: EMA-slope baseline + Stochastic confirmation + optional Bollinger-width regime; exit on baseline cross or Stochastic reversal. Use no more than 3 tunable parameters for this example.' +
     '\n' +
     '' +
     '\n' +
-    'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). SIGNAL STARVATION: implement the volatility layer as a comparison against its own rolling MEDIAN — never a quantile above 0.5, never a cross on the volatility series — and keep confirmation thresholds loose (sign/zero agreement such as `CCI > 0`, `ROC > 0`, `Fisher > 0`, not outer extremes like `CCI > 100` or `Stoch > 80`) with no other gate.'
+    'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). SIGNAL STARVATION: implement the volatility layer as a comparison against its own rolling MEDIAN — never a quantile above 0.5, never a cross on the volatility series — and keep confirmation thresholds loose (midpoint/sign agreement such as `VI+ > VI-`, `+DI > -DI`, `%R > -50`, `AO > 0`, `Stoch > 50`, not outer extremes like `Stoch > 80` or `%R > -20`) with no other gate.'
 )
 _FALLBACK_ACADEMIC = (
     "ACADEMIC RECALL MODE: you are a quantitative researcher drawing on documented pre-2020 academic finance literature. Your assigned anomaly for this slot is: {anomaly}. Build the thesis on THAT anomaly — do not substitute another one, and do not fall back to a generic indicator strategy. A thesis that is not a time-series implementation of the assigned anomaly is OFF-SPEC and will be DISCARDED.\n\n"
@@ -3158,14 +3158,24 @@ _NNFX_BASELINES = (
      'the slope of the Donchian midpoint ((rolling high + rolling low) / 2) over a 20-bar channel'),
     ('regression-slope',
      'a rolling least-squares slope computed vectorized over the window, never .apply()'),
-    ('Kijun-slope',
-     'the slope of the Kijun-Sen over its documented 26 bars, using the displacement that '
-     'distinguishes it from the Donchian midpoint'),
+    ('ZLEMA-slope',
+     'the slope of a Zero-Lag EMA: .ewm(span=n).mean() of (2*close - close.shift(lag)), '
+     'diffed over k bars (fully vectorized, lower lag than plain EMA or Kijun)'),
 )
+# MEASURED 2027-01-01 (36d, n=4,641 non-crypto NNFX): Stochastic (1.42% WF) and
+# Awesome-Oscillator (1.24% WF) beat ROC (0.18%), Fisher (0.10%), and CCI (0.09%)
+# by >10x. Replace the 3 dead confirmations with vectorized Vortex, DMI, and
+# Williams-%R using midpoint/sign agreement so entries do not starve.
 _NNFX_CONFIRMATIONS_V2 = (
-    ('Fisher-transform', 'an Ehlers Fisher transform of price crossing its own signal line'),
-    ('ROC', 'a raw rate-of-change / N-bar return crossing zero'),
-    ('CCI', 'a Commodity Channel Index crossing +/-50 (or a tunable CCI threshold whose loosest sweep value is <= 50; do not hard-code the rare +/-100 level)'),
+    ('Vortex',
+     'Vortex Indicator agreement: VI+ > VI- for longs and VI- > VI+ for shorts '
+     '(sum of |high - low.shift(1)| and |low - high.shift(1)| over rolling N divided by TR sum)'),
+    ('DMI',
+     'Wilder Directional Movement agreement: +DI > -DI for longs and -DI > +DI for shorts '
+     '(computed vectorized via .ewm() on +DM, -DM, and TR — no ADX extreme gate)'),
+    ('Williams-R',
+     'Williams %R midpoint agreement: %R > -50 for longs and %R < -50 for shorts '
+     '(or crossing -50; do NOT require the outer -20/-80 extremes)'),
     ('Stochastic', 'a %K/%D stochastic crossover with %K above 50 for longs / below 50 for shorts (do NOT require the outer 20% extremes)'),
     ('Awesome-Oscillator', 'the SIGN of the Awesome Oscillator agreeing with the baseline (AO > 0 for long, AO < 0 for short; no fresh crossover required)'),
 )
