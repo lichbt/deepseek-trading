@@ -251,7 +251,7 @@ cleanup_on_exit() {
         BATCH_PID=""
     fi
     if [ -n "$CAFFEINATE_PID" ]; then
-        kill "$CAFFEINATE_PID" 2>/dev/null || true
+        kill_pid_tree "$CAFFEINATE_PID"
         CAFFEINATE_PID=""
     fi
     if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
@@ -320,6 +320,12 @@ while true; do
     if command -v caffeinate >/dev/null 2>&1; then
         caffeinate -i -w "$BATCH_PID" >/dev/null 2>&1 &
         CAFFEINATE_PID=$!
+    elif command -v systemd-inhibit >/dev/null 2>&1; then
+        systemd-inhibit --what=idle:sleep --who="auto-research" \
+            --why="Auto-research batch running (PID $BATCH_PID)" \
+            --mode=block \
+            tail --pid="$BATCH_PID" -f /dev/null >/dev/null 2>&1 &
+        CAFFEINATE_PID=$!
     fi
 
     # Watchdog: kill the batch only when it HANGS. A hung batch (stuck network
@@ -352,7 +358,7 @@ while true; do
     wait "$BATCH_PID" 2>/dev/null || true
     BATCH_PID=""
     if [ -n "$CAFFEINATE_PID" ]; then
-        kill "$CAFFEINATE_PID" 2>/dev/null || true
+        kill_pid_tree "$CAFFEINATE_PID"
         wait "$CAFFEINATE_PID" 2>/dev/null || true
         CAFFEINATE_PID=""
     fi
