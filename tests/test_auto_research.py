@@ -411,7 +411,7 @@ class TestCreativeConstraints:
         assert none_count * 2 >= n_phases
         conf_text = ' '.join(prose for _, prose in ar._NNFX_CONFIRMATIONS)
         assert 'only the outer 20% bands counting' not in conf_text
-        assert 'no fresh crossover required' in conf_text
+        assert 'fresh' in conf_text and 'never continuous re-entry' in conf_text
 
     def test_nnfx_pinning_keeps_the_slot_label_and_fails_soft(self):
         # A pinned variant must still be recognisable as the nnfx slot: the

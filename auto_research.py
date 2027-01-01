@@ -1073,7 +1073,7 @@ _FALLBACK_NNFX = (
     '\n' +
     '' +
     '\n' +
-    'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). SIGNAL STARVATION: implement the volatility layer as a comparison against its own rolling MEDIAN — never a quantile above 0.5, never a cross on the volatility series — and keep confirmation thresholds loose (midpoint/sign agreement such as `VI+ > VI-`, `+DI > -DI`, `%R > -50`, `AO > 0`, `Stoch > 50`, not outer extremes like `Stoch > 80` or `%R > -20`) with no other gate.'
+    'Role orthogonality is mandatory: direction baseline + momentum confirmation + optional volatility/structure filter. Do not generate the repeated Kijun+MACD+ADX template. HARD LIMITS: deterministic code, at most 4 tunable parameters, at most 200 original grid combinations. PERFORMANCE: never call `.rolling(n).apply(...)`; use vectorized `.ewm()`, rolling reductions, `.diff()`, `.shift()`, and `np.where`. This is a standard-archetype strategy (OHLC only). ENTRY TIMING & SIGNAL STARVATION: enter ONLY on a FRESH crossover or fresh alignment transition (`aligned & ~aligned.shift(1).fillna(False)` — confirmation crossing into baseline agreement OR baseline flipping into confirmation agreement), NEVER on a continuous state that re-enters 1 bar after a timeout; implement the volatility layer as a comparison against its own rolling MEDIAN (never a quantile above 0.5) and keep confirmation thresholds at midpoint/zero (`VI+/VI-`, `+DI/-DI`, `%R/-50`, `AO/0`, `Stoch/50`, not outer extremes like `Stoch > 80` or `%R > -20`) with no other gate.'
 )
 _FALLBACK_ACADEMIC = (
     "ACADEMIC RECALL MODE: you are a quantitative researcher drawing on documented pre-2020 academic finance literature. Your assigned anomaly for this slot is: {anomaly}. Build the thesis on THAT anomaly — do not substitute another one, and do not fall back to a generic indicator strategy. A thesis that is not a time-series implementation of the assigned anomaly is OFF-SPEC and will be DISCARDED.\n\n"
@@ -3168,16 +3168,20 @@ _NNFX_BASELINES = (
 # Williams-%R using midpoint/sign agreement so entries do not starve.
 _NNFX_CONFIRMATIONS_V2 = (
     ('Vortex',
-     'Vortex Indicator agreement: VI+ > VI- for longs and VI- > VI+ for shorts '
-     '(sum of |high - low.shift(1)| and |low - high.shift(1)| over rolling N divided by TR sum)'),
+     'Vortex Indicator fresh crossover or alignment flip: VI+ > VI- for longs and VI- > VI+ for shorts, '
+     'entered ONLY on a fresh transition (`aligned & ~aligned.shift(1)` — never continuous re-entry)'),
     ('DMI',
-     'Wilder Directional Movement agreement: +DI > -DI for longs and -DI > +DI for shorts '
-     '(computed vectorized via .ewm() on +DM, -DM, and TR — no ADX extreme gate)'),
+     'Wilder Directional Movement fresh crossover or alignment flip: +DI > -DI for longs and -DI > +DI for shorts '
+     '(vectorized via .ewm() on +DM, -DM, TR; enter ONLY on a fresh transition, no ADX extreme gate)'),
     ('Williams-R',
-     'Williams %R midpoint agreement: %R > -50 for longs and %R < -50 for shorts '
-     '(or crossing -50; do NOT require the outer -20/-80 extremes)'),
-    ('Stochastic', 'a %K/%D stochastic crossover with %K above 50 for longs / below 50 for shorts (do NOT require the outer 20% extremes)'),
-    ('Awesome-Oscillator', 'the SIGN of the Awesome Oscillator agreeing with the baseline (AO > 0 for long, AO < 0 for short; no fresh crossover required)'),
+     'Williams %R fresh midpoint crossover or alignment flip: %R > -50 for longs and %R < -50 for shorts '
+     '(enter ONLY on a fresh transition; do NOT require the outer -20/-80 extremes)'),
+    ('Stochastic',
+     'a %K/%D stochastic crossover with %K above 50 for longs / below 50 for shorts '
+     '(fresh crossover only; do NOT require the outer 20% extremes)'),
+    ('Awesome-Oscillator',
+     'Awesome Oscillator sign alignment (AO > 0 for long, AO < 0 for short) entered ONLY on a fresh '
+     'crossover or baseline alignment transition (`aligned & ~aligned.shift(1)` — never continuous re-entry)'),
 )
 _NNFX_CONFIRMATIONS_LEGACY = (
     ('Fisher-transform', 'an Ehlers Fisher transform of price crossing its own signal line'),
