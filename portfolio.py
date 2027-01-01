@@ -205,6 +205,11 @@ def load_strategies(min_wf: float = 0.0) -> List[Dict]:
     return [dict(r) for r in rows]
 
 
+_VALID_ARCHETYPES = frozenset({
+    "standard", "macro", "calendar", "session", "news", "pair", "spread",
+})
+
+
 def _infer_archetype(code: str, declared: str = "standard",
                      instrument2: Optional[str] = None) -> str:
     """Derive the strategy archetype from the columns the code actually references.
@@ -229,9 +234,10 @@ def _infer_archetype(code: str, declared: str = "standard",
                   and bool(instrument2.strip())
                   and instrument2.strip().lower() not in ("none", "null", "n/a"))
         return "pair" if (declared == "pair" or has_i2) else "spread"
-    if declared == "pair":
+    norm_declared = declared.strip().lower() if isinstance(declared, str) else ""
+    if norm_declared == "pair" or norm_declared not in _VALID_ARCHETYPES:
         return "standard"
-    return declared or "standard"
+    return norm_declared
 
 
 def _return_dates(data: pd.DataFrame, n_returns: int) -> pd.DatetimeIndex:
