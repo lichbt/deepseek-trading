@@ -48,6 +48,23 @@ class TestThesisRulesCacheStability:
         assert p1 == '- Directive A'
         assert p2 == '- Completely different directive B'
 
+    def test_runtime_research_phase_file_overrides_thesis_without_touching_rules(self, tmp_path, monkeypatch):
+        fake_md = tmp_path / 'thesis.md'
+        fake_md.write_text("# Rules\nStatic body.\n")
+        phase_md = tmp_path / '.research_phase.md'
+        monkeypatch.setattr(ar, '__file__', str(tmp_path / 'auto_research.py'))
+
+        r1 = ar._get_thesis_rules()
+        assert ar._get_research_phase() == ''
+
+        phase_md.write_text('- Runtime directive 1\n')
+        assert ar._get_research_phase() == '- Runtime directive 1'
+        assert ar._get_thesis_rules() == r1
+
+        phase_md.write_text('- Runtime directive 2\n')
+        assert ar._get_research_phase() == '- Runtime directive 2'
+        assert ar._get_thesis_rules() == r1
+
 
 class TestThesisBatchChunkingAndWarmup:
     def test_default_chunk_size_avoids_one_item_tail_for_31_slots(self):

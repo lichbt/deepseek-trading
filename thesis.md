@@ -223,10 +223,3 @@ agnostic and regime-gating rules still apply.
 - **Never leave the trade direction unspecified.** "Enter when DXY rises" is not a
   tradeable signal — state the action and the side: "go SHORT SPX when DXY rises above
   its 60-day mean". A thesis with no long/short direction is unimplementable.
-
-## Current Research Directives
-<!-- RESEARCH_PHASE_START -->
-- Mechanism mix (85565 clean-era gens): volatility 20% dominant; under-used [event] <5% — generate MORE of those, less volatility.
-- DD-blocked edge on WTICO/BTC/BCO/ETH: ATR stops + vol-scaled sizing to convert proven WF edge to pass.
-- MACRO best WF rate (6.9% vs ~3% pool); push rate-differential and real-yield-turn theses.
-<!-- RESEARCH_PHASE_END -->

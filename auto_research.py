@@ -652,8 +652,8 @@ def _ab_git_provenance() -> Dict[str, str]:
 # A change to any of them mid-run is a different experiment; a change anywhere else
 # (fix_runner, simulators, the prop guard) is not.
 _AB_GEN_PATHS = (
-    'auto_research.py', 'validator.py', 'thesis.md', 'codegen.md', 'steering.md',
-    'fingerprint.py', 'steering.py', 'reason_codes.py', 'strategy_honesty.py',
+    'auto_research.py', 'validator.py', 'thesis.md', '.research_phase.md', 'codegen.md',
+    'steering.md', 'fingerprint.py', 'steering.py', 'reason_codes.py', 'strategy_honesty.py',
     'data_fetcher.py', 'macro_fetcher.py', 'fred_events.py', 'supplementary_data.py',
 )
 
@@ -662,11 +662,10 @@ def _ab_gen_fingerprint() -> Dict[str, Any]:
     """Hash the CONTENT of the generation-path files, not the commit they came from.
 
     WHY THIS EXISTS AND git_sha DOES NOT SUFFICE. The loop runs the working tree, and
-    two of these files are routinely dirty: meta_review.run_meta_review() REWRITES the
-    <!-- RESEARCH_PHASE --> directives inside thesis.md while the loop is running, and
-    that edit is never committed. A sha stamp therefore reports 'unchanged' across a
-    prompt rewrite that changed what every later batch was asked to produce. Content
-    hashing catches it; the sha cannot, in principle.
+    meta_review.run_meta_review() rewrites .research_phase.md (runtime directives)
+    while the loop is running, which is never committed. A sha stamp therefore reports
+    'unchanged' across a prompt rewrite that changed what every later batch was asked
+    to produce. Content hashing catches it; the sha cannot, in principle.
 
     Returns {'gen_sha': <hash over the set>, 'gen_files': {path: <per-file hash>}} so a
     split can be localised to the file that moved instead of merely detected.
@@ -1920,7 +1919,13 @@ CANDIDATE_DIR = Path(__file__).parent / '.auto-research-candidates'
 # ============================================================================
 
 def _get_research_phase() -> str:
-    """Extract current research directives from thesis.md."""
+    """Extract current research directives from .research_phase.md (with legacy
+    fallback to RESEARCH_PHASE markers in thesis.md)."""
+    phase_path = Path(__file__).parent / '.research_phase.md'
+    if phase_path.exists():
+        text = phase_path.read_text().strip()
+        if text:
+            return text
     path = Path(__file__).parent / 'thesis.md'
     if not path.exists():
         return ''

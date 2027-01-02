@@ -75,13 +75,17 @@ cap_launchd_logs() {
     fi
 }
 
-# Load env vars and ensure full PATH (preserve caller PATH precedence, e.g. systemd Environment=PATH)
-source ~/.zshrc 2>/dev/null || true
-# Ensure keychain-accessible env vars are set (required for claude CLI auth)
+# Ensure user/home env vars are set before sourcing user profile files (preserve caller PATH precedence)
 export USER="${USER:-$(whoami 2>/dev/null || echo lich)}"
 export LOGNAME="${LOGNAME:-$USER}"
-export HOME="${HOME:-/Users/lich}"
-export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+if [ -z "${HOME:-}" ]; then
+    HOME="$(getent passwd "$USER" 2>/dev/null | cut -d: -f6 || true)"
+    [ -z "$HOME" ] && HOME="/Users/$USER"
+fi
+export HOME
+[ -f "$HOME/.config/home-api-env.sh" ] && source "$HOME/.config/home-api-env.sh"
+source "$HOME/.zshrc" 2>/dev/null || true
+export PATH="$PATH:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 # Data-driven generation (fingerprint + exploit slots) is ON by default as of
 # 2026-06-18 — the DRIVEN-vs-NORMAL A/B graduated DRIVEN, so there is no per-batch
@@ -356,7 +360,7 @@ echo "Max iter per batch: $MAX_ITER | Target: $TARGET"
 
 # Push the current code/DB/OANDA-cache snapshot to the ds81 validation worker.
 # Incremental rsync; failure is non-fatal (remote validation falls back local).
-if [ -x "$PROJECT_DIR/scripts/ds81_research_sync.sh" ]; then
+if [ "${SKIP_DS81_SYNC:-0}" != "1" ] && [ -x "$PROJECT_DIR/scripts/ds81_research_sync.sh" ]; then
     "$PROJECT_DIR/scripts/ds81_research_sync.sh" >> "$LOG_DIR/ds81_sync.log" 2>&1 || true
 fi
 

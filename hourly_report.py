@@ -140,8 +140,10 @@ def _research_window_state():
     try:
         sys.path.insert(0, str(ROOT / 'scripts'))
         import token_budget as tb
-        window = '' if tb.weekend_full_day() else os.environ.get(
-            'RESEARCH_WINDOW', tb.DEFAULT_RUN_WINDOW)
+        full_day = tb.full_day_reason()
+        if full_day:
+            return True, full_day
+        window = os.environ.get('RESEARCH_WINDOW', tb.DEFAULT_RUN_WINDOW)
         return tb.in_run_window(window, datetime.now())
     except Exception:
         return True, 'window unknown'

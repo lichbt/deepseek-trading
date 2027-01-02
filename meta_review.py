@@ -42,6 +42,7 @@ _PASSED_STATUSES = ('passed', 'passed_but_fragile', 'paper_trading', 'incubating
 _SATURATION_PASSED_STATUSES = ('passed', 'paper_trading', 'incubating')
 PROGRAM_MD = Path(__file__).parent / 'program.md'
 THESIS_MD  = Path(__file__).parent / 'thesis.md'
+RESEARCH_PHASE_MD = Path(__file__).parent / '.research_phase.md'
 REVIEWER_MD = Path(__file__).parent / 'reviewer.md'
 # Clean-era cutoff: the diversity steerer learns ONLY from generations after the
 # 2026-06-29 generation-config overhaul (loosened Role, rebalanced constraints,
@@ -412,7 +413,12 @@ Rules:
 
 
 def extract_current_directive() -> Optional[str]:
-    """Get what's currently in the RESEARCH_PHASE section."""
+    """Get what's currently in the runtime .research_phase.md file (with legacy
+    fallback to RESEARCH_PHASE markers in thesis.md / program.md)."""
+    if RESEARCH_PHASE_MD.exists():
+        text = RESEARCH_PHASE_MD.read_text().strip()
+        return text if text else None
+
     content = get_current_program_md()
     if not content:
         return None
@@ -1103,42 +1109,24 @@ def generate_rule_based_directive(analysis: Dict) -> str:
 
 
 # ============================================================================
-# UPDATE THESIS.MD (primary) — falls back to program.md if markers not found
+# UPDATE RUNTIME RESEARCH PHASE (.research_phase.md — untracked runtime state)
 # ============================================================================
 
 def update_research_phase(directive: str) -> bool:
-    """Replace the RESEARCH_PHASE section in thesis.md (primary) or program.md (fallback)."""
-    start_marker = '<!-- RESEARCH_PHASE_START -->'
-    end_marker   = '<!-- RESEARCH_PHASE_END -->'
+    """Atomically write current research directives to .research_phase.md.
 
-    # Prefer thesis.md; fall back to program.md for backward compat
-    target = None
-    for path in (THESIS_MD, PROGRAM_MD):
-        if path.exists() and start_marker in path.read_text():
-            target = path
-            break
-
-    if target is None:
-        print('ERROR: RESEARCH_PHASE markers not found in thesis.md or program.md')
+    Kept outside tracked thesis.md so live meta-review cycles never dirty the
+    git working tree.
+    """
+    cleaned = (directive or '').strip()
+    if not cleaned:
+        print('ERROR: refusing to write empty research phase directive')
         return False
 
-    content  = target.read_text()
-    start_pos = content.find(start_marker)
-    start_idx = start_pos + len(start_marker)
-    end_idx   = content.find(end_marker, start_idx)
-    if start_pos < 0 or end_idx < start_idx:
-        print(f'ERROR: RESEARCH_PHASE_END marker missing or out of order in {target.name}')
-        return False
-
-    new_content = (
-        content[:start_idx]
-        + '\n' + directive.strip() + '\n'
-        + content[end_idx:]
-    )
-
+    target = RESEARCH_PHASE_MD
     tmp = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
     try:
-        tmp.write_text(new_content)
+        tmp.write_text(cleaned + '\n')
         os.replace(tmp, target)
     except Exception as e:
         try:
