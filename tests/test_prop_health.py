@@ -437,3 +437,157 @@ def test_calendar_unreadable_is_unknown_never_ok(monkeypatch):
                         lambda *a, timeout=30: (False, '', 'container not running'))
     checks = ph.check_calendar(NOW)
     assert [c.status for c in checks] == [ph.UNKNOWN], checks
+
+
+# --- order rejections ------------------------------------------------------
+
+def test_order_rejects_clean_log_is_ok():
+    c = ph.check_order_rejects('authenticated account=48171893 env=live\n')[0]
+    assert c.status == ph.OK
+
+
+def test_order_rejects_unreadable_log_is_unknown():
+    assert ph.check_order_rejects(None)[0].status == ph.UNKNOWN
+    assert ph.check_order_rejects('   \n')[0].status == ph.UNKNOWN
+
+
+def test_order_rejects_trading_disabled_fails_immediately():
+    log = (
+        '  [ctrader] CN50_USD order REJECTED: TRADING_DISABLED Trading is disabled\n'
+        '  [defer] cn50usd_auto_20261224_193030_i22 CN50_USD ENTRY FAILED — will retry\n'
+    )
+    c = ph.check_order_rejects(log)[0]
+    assert c.status == ph.FAIL
+    assert 'CN50_USD' in c.detail and 'TRADING_DISABLED' in c.detail
+
+    retired = (
+        log
+        + 'reloaded 34 cTrader-tradeable sleeves; skipped 0:\n'
+        + '  [defer] cn50usd_auto_20261224_193030_i22 no longer in the book — intent dropped\n'
+    )
+    assert ph.check_order_rejects(retired)[0].status == ph.OK
+
+
+def test_order_rejects_transient_single_warns_and_drain_clears():
+    one = '  [ctrader] DE30_EUR order REJECTED: MARKET_CLOSED Market is closed\n'
+    assert ph.check_order_rejects(one)[0].status == ph.WARN
+
+    recovered = (
+        one
+        + '  [defer] de30eur_auto_20261128_165228_i21 DE30_EUR ENTRY FAILED — will retry\n'
+        + '  [defer] de30eur_auto_20261128_165228_i21 DE30_EUR DRAINED — OPEN BUY 1u\n'
+    )
+    assert ph.check_order_rejects(recovered)[0].status == ph.OK
+
+
+def test_order_rejects_repeated_market_closed_fails():
+    line = '  [ctrader] AU200_AUD order REJECTED: MARKET_CLOSED Market is closed\n'
+    c = ph.check_order_rejects(line * 3)[0]
+    assert c.status == ph.FAIL and 'x3' in c.detail
+
+
+def test_order_rejects_close_and_bare_stop_fail():
+    c1 = ph.check_order_rejects('  [ctrader] close 5780923 REJECTED: MARKET_CLOSED\n')[0]
+    assert c1.status == ph.FAIL and '5780923' in c1.detail
+    c2 = ph.check_order_rejects('  ⚠️ BROKER STOP FAILED (bad sl) — POSITION IS BARE\n')[0]
+    assert c2.status == ph.FAIL and 'STOP/BARE' in c2.detail
+
+
+# --- deferred queue --------------------------------------------------------
+
+def test_deferred_empty_or_absent_is_ok():
+    assert ph.check_deferred(_probe(), NOW)[0].status == ph.OK
+    assert ph.check_deferred(_probe(DEFERRED_B64=_b64({})), NOW)[0].status == ph.OK
+
+
+def test_deferred_waiting_young_is_ok():
+    q = {'de30_i1': {'inst': 'DE30_EUR', 'kind': 'open', 'signal': 1,
+                     'created': '2026-09-16T07:30:00+00:00'}}
+    c = ph.check_deferred(_probe(DEFERRED_B64=_b64(q)), NOW, log='all quiet\n')[0]
+    assert c.status == ph.OK and 'waiting for session open' in c.detail
+
+
+def test_deferred_failing_in_log_fails():
+    q = {'cn50usd_auto_20261224_193030_i22': {
+        'inst': 'CN50_USD', 'kind': 'open', 'signal': -1,
+        'created': '2026-09-16T01:16:00+00:00',
+    }}
+    log = '  [ctrader] CN50_USD order REJECTED: TRADING_DISABLED Trading is disabled\n'
+    c = ph.check_deferred(_probe(DEFERRED_B64=_b64(q)), NOW, log=log)[0]
+    assert c.status == ph.FAIL and 'TRADING_DISABLED' in c.detail
+
+
+def test_deferred_stale_over_threshold_warns():
+    q = {'de30_i1': {'inst': 'DE30_EUR', 'kind': 'open', 'signal': 1,
+                     'created': '2026-09-15T20:00:00+00:00'}}
+    c = ph.check_deferred(_probe(DEFERRED_B64=_b64(q)), NOW, log='all quiet\n')[0]
+    assert c.status == ph.WARN and 'stuck' in c.detail
+
+
+def test_deferred_corrupt_b64_is_unknown():
+    c = ph.check_deferred(_probe(DEFERRED_B64='not-valid-b64!!'), NOW)[0]
+    assert c.status == ph.UNKNOWN
+
+
+# --- signal-vs-state parity ------------------------------------------------
+
+def test_parity_all_matching_is_ok():
+    probe = lambda: ({'checked': 36, 'halted': None,
+                      'mismatches': [], 'deferred': [], 'errors': []}, None)
+    c = ph.check_parity(_probe(), NOW, probe=probe)[0]
+    assert c.status == ph.OK and '36/36' in c.detail
+
+
+def test_parity_deferred_only_is_ok_and_named():
+    probe = lambda: ({'checked': 36, 'halted': None,
+                      'mismatches': [], 'deferred': ['cn50_i22'], 'errors': []}, None)
+    c = ph.check_parity(_probe(), NOW, probe=probe)[0]
+    assert c.status == ph.OK and '35/36' in c.detail and 'cn50_i22' in c.detail
+
+
+def test_parity_mismatch_fails_loudly():
+    probe = lambda: ({'checked': 36, 'halted': None,
+                      'mismatches': [{'sid': 'cn50_i22', 'inst': 'CN50_USD',
+                                      'calc': -1, 'state_sig': 0, 'side': 0, 'pos_id': None}],
+                      'deferred': [], 'errors': []}, None)
+    c = ph.check_parity(_probe(), NOW, probe=probe)[0]
+    assert c.status == ph.FAIL and 'cn50_i22' in c.detail and 'want -1' in c.detail
+
+
+def test_parity_halted_pauses_cleanly():
+    probe = lambda: ({'checked': 0, 'halted': 'daily',
+                      'mismatches': [], 'deferred': [], 'errors': []}, None)
+    c = ph.check_parity(_probe(), NOW, probe=probe)[0]
+    assert c.status == ph.OK and 'halt' in c.detail
+
+
+def test_parity_probe_error_is_unknown():
+    probe = lambda: (None, 'container not running')
+    c = ph.check_parity(_probe(), NOW, probe=probe)[0]
+    assert c.status == ph.UNKNOWN
+
+
+def test_full_collect_checks_catches_cn50_trading_disabled(tmp_path, monkeypatch):
+    _docker_fixture(tmp_path, monkeypatch, running=True)
+    (tmp_path / 'deferred_actions.json').write_text(json.dumps({
+        'cn50usd_auto_20261224_193030_i22': {
+            'inst': 'CN50_USD', 'kind': 'open', 'signal': -1,
+            'created': '2026-09-16T01:16:00+00:00',
+        }
+    }))
+    snap, err = ph.docker_snapshot()
+    assert err is None
+    log = (
+        'authenticated account=48171893 env=live\n'
+        '  [ctrader] CN50_USD order REJECTED: TRADING_DISABLED Trading is disabled\n'
+        '  [defer] cn50usd_auto_20261224_193030_i22 CN50_USD ENTRY FAILED — will retry\n'
+    )
+    parity = lambda: ({'checked': 36, 'halted': None,
+                       'mismatches': [], 'deferred': ['cn50usd_auto_20261224_193030_i22'],
+                       'errors': []}, None)
+    checks = ph.collect_checks(snap, NOW, log_reader=lambda: log, parity_probe=parity)
+    by = {c.name: c for c in checks}
+    assert by['ctrader (exec)'].status == ph.OK
+    assert by['orders'].status == ph.FAIL
+    assert by['deferred'].status == ph.FAIL
+    assert by['parity'].status == ph.OK

@@ -66,6 +66,11 @@ case "${1:-health-probe}" in
       else
         echo LAST_PASS_MTIME=0; echo LAST_PASS_B64=NONE
       fi
+      if [ -f $DATA/deferred_actions.json ]; then
+        echo DEFERRED_B64=\$(base64 -w0 $DATA/deferred_actions.json 2>/dev/null)
+      else
+        echo DEFERRED_B64=NONE
+      fi
       echo 'GUARD_STATE_NAMES='\$(ls $DATA/prop_guard_state*.json 2>/dev/null | xargs -r -n1 basename | tr '\n' ',')
       for g in $DATA/prop_guard_state*.json; do
         [ -f \"\$g\" ] || continue

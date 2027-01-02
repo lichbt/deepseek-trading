@@ -43,6 +43,7 @@ import base64
 import html
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import namedtuple
@@ -90,6 +91,34 @@ CALENDAR_WARN_HORIZON_DAYS = 10
 # A receipt cannot exist before the pod has been up long enough to be asked for a
 # pass; below this an absent receipt is "too new to judge", not a failure.
 PASS_GRACE_HOURS = 2.0
+# A legitimately shut index (e.g. DE30 at 01:15 UTC) opens ~6h later; anything
+# still sitting in deferred_actions.json past 12h missed its session or is stuck.
+DEFER_WARN_HOURS = 12.0
+# Unresolved order rejections in the recent log tail: 1-2 may be a transient
+# session edge, >= 3 means the drain/retry loop is hitting a persistent wall.
+ORDER_REJECT_FAIL_COUNT = 3
+# Broker reject codes that are immediately actionable even on the first reject.
+_CRITICAL_ORDER_REJECT_CODES = ('TRADING_DISABLED', 'NOT_ENOUGH_MONEY', 'INVALID_VOLUME')
+
+_RE_ORDER_REJECT = re.compile(
+    r'\[ctrader\]\s+(\S+)\s+order\s+REJECTED:\s*(\S+)(.*)'
+)
+_RE_CLOSE_REJECT = re.compile(
+    r'\[ctrader\]\s+close\s+(\S+)\s+REJECTED:\s*(.+)'
+)
+_RE_DEFER_FAIL = re.compile(
+    r'\[defer\]\s+(\S+)\s+(\S+)\s+(ENTRY|CLOSE)\s+FAILED'
+)
+_RE_DEFER_CLEAR = re.compile(
+    r'\[defer\]\s+(\S+)\s+(\S+)\s+(?:DRAINED|already holds|position already gone)'
+)
+_RE_DEFER_DROP = re.compile(
+    r'\[defer\]\s+(\S+)\s+(?:intent from broker day .*? superseded|no longer in the book)'
+)
+_RE_PASS_ENTRY_FAIL = re.compile(
+    r'^\s*([a-z0-9_]+)\s+([A-Z0-9_]+)\s+sig\s+.*(?:ENTRY FAILED|CLOSE FAILED)'
+)
+_RE_STOP_CRITICAL = re.compile(r'POSITION IS BARE|BROKER STOP FAILED')
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +373,19 @@ def check_guard(snap, now):
                   f'ARMED, last sampled {last} (stale threshold {max_age / 60:.0f} min)')]
 
 
+def read_pod_log(script=INTERLOCK, timeout=90):
+    """Fetch container log text via the probe script (returns None if unreadable)."""
+    if not os.path.exists(script):
+        return None
+    try:
+        p = subprocess.run(['bash', script, 'logs'], cwd=ROOT, timeout=timeout,
+                           capture_output=True, text=True)
+    except Exception:
+        return None
+    log = (p.stdout or '').replace('\r', '')
+    return log if log.strip() else None
+
+
 def probe_auth(script=INTERLOCK, timeout=90):
     """-> (log_read, reason). Unlike book_watch.probe_broker_auth this separates
     'read the log, no rejection' from 'could not read the log at all', because a
@@ -352,15 +394,8 @@ def probe_auth(script=INTERLOCK, timeout=90):
     The verdict is imported, not copied: book_watch.auth_reject_line already
     knows that a rejection followed by a new `authenticated account` is a
     recovery, not an outage."""
-    if not os.path.exists(script):
-        return False, None
-    try:
-        p = subprocess.run(['bash', script, 'logs'], cwd=ROOT, timeout=timeout,
-                           capture_output=True, text=True)
-    except Exception:
-        return False, None
-    log = (p.stdout or '').replace('\r', '')
-    if not log.strip():
+    log = read_pod_log(script=script, timeout=timeout)
+    if log is None:
         return False, None
     return True, book_watch.auth_reject_line(log)
 
@@ -372,10 +407,13 @@ def probe_auth_docker():
         return False, None
     return True, book_watch.auth_reject_line(log)
 
-def check_auth(now, script=INTERLOCK, timeout=90, probe=None):
-    if probe is None:
-        probe = (lambda: probe_auth(script, timeout))
-    seen, reason = probe()
+def check_auth(now, script=INTERLOCK, timeout=90, probe=None, log=None):
+    if log is not None:
+        seen, reason = (bool(log.strip()), book_watch.auth_reject_line(log))
+    else:
+        if probe is None:
+            probe = (lambda: probe_auth(script, timeout))
+        seen, reason = probe()
     if not seen:
         return [Check('ctrader (exec)', UNKNOWN,
                       'the pod log could not be read — broker auth is UNVERIFIED, '
@@ -383,7 +421,172 @@ def check_auth(now, script=INTERLOCK, timeout=90, probe=None):
     findings = book_watch.broker_auth_findings(reason, now)
     if findings:
         return [Check('ctrader (exec)', FAIL, findings[0][3])]
-    return [Check('ctrader (exec)', OK, 'no broker rejection in the pod log')]
+    return [Check('ctrader (exec)', OK, 'no broker auth rejection in the pod log')]
+
+
+def parse_order_rejects(log):
+    """Parse unresolved broker order/close/stop rejections from the runner log.
+
+    Walks chronologically so a later `[defer] <sid> <inst> DRAINED` clears earlier
+    rejections for that sleeve/instrument. Returns a dict with:
+      order_rejects: {inst: {'code': str, 'detail': str, 'count': int}}
+      close_rejects: {pos_id: {'why': str, 'count': int}}
+      defer_fails:   {sid: {'inst': str, 'kind': str, 'count': int}}
+      critical:      [str]  (bare position / broker stop failures)
+    """
+    order_rejects = {}
+    close_rejects = {}
+    defer_fails = {}
+    critical = []
+    for raw in (log or '').replace('\r', '').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _RE_STOP_CRITICAL.search(line):
+            critical.append(line[:180])
+        m = _RE_DEFER_CLEAR.search(line)
+        if m:
+            sid, inst = m.group(1), m.group(2)
+            defer_fails.pop(sid, None)
+            order_rejects.pop(inst, None)
+            continue
+        m = _RE_DEFER_DROP.search(line)
+        if m:
+            dropped = defer_fails.pop(m.group(1), None)
+            if dropped and 'no longer in the book' in line:
+                # A retired sleeve's pre-reload broker rejects must not keep
+                # paging after the sleeve leaves the book.
+                order_rejects.pop(dropped['inst'], None)
+            continue
+        m = _RE_ORDER_REJECT.search(line)
+        if m:
+            inst, code, rest = m.group(1), m.group(2), (m.group(3) or '').strip()
+            rec = order_rejects.get(inst)
+            if rec is None:
+                order_rejects[inst] = {'code': code, 'detail': rest[:120], 'count': 1}
+            else:
+                rec['code'] = code
+                rec['detail'] = rest[:120]
+                rec['count'] += 1
+            continue
+        m = _RE_CLOSE_REJECT.search(line)
+        if m:
+            pos_id, why = m.group(1), m.group(2).strip()
+            rec = close_rejects.get(pos_id)
+            if rec is None:
+                close_rejects[pos_id] = {'why': why[:120], 'count': 1}
+            else:
+                rec['why'] = why[:120]
+                rec['count'] += 1
+            continue
+        m = _RE_DEFER_FAIL.search(line)
+        if m:
+            sid, inst, kind = m.group(1), m.group(2), m.group(3)
+            rec = defer_fails.get(sid)
+            if rec is None:
+                defer_fails[sid] = {'inst': inst, 'kind': kind, 'count': 1}
+            else:
+                rec['kind'] = kind
+                rec['count'] += 1
+            continue
+        m = _RE_PASS_ENTRY_FAIL.search(line)
+        if m:
+            sid, inst = m.group(1), m.group(2)
+            rec = defer_fails.get(sid)
+            if rec is None:
+                defer_fails[sid] = {'inst': inst, 'kind': 'PASS', 'count': 1}
+            else:
+                rec['count'] += 1
+    return {
+        'order_rejects': order_rejects,
+        'close_rejects': close_rejects,
+        'defer_fails': defer_fails,
+        'critical': critical,
+    }
+
+
+def check_order_rejects(log):
+    """Surface broker-side order/close/stop rejections that auth checks ignore.
+
+    2026-12-31: CN50_USD returned `order REJECTED: TRADING_DISABLED` 400+ times
+    while `ctrader (exec)` stayed green because it only matched auth-token errors.
+    """
+    if log is None or not str(log).strip():
+        return [Check('orders', UNKNOWN,
+                      'the pod log could not be read — order rejections are UNVERIFIED')]
+    parsed = parse_order_rejects(log)
+    parts = []
+    fail = False
+    if parsed['critical']:
+        fail = True
+        parts.append(f'STOP/BARE: {parsed["critical"][-1]}')
+    for pos_id, info in sorted(parsed['close_rejects'].items()):
+        fail = True
+        parts.append(f'close {pos_id} REJECTED ({info["why"]}, x{info["count"]})')
+    for inst, info in sorted(parsed['order_rejects'].items()):
+        code = info['code']
+        cnt = info['count']
+        if code in _CRITICAL_ORDER_REJECT_CODES or cnt >= ORDER_REJECT_FAIL_COUNT:
+            fail = True
+        parts.append(f'{inst} {code} (x{cnt})')
+    # Mention failing sleeves when not already covered by an order_reject line,
+    # or attach sleeve names so operators know which sleeve is blocked.
+    for sid, info in sorted(parsed['defer_fails'].items()):
+        if info['count'] >= ORDER_REJECT_FAIL_COUNT or info['inst'] in parsed['order_rejects']:
+            fail = True
+        parts.append(f'{sid} {info["kind"]} FAILED (x{info["count"]})')
+    if not parts:
+        return [Check('orders', OK, 'no unresolved order rejections in the pod log')]
+    detail = '; '.join(parts[:6])
+    if len(parts) > 6:
+        detail += f' (+{len(parts) - 6} more)'
+    return [Check('orders', FAIL if fail else WARN, detail)]
+
+
+def check_deferred(snap, now, log=None):
+    """Inspect deferred_actions.json for stuck or actively failing queued intents."""
+    raw = snap.get('DEFERRED_B64')
+    if not raw or raw == 'NONE':
+        return [Check('deferred', OK, 'no pending deferred orders')]
+    q = _b64json(raw)
+    if q is None:
+        return [Check('deferred', UNKNOWN, 'deferred_actions.json could not be parsed')]
+    if not isinstance(q, dict) or not q:
+        return [Check('deferred', OK, 'no pending deferred orders')]
+
+    parsed = parse_order_rejects(log) if log else {'order_rejects': {}, 'defer_fails': {}}
+    failing = []
+    stale = []
+    waiting = []
+    for sid, entry in sorted(q.items()):
+        if not isinstance(entry, dict):
+            continue
+        inst = entry.get('inst') or '?'
+        kind = entry.get('kind') or '?'
+        created = _parse_dt(entry.get('created'))
+        age_h = ((now - created).total_seconds() / 3600.0) if created else None
+        age_s = f'{age_h:.1f}h' if age_h is not None else '?h'
+        is_failing = (sid in parsed['defer_fails']) or (inst in parsed['order_rejects'])
+        if is_failing:
+            code = (parsed['order_rejects'].get(inst) or {}).get('code')
+            why = f', {code}' if code else ', failing in log'
+            failing.append(f'{sid} ({inst} {kind}, age {age_s}{why})')
+        elif age_h is not None and age_h >= DEFER_WARN_HOURS:
+            stale.append(f'{sid} ({inst} {kind}, age {age_s})')
+        else:
+            waiting.append(f'{sid} ({inst} {kind}, age {age_s})')
+
+    if failing:
+        return [Check('deferred', FAIL,
+                      f'{len(failing)} deferred order(s) failing: ' + '; '.join(failing[:4]))]
+    if stale:
+        return [Check('deferred', WARN,
+                      f'{len(stale)} deferred order(s) stuck >={DEFER_WARN_HOURS:.0f}h: '
+                      + '; '.join(stale[:4]))]
+    if waiting:
+        return [Check('deferred', OK,
+                      f'{len(waiting)} waiting for session open: ' + '; '.join(waiting[:4]))]
+    return [Check('deferred', OK, 'no pending deferred orders')]
 
 
 def check_oanda(snap):
@@ -509,6 +712,150 @@ def check_calendar(now):
                       f'must land before then or the news sleeves go flat')]
     return [Check('calendar', OK, f'release calendar runs to {last} (+{horizon}d)')]
 
+
+# Read-only signal-vs-state parity check run inside the container. NEVER opens a
+# cTrader session (a second auth evicts the live runner); reads only SQLite, JSON
+# state files, and OANDA candles (deduplicated per (inst, tf)). Evaluates at
+# last_pass.json["finished"] so a check between broker midnight (22:00Z) and the
+# 01:15Z daily pass never false-alarms on the un-run bar.
+PARITY_PROBE = r'''
+import json, os, sys
+from datetime import datetime, timedelta, timezone
+import numpy as np
+import pandas as pd
+import fix_runner as fr
+import prop_guard as pg
+from data_fetcher import get_candles_date_range
+from supplementary_data import inject_supplementary_data
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+data_dir = os.path.dirname(os.path.realpath('/app/fix_runner_state.json'))
+receipt = _load(os.path.join(data_dir, 'last_pass.json'), {})
+pass_ts = receipt.get('finished') or receipt.get('started')
+if pass_ts:
+    ref_now = datetime.fromisoformat(str(pass_ts).replace('Z', '+00:00'))
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+else:
+    ref_now = datetime.now(timezone.utc)
+
+halt = _load(os.path.join(data_dir, 'trading_halt.json'), None)
+if halt and fr.halt_is_active(halt, pg._trading_day(ref_now)):
+    print('PARITY_JSON=' + json.dumps({
+        'checked': 0, 'halted': halt.get('kind', 'halt'),
+        'mismatches': [], 'deferred': [], 'errors': [],
+    }))
+    sys.exit(0)
+
+sleeves, _ = fr.load_sleeves()
+state = _load(os.path.join(data_dir, 'fix_runner_state.json'), {})
+deferred = _load(os.path.join(data_dir, 'deferred_actions.json'), {})
+flat_sids = set()
+for fname in ('roll_flat_state.json', 'weekend_flat_state.json'):
+    latch = _load(os.path.join(data_dir, fname), {})
+    if isinstance(latch, dict) and latch.get('closed') and not latch.get('reopened'):
+        reopened = set(latch.get('reopened_sids') or [])
+        flat_sids.update(set(latch.get('closed') or []) - reopened)
+
+ref_date = pg.broker_now(ref_now).date()
+end = (ref_date - timedelta(days=1)).strftime('%Y-%m-%d')
+cache = {}
+mismatches = []
+deferred_list = []
+errors = []
+
+for s in sleeves:
+    sid, inst, tf = s['sid'], s['inst'], s['tf']
+    st = state.get(sid, fr.FLAT())
+    try:
+        key = (inst, tf)
+        if key not in cache:
+            start = ('2015-01-01' if tf == 'W'
+                     else (ref_date - timedelta(days=1825)).strftime('%Y-%m-%d'))
+            base = get_candles_date_range(inst, start, end, granularity=tf).reset_index(drop=True)
+            base['date'] = pd.to_datetime(base['date'])
+            cache[key] = (base, start)
+        base, start = cache[key]
+        df = base.copy()
+        if s['arch'] != 'standard':
+            df = inject_supplementary_data(df, s['arch'], inst, s['instrument2'], start, end, tf)
+        sig_arr = np.asarray(s['fn'](df, s['params'])).astype(float)
+        sig = int(np.sign(sig_arr[-1]))
+        wrong_open = bool(st.get('pos_id')) and int(st.get('side') or 0) != sig
+        needs_act = fr.acts_on_signal(sig, st) or wrong_open
+        if needs_act:
+            if sid in deferred:
+                deferred_list.append(sid)
+            elif sid in flat_sids:
+                pass
+            else:
+                mismatches.append({
+                    'sid': sid, 'inst': inst, 'calc': sig,
+                    'state_sig': st.get('signal'), 'side': st.get('side'),
+                    'pos_id': st.get('pos_id'),
+                })
+    except Exception as exc:
+        errors.append({'sid': sid, 'err': str(exc)[:100]})
+
+print('PARITY_JSON=' + json.dumps({
+    'checked': len(sleeves), 'halted': None,
+    'mismatches': mismatches, 'deferred': deferred_list, 'errors': errors,
+}))
+'''
+
+
+def probe_parity_docker():
+    """-> (payload_dict, error_str). Runs PARITY_PROBE inside the container."""
+    ok, out, err = _docker('exec', CONTAINER, 'python', '-c', PARITY_PROBE, timeout=120)
+    if not ok:
+        return None, f'could not run signal parity probe: {(err or "").strip()[:120]}'
+    for line in reversed((out or '').splitlines()):
+        if line.startswith('PARITY_JSON='):
+            try:
+                return json.loads(line.split('=', 1)[1]), None
+            except Exception as exc:
+                return None, f'unparseable parity JSON: {exc}'
+    return None, 'parity probe returned no PARITY_JSON line'
+
+
+def check_parity(snap, now, probe=None):
+    """Compare recomputed strategy signals at last_pass against fix_runner_state.json."""
+    if probe is None:
+        probe = probe_parity_docker
+    payload, err = probe()
+    if err or not isinstance(payload, dict):
+        return [Check('parity', UNKNOWN, err or 'parity probe returned no data')]
+    if payload.get('halted'):
+        return [Check('parity', OK,
+                      f'trading halt active ({payload["halted"]}) — entry parity paused')]
+    checked = int(payload.get('checked') or 0)
+    mismatches = payload.get('mismatches') or []
+    deferred = payload.get('deferred') or []
+    errors = payload.get('errors') or []
+    if mismatches:
+        items = [f'{m["sid"]} ({m["inst"]} want {m["calc"]:+d}, state sig={m["state_sig"]} side={m["side"]})'
+                 for m in mismatches[:4]]
+        more = f' (+{len(mismatches) - 4} more)' if len(mismatches) > 4 else ''
+        return [Check('parity', FAIL,
+                      f'{len(mismatches)}/{checked} sleeve(s) drifted from strategy signals: '
+                      + '; '.join(items) + more)]
+    if errors:
+        items = [f'{e["sid"]} ({e["err"]})' for e in errors[:3]]
+        return [Check('parity', WARN,
+                      f'{len(errors)}/{checked} sleeve(s) failed signal recompute: '
+                      + '; '.join(items))]
+    if deferred:
+        return [Check('parity', OK,
+                      f'{checked - len(deferred)}/{checked} match pass signals '
+                      f'({len(deferred)} deferred: {", ".join(deferred[:3])})')]
+    return [Check('parity', OK, f'{checked}/{checked} sleeves match pass signals')]
+
 # ---------------------------------------------------------------------------
 # ds81 docker source
 # ---------------------------------------------------------------------------
@@ -614,6 +961,12 @@ def docker_snapshot():
     else:
         snap['LAST_PASS_B64'] = 'NONE'
 
+    defer_path = os.path.join(DATA_DIR, 'deferred_actions.json')
+    if os.path.exists(defer_path):
+        snap['DEFERRED_B64'] = base64.b64encode(open(defer_path, 'rb').read()).decode()
+    else:
+        snap['DEFERRED_B64'] = 'NONE'
+
     for name in sorted(os.listdir(DATA_DIR)) if os.path.isdir(DATA_DIR) else []:
         if name.startswith('prop_guard_state') and name.endswith('.json'):
             snap['guards'][name] = _b64json(
@@ -641,9 +994,13 @@ def unknown_checks(reason):
             Check('runner', UNKNOWN, 'not read'),
             Check('pass', UNKNOWN, 'not read'),
             Check('guard', UNKNOWN, 'not read'),
+            Check('ctrader (exec)', UNKNOWN, 'not read'),
+            Check('orders', UNKNOWN, 'not read'),
+            Check('deferred', UNKNOWN, 'not read'),
             Check('oanda (data)', UNKNOWN, 'not read'),
             Check('limits', UNKNOWN, 'not read'),
-            Check('calendar', UNKNOWN, 'not read')]
+            Check('calendar', UNKNOWN, 'not read'),
+            Check('parity', UNKNOWN, 'not read')]
 
 
 ICONS = {OK: '✅', WARN: '⚠️', FAIL: '❌', UNKNOWN: '❓'}
@@ -701,16 +1058,28 @@ def _first_error_line(proc):
     return None
 
 
-def collect_checks(snap, now, auth_probe=None):
+def collect_checks(snap, now, auth_probe=None, log_reader=None, parity_probe=None,
+                   check_parity_enabled=True):
+    log = None
+    if log_reader is not None:
+        log = log_reader()
     checks = []
     checks += check_pod(snap, now)
     checks += check_runner(snap)
     checks += check_pass(snap, now)
     checks += check_guard(snap, now)
-    checks += check_auth(now, probe=auth_probe)
+    if log_reader is not None:
+        checks += check_auth(now, log=log)
+        checks += check_order_rejects(log)
+        checks += check_deferred(snap, now, log=log)
+    else:
+        checks += check_auth(now, probe=auth_probe)
+        checks += check_deferred(snap, now)
     checks += check_oanda(snap)
     checks += check_limits(snap)
     checks += check_calendar(now)
+    if check_parity_enabled and (parity_probe is not None or log_reader is not None):
+        checks += check_parity(snap, now, probe=parity_probe)
     return checks
 
 
@@ -737,6 +1106,8 @@ def main(argv=None):
                          'zeabur = the standby pod, probed over ssh (default docker)')
     ap.add_argument('--timeout', type=int, default=180,
                     help='seconds to wait for the remote pod probe (zeabur only)')
+    ap.add_argument('--skip-parity', action='store_true',
+                    help='skip live OANDA signal-vs-state parity check')
     args = ap.parse_args(argv)
 
     now = datetime.now(timezone.utc)
@@ -751,12 +1122,19 @@ def main(argv=None):
                 return 0
             snap, error = docker_snapshot()
             auth_probe = probe_auth_docker
+            log_reader = lambda: docker_logs(tail=600) or None
+            parity_probe = probe_parity_docker
         else:
             snap, error = run_probe(timeout=args.timeout)
             auth_probe = probe_auth
+            log_reader = read_pod_log
+            parity_probe = None
     except KeyboardInterrupt:
         return 130
-    checks = unknown_checks(error) if error else collect_checks(snap, now, auth_probe)
+    checks = (unknown_checks(error) if error else
+              collect_checks(snap, now, auth_probe=auth_probe, log_reader=log_reader,
+                             parity_probe=parity_probe,
+                             check_parity_enabled=(args.source == 'docker' and not args.skip_parity)))
 
     report = render(checks, now, 'ds81' if args.source == 'docker' else 'Zeabur')
     print(report)
