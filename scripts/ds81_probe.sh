@@ -66,6 +66,23 @@ case "${1:-health-probe}" in
       else
         echo LAST_PASS_MTIME=0; echo LAST_PASS_B64=NONE
       fi
+      if [ -f $DATA/trade_intraday_now ]; then
+        echo INTRADAY_NOW_PRESENT=1
+        echo INTRADAY_NOW_MTIME=\$(stat -c %Y $DATA/trade_intraday_now 2>/dev/null || echo 0)
+      else
+        echo INTRADAY_NOW_PRESENT=0; echo INTRADAY_NOW_MTIME=0
+      fi
+      if [ -f $DATA/last_intraday_pass.json ]; then
+        echo LAST_INTRADAY_PASS_MTIME=\$(stat -c %Y $DATA/last_intraday_pass.json 2>/dev/null || echo 0)
+        echo LAST_INTRADAY_PASS_B64=\$(base64 -w0 $DATA/last_intraday_pass.json 2>/dev/null)
+      else
+        echo LAST_INTRADAY_PASS_MTIME=0; echo LAST_INTRADAY_PASS_B64=NONE
+      fi
+      if [ -f $DATA/pipeline.db ]; then
+        echo INTRADAY_TFS=\$(python3 -c \"import sqlite3; c=sqlite3.connect('$DATA/pipeline.db'); print(','.join(sorted({(r[0] or '').strip().upper() for r in c.execute(\\\"select timeframe from strategies where status='paper_trading'\\\") if (r[0] or '').strip().upper() in ('H4','H1')})))\" 2>/dev/null || true)
+      else
+        echo INTRADAY_TFS=
+      fi
       echo 'GUARD_STATE_NAMES='\$(ls $DATA/prop_guard_state*.json 2>/dev/null | xargs -r -n1 basename | tr '\n' ',')
       for g in $DATA/prop_guard_state*.json; do
         [ -f \"\$g\" ] || continue

@@ -4,7 +4,7 @@ import json
 import threading
 import time
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 import pandas as pd
@@ -238,6 +238,19 @@ def get_candles(
     return df
 
 
+def _parse_date_bound(value: str) -> datetime:
+    """Parse a 'YYYY-MM-DD' date or ISO-8601 UTC timestamp to naive UTC datetime."""
+    s = str(value).strip()
+    if 'T' in s or ' ' in s:
+        if s.endswith('Z') or s.endswith('z'):
+            s = s[:-1] + '+00:00'
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
+    return datetime.strptime(s, '%Y-%m-%d')
+
+
 def get_candles_date_range(
     instrument: str,
     start_date: str,
@@ -246,7 +259,8 @@ def get_candles_date_range(
     with_spread: bool = False,
 ) -> pd.DataFrame:
     """
-    Convenience wrapper to fetch candles by date strings (YYYY-MM-DD).
+    Convenience wrapper to fetch candles by date strings (YYYY-MM-DD) or
+    ISO-8601 UTC timestamps (e.g. 'YYYY-MM-DDTHH:MM:SSZ' for live intraday).
 
     with_spread=True returns mid OHLC plus a `spread` column = close-time
     ask - bid. Uses a separate cache tag ('ba') so the existing mid-only
@@ -254,19 +268,15 @@ def get_candles_date_range(
     and no avoidable OANDA refetches happen.
     """
     cache_tag = 'ba' if with_spread else 'mid'
+    start_dt = _parse_date_bound(start_date)
+    end_dt = _parse_date_bound(end_date)
     # Ranges that ended >3 days ago can't gain new bars — serve them from cache
     # regardless of TTL. 3-day margin covers weekend/holiday bar-close edges.
-    _immutable = (
-        datetime.strptime(end_date, '%Y-%m-%d')
-        < datetime.now() - timedelta(days=3)
-    )
+    _immutable = end_dt < datetime.utcnow() - timedelta(days=3)
     cached = _load_cached_dataframe(cache_tag, instrument, granularity, start_date, end_date,
                                     immutable=_immutable)
     if cached is not None:
         return cached
-
-    start_dt = datetime.strptime(start_date, '%Y-%m-%d')
-    end_dt = datetime.strptime(end_date, '%Y-%m-%d')
 
     if granularity in INTRADAY_CHUNK_DAYS:
         max_days = INTRADAY_CHUNK_DAYS.get(granularity, 60)

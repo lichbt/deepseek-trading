@@ -77,6 +77,9 @@ Check = namedtuple('Check', 'name status detail')
 # trigger; past 30h an entire daily pass has been missed.
 PASS_WARN_HOURS = 26.0
 PASS_FAIL_HOURS = 30.0
+# Hourly intraday trigger (trade_intraday_now at :02 every UTC hour).
+INTRADAY_PASS_WARN_HOURS = 1.5
+INTRADAY_PASS_FAIL_HOURS = 2.5
 # The wait loop polls every TRIGGER_POLL (60s), so a trigger still sitting on disk
 # after ten minutes means the loop is wedged or the process is dead.
 TRIGGER_STUCK_MINUTES = 10.0
@@ -262,6 +265,54 @@ def _pod_uptime_hours(snap, now):
     return None
 
 
+def _check_intraday_pass(snap, now):
+    checks = []
+    intra_tfs = [t.strip().upper() for t in (snap.get('INTRADAY_TFS') or '').split(',')
+                 if t.strip().upper() in ('H4', 'H1')]
+    if not intra_tfs:
+        return checks
+    ireceipt = _b64json(snap.get('LAST_INTRADAY_PASS_B64'))
+    tf_label = ','.join(sorted(set(intra_tfs)))
+    if not ireceipt:
+        up_h = _pod_uptime_hours(snap, now)
+        if up_h is not None and up_h < PASS_GRACE_HOURS:
+            checks.append(Check('intraday pass', UNKNOWN,
+                                f'book has {tf_label} sleeves; no intraday receipt yet '
+                                f'(pod is only {up_h:.1f}h old)'))
+        else:
+            checks.append(Check('intraday pass', FAIL,
+                                f'book has {tf_label} sleeves but there is NO '
+                                f'last_intraday_pass.json — install the hourly cron '
+                                f'(scripts/ds81_install_cron.sh)'))
+        return checks
+    if not ireceipt.get('ok', False):
+        checks.append(Check('intraday pass', FAIL,
+                            f"last intraday pass ({tf_label}) FAILED: "
+                            f"{ireceipt.get('error')!r} "
+                            f"(finished {ireceipt.get('finished')})"))
+    ifinished = _parse_dt(ireceipt.get('finished'))
+    if ifinished is None:
+        checks.append(Check('intraday pass', UNKNOWN,
+                            f"unparseable intraday receipt finished="
+                            f"{ireceipt.get('finished')!r}"))
+        return checks
+    iage_h = (now - ifinished).total_seconds() / 3600.0
+    if iage_h > INTRADAY_PASS_FAIL_HOURS:
+        checks.append(Check('intraday pass', FAIL,
+                            f'last intraday pass ({tf_label}) finished '
+                            f'{iage_h:.1f}h ago (>{INTRADAY_PASS_FAIL_HOURS:.1f}h) '
+                            f'— hourly intraday trigger missed'))
+    elif iage_h > INTRADAY_PASS_WARN_HOURS:
+        checks.append(Check('intraday pass', WARN,
+                            f'last intraday pass ({tf_label}) finished '
+                            f'{iage_h:.1f}h ago (>{INTRADAY_PASS_WARN_HOURS:.1f}h)'))
+    elif ireceipt.get('ok', False):
+        checks.append(Check('intraday pass', OK,
+                            f'last intraday pass ({tf_label}) finished '
+                            f'{iage_h:.1f}h ago and reported ok'))
+    return checks
+
+
 def check_pass(snap, now):
     checks = []
     present = str(snap.get('TRADE_NOW_PRESENT', '')).strip() == '1'
@@ -276,6 +327,20 @@ def check_pass(snap, now):
         else:
             checks.append(Check('trigger', WARN,
                                 'a trade trigger is pending and young — a pass is '
+                                'in flight right now'))
+
+    intra_present = str(snap.get('INTRADAY_NOW_PRESENT', '')).strip() == '1'
+    if intra_present:
+        imtime = _int(snap.get('INTRADAY_NOW_MTIME'), 0) or 0
+        iage_min = (now.timestamp() - imtime) / 60.0 if imtime else None
+        if iage_min is not None and iage_min > TRIGGER_STUCK_MINUTES:
+            checks.append(Check('intraday trigger', FAIL,
+                                f'a trade_intraday_now trigger has sat unconsumed for '
+                                f'{iage_min:.0f} min (the loop polls every 60s) — '
+                                f'the runner is wedged or dead'))
+        else:
+            checks.append(Check('intraday trigger', WARN,
+                                'an intraday trigger is pending and young — a pass is '
                                 'in flight right now'))
 
     mode = (snap.get('env', {}).get('RUNNER_MODE') or '').strip().lower()
@@ -299,7 +364,7 @@ def check_pass(snap, now):
                                 'the volume — no trigger has ever been consumed. '
                                 'Check that the host cron is installed '
                                 '(zeabur_interlock.sh cron-show)'))
-        return checks
+        return checks + _check_intraday_pass(snap, now)
 
     if not receipt.get('ok', False):
         checks.append(Check('pass', FAIL,
@@ -309,7 +374,7 @@ def check_pass(snap, now):
     if finished is None:
         checks.append(Check('pass', UNKNOWN,
                             f"unparseable receipt finished={receipt.get('finished')!r}"))
-        return checks
+        return checks + _check_intraday_pass(snap, now)
     age_h = (now - finished).total_seconds() / 3600.0
     if age_h > PASS_FAIL_HOURS:
         checks.append(Check('pass', FAIL,
@@ -322,7 +387,7 @@ def check_pass(snap, now):
                             f'trigger should leave it'))
     elif receipt.get('ok', False):
         checks.append(Check('pass', OK, f'last pass finished {age_h:.1f}h ago and reported ok'))
-    return checks
+    return checks + _check_intraday_pass(snap, now)
 
 
 def check_guard(snap, now):
@@ -534,6 +599,29 @@ def read_env_file(path=None):
         pass
     return env
 
+
+def _read_intraday_tfs_local(data_dir):
+    """Comma-separated sorted intraday timeframes (H1/H4) in paper_trading."""
+    db_path = os.path.join(data_dir, 'pipeline.db')
+    if not os.path.exists(db_path):
+        return ''
+    try:
+        import sqlite3
+        con = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+        try:
+            tfs = sorted({
+                (r[0] or '').strip().upper()
+                for r in con.execute(
+                    "SELECT timeframe FROM strategies WHERE status='paper_trading'"
+                )
+                if (r[0] or '').strip().upper() in ('H4', 'H1')
+            })
+            return ','.join(tfs)
+        finally:
+            con.close()
+    except Exception:
+        return ''
+
 def docker_logs(tail=500):
     ok, out, _ = _docker('logs', '--tail', str(tail), CONTAINER)
     return out if ok else ''
@@ -613,6 +701,18 @@ def docker_snapshot():
         snap['LAST_PASS_B64'] = base64.b64encode(open(receipt, 'rb').read()).decode()
     else:
         snap['LAST_PASS_B64'] = 'NONE'
+
+    itrig = os.path.join(DATA_DIR, 'trade_intraday_now')
+    snap['INTRADAY_NOW_PRESENT'] = '1' if os.path.exists(itrig) else '0'
+    snap['INTRADAY_NOW_MTIME'] = str(int(os.path.getmtime(itrig))) if os.path.exists(itrig) else '0'
+
+    ireceipt = os.path.join(DATA_DIR, 'last_intraday_pass.json')
+    if os.path.exists(ireceipt):
+        snap['LAST_INTRADAY_PASS_B64'] = base64.b64encode(open(ireceipt, 'rb').read()).decode()
+    else:
+        snap['LAST_INTRADAY_PASS_B64'] = 'NONE'
+
+    snap['INTRADAY_TFS'] = _read_intraday_tfs_local(DATA_DIR)
 
     for name in sorted(os.listdir(DATA_DIR)) if os.path.isdir(DATA_DIR) else []:
         if name.startswith('prop_guard_state') and name.endswith('.json'):
