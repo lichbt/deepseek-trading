@@ -84,7 +84,8 @@ def _sync_ds81(repo_root: Path, tmpdir: Path, ds81_host: str, use_local_snapshot
             )
             env_proc = subprocess.run(
                 ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ds81_host,
-                 'grep -E "^(BASE_RISK|BOOK_SCALE|FIX_MAXRISK|CLUSTER_CAP|ROLL_FLAT|'
+                 'grep -E "^(BASE_RISK|BOOK_SCALE|FIX_MAXRISK|CLUSTER_CAP|CLUSTER_CAPS|'
+                 'EQUITY_CLUSTER_CAP|FRAGILE_HAIRCUT|ROLL_FLAT|'
                  'WEEKEND_FLAT|PROP_HALT_FRACTION)" /srv/ctrader/env'],
                 check=True, capture_output=True, text=True, timeout=15,
             )
@@ -116,13 +117,30 @@ def _sync_ds81(repo_root: Path, tmpdir: Path, ds81_host: str, use_local_snapshot
     return book_db, book_state, env_knobs, source
 
 
-def _parse_live_config(env_knobs: dict[str, str]):
+def _parse_live_config(env_knobs: dict[str, str], live_state_raw: dict | None = None):
     base_risk = float(env_knobs.get("BASE_RISK") or os.getenv("BASE_RISK") or "0.005")
     book_scale = float(env_knobs.get("BOOK_SCALE") or os.getenv("BOOK_SCALE") or "1.0")
     eff_risk = base_risk * book_scale
     max_risk = float(env_knobs.get("FIX_MAXRISK") or os.getenv("FIX_MAXRISK") or "0.02")
     cluster_cap = float(env_knobs.get("CLUSTER_CAP") or os.getenv("CLUSTER_CAP") or "99.0")
     halt_frac = float(env_knobs.get("PROP_HALT_FRACTION") or os.getenv("PROP_HALT_FRACTION") or "0.80")
+
+    # Per-cluster caps: prefer ds81 /srv/ctrader/env, fall back to baked portfolio_state.json
+    cluster_caps: dict[str, float] = {}
+    if live_state_raw:
+        for k, v in (live_state_raw.get("cluster_caps") or {}).items():
+            cluster_caps[str(k).strip().lower()] = float(v)
+        if live_state_raw.get("equity_cluster_cap") is not None:
+            cluster_caps["equity"] = float(live_state_raw["equity_cluster_cap"])
+    raw_caps = (env_knobs.get("CLUSTER_CAPS") or os.getenv("CLUSTER_CAPS") or "").strip()
+    if raw_caps and raw_caps.lower() not in ("off", "none", "0", "false"):
+        for item in raw_caps.split(","):
+            if ":" in item:
+                c, v = item.split(":", 1)
+                cluster_caps[c.strip().lower()] = float(v.strip())
+    eq_raw = (env_knobs.get("EQUITY_CLUSTER_CAP") or os.getenv("EQUITY_CLUSTER_CAP") or "").strip()
+    if eq_raw and eq_raw.lower() not in ("off", "none", "false"):
+        cluster_caps["equity"] = float(eq_raw)
 
     roll_on = str(env_knobs.get("ROLL_FLAT", "1")).lower() not in ("0", "false", "off")
     roll_inst = (
@@ -147,6 +165,7 @@ def _parse_live_config(env_knobs: dict[str, str]):
         "eff_risk": eff_risk,
         "max_risk": max_risk,
         "cluster_cap": cluster_cap,
+        "cluster_caps": cluster_caps,
         "halt_fraction": halt_frac,
         "roll_flat": roll_flat,
         "weekend_flat": weekend_flat,
@@ -304,19 +323,27 @@ def _classify_beta_risk(inst: str) -> bool:
     }
 
 
-def _arm_weights(sids: list[str], cluster_cap: float, portfolio_mod):
-    """Compute equal-risk weights honoring live CLUSTER_CAP semantics."""
+def _arm_weights(
+    sids: list[str],
+    cluster_cap: float,
+    portfolio_mod,
+    cluster_caps: dict[str, float] | None = None,
+    instruments: dict[str, str] | None = None,
+):
+    """Compute equal-risk weights honoring live CLUSTER_CAP and per-cluster cap overrides."""
     n = len(sids)
     if n == 0:
         return {}, 0.0
     raw = {sid: 1.0 / n for sid in sids}
-    if cluster_cap >= 50.0:
+    caps = cluster_caps or {}
+    if cluster_cap >= 50.0 and not caps:
         return raw, sum(raw.values())
-    # Apply portfolio._apply_cluster_caps with live cap
     orig_cap = getattr(portfolio_mod, "CLUSTER_CAP", 3.0)
     try:
         portfolio_mod.CLUSTER_CAP = cluster_cap
-        capped, _ = portfolio_mod._apply_cluster_caps(raw)
+        capped = portfolio_mod._apply_cluster_caps(
+            raw, instruments=instruments, cluster_caps=caps
+        )
         return capped, sum(capped.values())
     finally:
         portfolio_mod.CLUSTER_CAP = orig_cap
@@ -488,7 +515,8 @@ def main():
         book_db, book_state_path, env_knobs, book_source = _sync_ds81(
             repo_root, tmpdir, args.ds81, args.local_snapshot
         )
-        live_cfg = _parse_live_config(env_knobs)
+        live_state_raw = json.loads(book_state_path.read_text())
+        live_cfg = _parse_live_config(env_knobs, live_state_raw=live_state_raw)
 
         # Propagate live ds81 carry scopes into os.environ so evaluate_strategy & oanda_book_simulator align
         os.environ["ROLL_FLAT"] = "0" if live_cfg["roll_flat"] == "off" else "1"
@@ -498,18 +526,21 @@ def main():
         if live_cfg["weekend_flat"] != "off":
             os.environ["WEEKEND_FLAT_INSTRUMENTS"] = live_cfg["weekend_flat"]
 
-        live_state_raw = json.loads(book_state_path.read_text())
         live_weights = live_state_raw.get("weights", {})
         live_sids = sorted(live_weights.keys())
         deployed_risk = sum(float(v) for v in live_weights.values())
 
+        caps_note = (
+            f" ({', '.join(f'{k}={v:g}' for k, v in sorted(live_cfg['cluster_caps'].items()))})"
+            if live_cfg["cluster_caps"] else ""
+        )
         print("=" * 80)
         print(f"DAILY SLEEVE EVALUATION — {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
         print(f"Repo root   : {repo_root}")
         print(f"Live book   : {len(live_sids)} sleeves | deployed_risk={deployed_risk:.4f} | source={book_source}")
         print(f"Live knobs  : BASE_RISK={live_cfg['base_risk']} x BOOK_SCALE={live_cfg['book_scale']} "
               f"= EFF_RISK {live_cfg['eff_risk']:.6f} | FIX_MAXRISK={live_cfg['max_risk']} "
-              f"| CLUSTER_CAP={live_cfg['cluster_cap']} | HALT={live_cfg['halt_fraction']}")
+              f"| CLUSTER_CAP={live_cfg['cluster_cap']}{caps_note} | HALT={live_cfg['halt_fraction']}")
         print(f"Carry policy: roll_flat={live_cfg['roll_flat']} | weekend_flat={live_cfg['weekend_flat']} "
               f"| monday_reentry={live_cfg['monday_reentry']}")
 
@@ -993,6 +1024,10 @@ def main():
         arm_defs = {"LIVE_BASE": {"action": "BASE", "add": [], "remove": [], "peers_map": {}, "desc": "Live ds81 book"}}
         arm_defs.update(mc_arms)
 
+        arm_inst_map = {
+            sid: (row.get("instrument") or P._infer_instrument(sid))
+            for sid, row in {**live_db_rows, **cand_rows_for_sim}.items()
+        }
         # Build pickled sleeve blobs per arm ONCE, then run all (window, arm) sims in parallel
         arm_meta = {}
         sim_jobs = []
@@ -1000,7 +1035,11 @@ def main():
             arm_sids = list(dict.fromkeys(
                 [s for s in live_sids if s not in arm["remove"]] + list(arm["add"])
             ))
-            arm_w, arm_dep_risk = _arm_weights(arm_sids, live_cfg["cluster_cap"], P)
+            arm_w, arm_dep_risk = _arm_weights(
+                arm_sids, live_cfg["cluster_cap"], P,
+                cluster_caps=live_cfg["cluster_caps"],
+                instruments=arm_inst_map,
+            )
             n_arm = len(arm_sids)
             arm_sleeves = []
             for sid in arm_sids:

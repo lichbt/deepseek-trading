@@ -839,6 +839,45 @@ def inverse_vol_weights(returns_dict: Dict[str, pd.Series], signals_dict: Dict[s
 # dict when a new instrument class is added.
 CLUSTER_CAP = float(os.getenv('CLUSTER_CAP', '3.0'))   # per-cluster weight_scale cap; .env override (The5ers deploy uses 2.0)
 
+
+def _parse_cluster_cap_overrides() -> Dict[str, float]:
+    """Parse optional per-cluster weight_scale caps from env.
+
+    Supports:
+      - CLUSTER_CAPS="equity:6.0,crypto:2.0" (comma-separated cluster:cap pairs)
+      - EQUITY_CLUSTER_CAP="6.0" (convenience override for the 'equity' cluster;
+        takes precedence over CLUSTER_CAPS if both are set; 'off'/'none'/'' = unset)
+
+    Empty/unset leaves all clusters on the global CLUSTER_CAP (fully backwards-compatible).
+    """
+    overrides: Dict[str, float] = {}
+    raw_map = os.getenv('CLUSTER_CAPS', '').strip()
+    if raw_map and raw_map.lower() not in ('off', 'none', '0', 'false'):
+        for item in raw_map.split(','):
+            item = item.strip()
+            if not item:
+                continue
+            if ':' not in item:
+                raise ValueError(f"CLUSTER_CAPS entry must be 'cluster:cap', got {item!r}")
+            cluster, val_str = item.split(':', 1)
+            cluster = cluster.strip().lower()
+            val = float(val_str.strip())
+            if val <= 0:
+                raise ValueError(f"CLUSTER_CAPS cap for {cluster!r} must be > 0, got {val}")
+            overrides[cluster] = val
+
+    eq_raw = os.getenv('EQUITY_CLUSTER_CAP', '').strip()
+    if eq_raw and eq_raw.lower() not in ('off', 'none', 'false'):
+        eq_val = float(eq_raw)
+        if eq_val <= 0:
+            raise ValueError(f"EQUITY_CLUSTER_CAP must be > 0, got {eq_val}")
+        overrides['equity'] = eq_val
+
+    return overrides
+
+
+CLUSTER_CAP_OVERRIDES: Dict[str, float] = _parse_cluster_cap_overrides()
+
 # Allocation scheme. 'invvol' (default) is the incumbent inverse-vol x conviction
 # vector; 'equal' gives every sleeve with a track record the same weight. Defaults
 # to the incumbent so this code change is INERT until an env says otherwise, and so
@@ -868,15 +907,17 @@ _CLUSTER = {
 def _apply_cluster_caps(
     weights: Dict[str, float],
     instruments: Dict[str, str] = None,
+    cluster_caps: Dict[str, float] = None,
 ) -> Dict[str, float]:
     """Scale down any instrument cluster whose summed weight_scale (own_weight x n)
-    exceeds CLUSTER_CAP. No renormalise — the freed risk is dropped, not reshuffled
+    exceeds its cluster cap (per-cluster override in cluster_caps / CLUSTER_CAP_OVERRIDES,
+    else global CLUSTER_CAP). No renormalise — the freed risk is dropped, not reshuffled
     into other clusters (that's the point: less concentrated tail exposure)."""
     n = len(weights)
     if n == 0:
         return weights
     inst_map = instruments or {}
-    cap_frac = CLUSTER_CAP / n
+    overrides = CLUSTER_CAP_OVERRIDES if cluster_caps is None else cluster_caps
     csum: Dict[str, float] = {}
     clusters: Dict[str, str] = {}
     for sid, w in weights.items():
@@ -884,8 +925,13 @@ def _apply_cluster_caps(
         c = _CLUSTER.get(inst, 'other')
         clusters[sid] = c
         csum[c] = csum.get(c, 0.0) + w
-    return {sid: w * min(1.0, cap_frac / csum[clusters[sid]])
-            for sid, w in weights.items()}
+    out: Dict[str, float] = {}
+    for sid, w in weights.items():
+        c = clusters[sid]
+        cap_frac = float(overrides.get(c, CLUSTER_CAP)) / n
+        scale = min(1.0, cap_frac / csum[c]) if csum[c] > 0 else 1.0
+        out[sid] = w * scale
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1132,7 +1178,8 @@ def main() -> None:
                     if json.loads(r.get("torture_flags") or "[]")}
     flagged_ids  = {weaker for _, _, _, weaker in corr_flags}
     haircut_ids  = fragile_ids | flagged_ids
-    if os.getenv('FRAGILE_HAIRCUT', 'on').strip().lower() in ('off', '0', 'false'):
+    fragile_haircut_on = os.getenv('FRAGILE_HAIRCUT', 'on').strip().lower() not in ('off', '0', 'false')
+    if not fragile_haircut_on:
         haircut_ids = set()
 
     if haircut_ids:
@@ -1181,6 +1228,9 @@ def main() -> None:
     sharpe_str = f"{port_sharpe:.3f}" if not np.isnan(port_sharpe) else "N/A"
     print(f"  Portfolio Sharpe  : {sharpe_str}")
     print(f"  Max drawdown      : {max_dd*100:.2f}%")
+    if CLUSTER_CAP_OVERRIDES:
+        caps_str = ", ".join(f"{k}={v:g}" for k, v in sorted(CLUSTER_CAP_OVERRIDES.items()))
+        print(f"  Per-cluster caps  : {caps_str} (default CLUSTER_CAP={CLUSTER_CAP:g})")
     if haircut_ids:
         print(f"\n  ⚠  50% haircut applied to: {', '.join(_short(s, 30) for s in sorted(haircut_ids))}")
         print(f"     (fragile torture flags or high correlation)")
@@ -1194,6 +1244,8 @@ def main() -> None:
             # inverse-vol state file are indistinguishable once written, and the
             # book's magnitude would be unattributable after the fact.
             "weighting": WEIGHTING,
+            "fragile_haircut": fragile_haircut_on,
+            "cluster_cap": CLUSTER_CAP,
             "n_strategies": len(weights),
             "weights": weights,
             "decay_status": {sid: d.get('status') for sid, d in decay.items()},
@@ -1206,6 +1258,10 @@ def main() -> None:
                 for a, b, c, weaker in corr_flags
             ],
         }
+        if CLUSTER_CAP_OVERRIDES:
+            state["cluster_caps"] = dict(CLUSTER_CAP_OVERRIDES)
+            if "equity" in CLUSTER_CAP_OVERRIDES:
+                state["equity_cluster_cap"] = CLUSTER_CAP_OVERRIDES["equity"]
         # ATOMIC. live_test re-reads this file on every evaluated bar, and this
         # writer runs at 00:05 while the book is live — a plain truncate-and-write
         # leaves a window where a reader sees half a JSON document. Write to a
