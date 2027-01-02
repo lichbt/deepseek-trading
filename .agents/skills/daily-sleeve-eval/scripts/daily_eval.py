@@ -159,6 +159,31 @@ def _parse_live_config(env_knobs: dict[str, str], live_state_raw: dict | None = 
         "0", "false", "off"
     )
 
+    weighting = (
+        env_knobs.get("WEIGHTING")
+        or (live_state_raw.get("weighting") if live_state_raw else None)
+        or os.getenv("WEIGHTING")
+        or "equal"
+    ).strip().lower()
+    erc_min_ws = float(
+        env_knobs.get("ERC_MIN_WS")
+        or (live_state_raw.get("erc_min_ws") if live_state_raw and live_state_raw.get("erc_min_ws") is not None else None)
+        or os.getenv("ERC_MIN_WS")
+        or "0.35"
+    )
+    erc_max_ws = float(
+        env_knobs.get("ERC_MAX_WS")
+        or (live_state_raw.get("erc_max_ws") if live_state_raw and live_state_raw.get("erc_max_ws") is not None else None)
+        or os.getenv("ERC_MAX_WS")
+        or "1.50"
+    )
+    erc_shrinkage = float(
+        env_knobs.get("ERC_SHRINKAGE")
+        or (live_state_raw.get("erc_shrinkage") if live_state_raw and live_state_raw.get("erc_shrinkage") is not None else None)
+        or os.getenv("ERC_SHRINKAGE")
+        or "0.15"
+    )
+
     return {
         "base_risk": base_risk,
         "book_scale": book_scale,
@@ -166,6 +191,10 @@ def _parse_live_config(env_knobs: dict[str, str], live_state_raw: dict | None = 
         "max_risk": max_risk,
         "cluster_cap": cluster_cap,
         "cluster_caps": cluster_caps,
+        "weighting": weighting,
+        "erc_min_ws": erc_min_ws,
+        "erc_max_ws": erc_max_ws,
+        "erc_shrinkage": erc_shrinkage,
         "halt_fraction": halt_frac,
         "roll_flat": roll_flat,
         "weekend_flat": weekend_flat,
@@ -323,18 +352,47 @@ def _classify_beta_risk(inst: str) -> bool:
     }
 
 
+def _sleeve_1r_daily(slv, pd, np):
+    """Build causal ATR-1R daily return series from an already-constructed Sleeve."""
+    f = slv.frame
+    ret = slv.signal.shift(1).fillna(0).astype(float) * f["close"].pct_change().fillna(0.0)
+    stop_pct = (slv.stop_mult * slv.atr / f["close"].replace(0, np.nan)).shift(1)
+    r_vals = ret.to_numpy(dtype=float)
+    sp_vals = stop_pct.to_numpy(dtype=float)
+    r_unit = np.where((sp_vals > 1e-6) & np.isfinite(sp_vals), r_vals / sp_vals, 0.0)
+    r_unit = np.clip(r_unit, -1.5, 5.0)
+    dates = pd.to_datetime(f["date"], utc=True).dt.normalize().dt.tz_localize(None)
+    s = pd.Series(r_unit, index=dates).groupby(level=0).sum()
+    s.name = slv.sid
+    return s
+
+
 def _arm_weights(
     sids: list[str],
     cluster_cap: float,
     portfolio_mod,
     cluster_caps: dict[str, float] | None = None,
     instruments: dict[str, str] | None = None,
+    weighting: str = "equal",
+    risk_returns_by_sid: dict | None = None,
+    erc_min_ws: float = 0.35,
+    erc_max_ws: float = 1.50,
+    erc_shrinkage: float = 0.15,
 ):
-    """Compute equal-risk weights honoring live CLUSTER_CAP and per-cluster cap overrides."""
+    """Compute arm weights honoring live WEIGHTING ('equal'/'erc'), CLUSTER_CAP, and per-cluster overrides."""
     n = len(sids)
     if n == 0:
         return {}, 0.0
-    raw = {sid: 1.0 / n for sid in sids}
+    if weighting == "erc" and risk_returns_by_sid and hasattr(portfolio_mod, "compute_erc_weights"):
+        sub = {sid: risk_returns_by_sid[sid] for sid in sids if sid in risk_returns_by_sid}
+        elig = [sid for sid, ser in sub.items() if int((ser != 0.0).sum()) >= 5]
+        raw = portfolio_mod.compute_erc_weights(
+            sub, active_sids=elig, min_ws=erc_min_ws, max_ws=erc_max_ws, shrinkage=erc_shrinkage
+        )
+        for sid in sids:
+            raw.setdefault(sid, 0.0)
+    else:
+        raw = {sid: 1.0 / n for sid in sids}
     caps = cluster_caps or {}
     if cluster_cap >= 50.0 and not caps:
         return raw, sum(raw.values())
@@ -539,7 +597,7 @@ def main():
         print(f"Repo root   : {repo_root}")
         print(f"Live book   : {len(live_sids)} sleeves | deployed_risk={deployed_risk:.4f} | source={book_source}")
         print(f"Live knobs  : BASE_RISK={live_cfg['base_risk']} x BOOK_SCALE={live_cfg['book_scale']} "
-              f"= EFF_RISK {live_cfg['eff_risk']:.6f} | FIX_MAXRISK={live_cfg['max_risk']} "
+              f"= EFF_RISK {live_cfg['eff_risk']:.6f} | WEIGHTING={live_cfg['weighting']} | FIX_MAXRISK={live_cfg['max_risk']} "
               f"| CLUSTER_CAP={live_cfg['cluster_cap']}{caps_note} | HALT={live_cfg['halt_fraction']}")
         print(f"Carry policy: roll_flat={live_cfg['roll_flat']} | weekend_flat={live_cfg['weekend_flat']} "
               f"| monday_reentry={live_cfg['monday_reentry']}")
@@ -1028,6 +1086,10 @@ def main():
             sid: (row.get("instrument") or P._infer_instrument(sid))
             for sid, row in {**live_db_rows, **cand_rows_for_sim}.items()
         }
+        risk_returns_by_sid = {}
+        if live_cfg["weighting"] == "erc":
+            for sid, slv in {**base_sleeves_by_sid, **cand_sleeves_by_sid}.items():
+                risk_returns_by_sid[sid] = _sleeve_1r_daily(slv, pd, np)
         # Build pickled sleeve blobs per arm ONCE, then run all (window, arm) sims in parallel
         arm_meta = {}
         sim_jobs = []
@@ -1039,6 +1101,11 @@ def main():
                 arm_sids, live_cfg["cluster_cap"], P,
                 cluster_caps=live_cfg["cluster_caps"],
                 instruments=arm_inst_map,
+                weighting=live_cfg["weighting"],
+                risk_returns_by_sid=risk_returns_by_sid,
+                erc_min_ws=live_cfg["erc_min_ws"],
+                erc_max_ws=live_cfg["erc_max_ws"],
+                erc_shrinkage=live_cfg["erc_shrinkage"],
             )
             n_arm = len(arm_sids)
             arm_sleeves = []

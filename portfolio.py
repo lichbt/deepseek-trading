@@ -249,14 +249,47 @@ def _return_dates(data: pd.DataFrame, n_returns: int) -> pd.DatetimeIndex:
     raise ValueError(f"cannot align {n_returns} returns to {len(dates)} candles")
 
 
+def _atr_1r_daily(
+    data: pd.DataFrame,
+    raw_returns: pd.Series,
+    best_params: Dict,
+    sid: str,
+) -> pd.Series:
+    """Convert bar strategy returns to causal 1R units (ret / (stop_mult * ATR_{t-1}/close_{t-1})).
+
+    Matches fix_runner / oanda_book_simulator ATR stop sizing so covariance-based
+    ERC equalises *realised risk contribution* (activity x stop-multiple vol x
+    cross-sleeve correlation) rather than double-normalising raw instrument vol.
+    """
+    atr_w = int(best_params.get("atr_window", 14))
+    stop_m = float(best_params.get("stop_mult", 2.0))
+    tr = pd.concat([
+        data["high"] - data["low"],
+        (data["high"] - data["close"].shift(1)).abs(),
+        (data["low"] - data["close"].shift(1)).abs(),
+    ], axis=1).max(axis=1)
+    atr_s = tr.rolling(atr_w).mean()
+    stop_pct = (stop_m * atr_s / data["close"].replace(0, np.nan)).shift(1)
+    dates = _return_dates(data, len(raw_returns)).normalize().tz_localize(None)
+    sp_vals = stop_pct.iloc[-len(raw_returns):].to_numpy(dtype=float)
+    r_vals = np.asarray(raw_returns, dtype=float)
+    r_unit = np.where((sp_vals > 1e-6) & np.isfinite(sp_vals), r_vals / sp_vals, 0.0)
+    r_unit = np.clip(r_unit, -1.5, 5.0)
+    daily_1r = pd.Series(r_unit, index=dates).groupby(level=0).sum()
+    daily_1r.name = sid
+    return daily_1r
+
+
 def build_strategy_returns(
     row: Dict,
     start: str,
     end: str,
-) -> Optional[Tuple[pd.Series, pd.Series]]:
+    return_risk_normalized: bool = False,
+) -> Optional[Tuple]:
     """
     Reconstruct daily strategy returns + bar-aligned signals from code + best_params
-    over [start, end]. Returns (daily_returns, bar_signals) or None.
+    over [start, end]. Returns (daily_returns, bar_signals) or
+    (daily_returns, bar_signals, daily_1r_returns) when return_risk_normalized=True.
     """
     sid        = row["id"]
     tf         = row["timeframe"] or "D"
@@ -334,6 +367,9 @@ def build_strategy_returns(
 
     sig = pd.Series(np.asarray(signals), index=pd.to_datetime(data["date"]).values).fillna(0)
     sig.index = pd.to_datetime(sig.index).normalize().tz_localize(None)
+    if return_risk_normalized:
+        daily_1r = _atr_1r_daily(data, returns, best_params, sid)
+        return daily, sig, daily_1r
     return daily, sig
 
 
@@ -759,10 +795,106 @@ CONVICTION = {
 }
 
 
-def inverse_vol_weights(returns_dict: Dict[str, pd.Series], signals_dict: Dict[str, pd.Series] = None, wf_scores: Dict[str, float] = None, apply_decay: bool = True) -> Dict[str, float]:
+# Covariance Risk Parity (WEIGHTING=erc) knobs.
+# Operates on causal ATR-1R normalised daily returns so live ATR stop-sizing
+# is not double-counted; clamps per-sleeve weight_scale = w_i * N into
+# [ERC_MIN_WS, ERC_MAX_WS] while preserving sum(w) == 1.0 before cluster caps.
+ERC_SHRINKAGE = float(os.getenv('ERC_SHRINKAGE', '0.15'))
+ERC_MIN_WS = float(os.getenv('ERC_MIN_WS', '0.35'))
+ERC_MAX_WS = float(os.getenv('ERC_MAX_WS', '1.50'))
+
+
+def compute_erc_weights(
+    risk_returns_dict: Dict[str, pd.Series],
+    active_sids: Optional[List[str]] = None,
+    min_ws: Optional[float] = None,
+    max_ws: Optional[float] = None,
+    shrinkage: Optional[float] = None,
+    max_iter: int = 500,
+) -> Dict[str, float]:
+    """Equal Risk Contribution (Risk Parity) weights on shrunk daily covariance.
+
+    Solves w_i * (C @ w)_i = constant for active sleeves, then iteratively clamps
+    weight_scale (w_i * N_total) into [min_ws, max_ws] while maintaining sum(w) == 1.
+    Sleeves absent from active_sids (e.g. <5 active bars) remain at 0.0.
     """
-    Compute inverse-volatility weights (annualised daily vol) so each strategy
-    contributes approximately equal risk to the portfolio.
+    all_sids = list(risk_returns_dict.keys())
+    if not all_sids:
+        return {}
+    elig = [s for s in (active_sids if active_sids is not None else all_sids) if s in risk_returns_dict]
+    if not elig:
+        return {s: 0.0 for s in all_sids}
+
+    sh = ERC_SHRINKAGE if shrinkage is None else float(shrinkage)
+    lo_ws = ERC_MIN_WS if min_ws is None else float(min_ws)
+    hi_ws = ERC_MAX_WS if max_ws is None else float(max_ws)
+    n_tot = len(all_sids)
+    n_elig = len(elig)
+    if n_elig == 1:
+        return {s: (1.0 if s == elig[0] else 0.0) for s in all_sids}
+
+    df = pd.DataFrame({s: risk_returns_dict[s] for s in elig}).dropna(how="all").fillna(0.0)
+    cov = df.cov().fillna(0.0).to_numpy(dtype=float, copy=True)
+    diag = np.diag(np.diag(cov))
+    c_mat = (1.0 - sh) * cov + sh * diag + np.eye(n_elig) * 1e-10
+
+    w = np.ones(n_elig, dtype=float) / n_elig
+    for _ in range(max_iter):
+        rc = w * (c_mat @ w)
+        tot = float(rc.sum())
+        if tot <= 0.0:
+            break
+        w_next = w * np.sqrt((tot / n_elig) / np.maximum(rc, 1e-15))
+        s_next = float(w_next.sum())
+        if s_next <= 0.0:
+            break
+        w_next /= s_next
+        if float(np.max(np.abs(w_next - w))) < 1e-10:
+            w = w_next
+            break
+        w = w_next
+
+    # Clamp weight_scale = w_i * n_tot into [lo_ws, hi_ws] while keeping sum(w) == 1.0
+    # Ensure bounds are feasible for the eligible subset (lo * n_elig <= n_tot <= hi * n_elig)
+    lo_w = min(lo_ws / n_tot, 1.0 / n_elig)
+    hi_w = max(hi_ws / n_tot, 1.0 / n_elig)
+    for _ in range(50):
+        w = np.clip(w, lo_w, hi_w)
+        s = float(w.sum())
+        if s <= 0.0:
+            w = np.ones(n_elig, dtype=float) / n_elig
+            break
+        if abs(s - 1.0) < 1e-10:
+            break
+        # Rescale only unclamped entries when possible so clamped bounds hold cleanly
+        free = (w > lo_w + 1e-12) if s > 1.0 else (w < hi_w - 1e-12)
+        if np.any(free):
+            fixed_sum = float(w[~free].sum())
+            free_sum = float(w[free].sum())
+            target_free = max(0.0, 1.0 - fixed_sum)
+            if free_sum > 0.0:
+                w[free] *= target_free / free_sum
+            else:
+                w /= s
+        else:
+            w /= s
+    w /= float(w.sum())
+
+    out = {s: 0.0 for s in all_sids}
+    for i, s in enumerate(elig):
+        out[s] = float(w[i])
+    return out
+
+
+def inverse_vol_weights(
+    returns_dict: Dict[str, pd.Series],
+    signals_dict: Dict[str, pd.Series] = None,
+    wf_scores: Dict[str, float] = None,
+    apply_decay: bool = True,
+    risk_returns_dict: Dict[str, pd.Series] = None,
+) -> Dict[str, float]:
+    """
+    Compute portfolio weights according to WEIGHTING ('invvol', 'equal', or 'erc').
     """
     signals_dict = signals_dict or {sid: pd.Series(0, index=ret.index) for sid, ret in returns_dict.items()}
     wf_scores = wf_scores or {}
@@ -816,12 +948,31 @@ def inverse_vol_weights(returns_dict: Dict[str, pd.Series], signals_dict: Dict[s
             * (decay_conviction_scale(decay[sid]['status']) if apply_decay else 1.0)
             for sid, iv in inv_vols.items()
         }
+    elif WEIGHTING == 'erc':
+        # EQUAL RISK CONTRIBUTION (Covariance Risk Parity) on ATR-1R normalised
+        # daily returns (fallback: active-day-vol normalised returns when called
+        # without risk_returns_dict). Equalises each sleeve's marginal portfolio
+        # risk contribution, down-weighting noisy/correlated sleeves without
+        # diluting selective independent ones. Bypasses manual CONVICTION just
+        # like 'equal'; runtime decay_kelly_scale still applies.
+        elig = [sid for sid, v in vols.items() if _has_history(v)]
+        if risk_returns_dict:
+            erc_src = {sid: risk_returns_dict[sid] for sid in returns_dict if sid in risk_returns_dict}
+        else:
+            erc_src = {}
+            for sid, ret in returns_dict.items():
+                r = ret.fillna(0.0)
+                act = r[r != 0.0]
+                sd = float(act.std()) if len(act) >= 5 and act.std() > 0 else 0.0
+                erc_src[sid] = (r / sd) if sd > 0 else r * 0.0
+        weights = compute_erc_weights(erc_src, active_sids=elig)
+        return weights, vols, decay
     else:
         # Never fall back silently: an unrecognised value would otherwise pick a
         # book magnitude nobody chose, which is the same class of failure as the
         # FIX_RISK alias that sized a local book at 0.2% while the pod ran 0.5%.
         raise ValueError(
-            f"WEIGHTING={WEIGHTING!r} is not a known scheme — use 'invvol' or 'equal'")
+            f"WEIGHTING={WEIGHTING!r} is not a known scheme — use 'invvol', 'equal', or 'erc'")
     total = sum(inv_vols.values())
     if total == 0:
         n = len(inv_vols)
@@ -1076,20 +1227,31 @@ def main() -> None:
     print(f"\nReconstructing historical returns ({data_start} → {args.end})...")
     returns_dict: Dict[str, pd.Series] = {}
     signals_dict: Dict[str, pd.Series] = {}
+    risk_returns_dict: Dict[str, pd.Series] = {}
 
     for r in strategies:
         sid = r["id"]
         sys.stdout.write(f"  {_short(sid, 48):<50} … ")
         sys.stdout.flush()
 
-        built = build_strategy_returns(r, data_start, args.end)
+        want_1r = (WEIGHTING == 'erc')
+        try:
+            built = (
+                build_strategy_returns(r, data_start, args.end, return_risk_normalized=True)
+                if want_1r else build_strategy_returns(r, data_start, args.end)
+            )
+        except TypeError:
+            built = build_strategy_returns(r, data_start, args.end)
 
+        ret_1r = None
         if built is None and args.use_logs:
             ret = parse_log_returns(sid)
             sig = None
         elif built is None:
             ret = None
             sig = None
+        elif len(built) == 3:
+            ret, sig, ret_1r = built
         else:
             ret, sig = built
 
@@ -1097,6 +1259,8 @@ def main() -> None:
             returns_dict[sid] = ret
             if sig is not None:
                 signals_dict[sid] = sig
+            if ret_1r is not None:
+                risk_returns_dict[sid] = ret_1r
             n_trades = int((ret != 0).sum())
             print(f"{len(ret)} daily bars  {n_trades} active days  "
                   f"ann-ret={ret.mean()*252*100:.1f}%")
@@ -1167,8 +1331,11 @@ def main() -> None:
     else:
         print(f"\n✓ No high-correlation pairs found (threshold: {args.corr_thresh})")
 
-    # 5. Inverse-volatility weights
-    weights, vols, decay = inverse_vol_weights(returns_dict, signals_dict, wf_scores)
+    # 5. Portfolio weights (invvol / equal / erc)
+    weights, vols, decay = inverse_vol_weights(
+        returns_dict, signals_dict, wf_scores,
+        risk_returns_dict=(risk_returns_dict or None),
+    )
 
     # Apply a 50% haircut to fragile and correlated strategies.
     # FRAGILE_HAIRCUT=off disables it (2026-11-15: on the 27-sleeve book the
@@ -1258,6 +1425,10 @@ def main() -> None:
                 for a, b, c, weaker in corr_flags
             ],
         }
+        if WEIGHTING == 'erc':
+            state["erc_min_ws"] = ERC_MIN_WS
+            state["erc_max_ws"] = ERC_MAX_WS
+            state["erc_shrinkage"] = ERC_SHRINKAGE
         if CLUSTER_CAP_OVERRIDES:
             state["cluster_caps"] = dict(CLUSTER_CAP_OVERRIDES)
             if "equity" in CLUSTER_CAP_OVERRIDES:
