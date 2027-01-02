@@ -286,3 +286,17 @@ class TestResearchStallRespectsTheWindow:
         monkeypatch.setattr(hourly_report, '_research_window_state', lambda: (True, 'forced'))
         out = hourly_report.build_research_section(self._cur(20))
         assert 'STALLED' in out
+
+    def test_full_day_date_opens_research_window_state(self, monkeypatch):
+        from datetime import datetime, timedelta
+        now = datetime.now()
+        # Pick a 1-minute window guaranteed closed right now.
+        closed_start = (now + timedelta(hours=2)).strftime('%H:%M')
+        closed_end = (now + timedelta(hours=2, minutes=1)).strftime('%H:%M')
+        today = now.strftime('%Y-%m-%d')
+        monkeypatch.setenv('WEEKEND_FULL_DAY', '0')
+        monkeypatch.setenv('RESEARCH_WINDOW', f'{closed_start}-{closed_end}')
+        monkeypatch.setenv('FULL_DAY_DATES', today)
+        open_now, why = hourly_report._research_window_state()
+        assert open_now is True
+        assert why == f'full day date ({today} in FULL_DAY_DATES)'

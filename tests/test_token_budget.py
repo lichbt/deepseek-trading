@@ -117,6 +117,7 @@ class TestExitCodes:
             return (123, 1, 0.01, 0)
 
         monkeypatch.setattr(tb, 'tokens_since', spy_tokens_since)
+        monkeypatch.delenv('FULL_DAY_DATES', raising=False)
         monkeypatch.setattr(tb, 'weekend_full_day', lambda: False)
         monkeypatch.setattr(tb, 'in_run_window', lambda w, n: (False, 'closed'))
         assert tb.main(['--log', str(tmp_path / 'u.jsonl'), '--cap', '4000', '--cap-usd', '10']) == 1
@@ -238,3 +239,56 @@ class TestWeekendFullDay:
         for v in ('0', 'false', 'no', 'off', ''):
             monkeypatch.setenv('WEEKEND_FULL_DAY', v)
             assert tb.weekend_full_day(datetime(2026, 1, 3, 14, 0)) is False, v
+
+
+class TestFullDayDates:
+    """FULL_DAY_DATES opens the gate around the clock on listed local dates."""
+
+    def test_off_by_default(self, monkeypatch):
+        monkeypatch.delenv('FULL_DAY_DATES', raising=False)
+        assert tb.full_day_date(datetime(2027, 1, 1, 14, 0)) is None
+
+    def test_matches_listed_dates_only(self, monkeypatch):
+        monkeypatch.setenv('FULL_DAY_DATES', '2027-01-01, 2027-01-02 2027-01-03')
+        assert tb.full_day_date(datetime(2027, 1, 1, 14, 0)) == '2027-01-01'  # Fri
+        assert tb.full_day_date(datetime(2027, 1, 2, 14, 0)) == '2027-01-02'  # Sat
+        assert tb.full_day_date(datetime(2027, 1, 3, 14, 0)) == '2027-01-03'  # Sun
+        assert tb.full_day_date(datetime(2026, 12, 31, 14, 0)) is None        # Thu
+        assert tb.full_day_date(datetime(2027, 1, 4, 14, 0)) is None          # Mon
+
+    def test_ignores_malformed_tokens(self, monkeypatch):
+        monkeypatch.setenv('FULL_DAY_DATES', 'not-a-date, 2027-13-40, 2027-01-01,')
+        assert tb.full_day_date(datetime(2027, 1, 1, 14, 0)) == '2027-01-01'
+        assert tb.full_day_date(datetime(2027, 1, 2, 14, 0)) is None
+
+    def test_full_day_reason_prefers_weekend_and_handles_dates(self, monkeypatch):
+        monkeypatch.setenv('WEEKEND_FULL_DAY', '1')
+        monkeypatch.setenv('FULL_DAY_DATES', '2027-01-01,2027-01-02')
+        assert tb.full_day_reason(datetime(2027, 1, 2, 14, 0)) == (
+            'weekend full day (WEEKEND_FULL_DAY=1)')
+
+        monkeypatch.setenv('WEEKEND_FULL_DAY', '0')
+        assert tb.full_day_reason(datetime(2027, 1, 1, 14, 0)) == (
+            'full day date (2027-01-01 in FULL_DAY_DATES)')
+        assert tb.full_day_reason(datetime(2027, 1, 4, 14, 0)) is None
+
+    def test_main_opens_gate_on_full_day_date_and_skips_scan_when_uncapped(
+            self, tmp_path, monkeypatch, capsys):
+        calls = {'n': 0}
+
+        def spy_tokens_since(*a, **k):
+            calls['n'] += 1
+            return (123, 1, 0.01, 0)
+
+        monkeypatch.setattr(tb, 'tokens_since', spy_tokens_since)
+        monkeypatch.setattr(tb, 'full_day_reason',
+                            lambda: 'full day date (2027-01-01 in FULL_DAY_DATES)')
+        rc = tb.main([
+            '--log', str(tmp_path / 'u.jsonl'),
+            '--cap', '0',
+            '--cap-usd', '0',
+            '--run-window', '22:00-07:00',
+        ])
+        assert rc == 0
+        assert 'full day date (2027-01-01 in FULL_DAY_DATES)' in capsys.readouterr().out
+        assert calls['n'] == 0

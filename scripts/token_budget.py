@@ -11,6 +11,10 @@ batch and sleeps on a hold.
 WEEKEND_FULL_DAY=1 (in .env) opens the gate around the clock on Sat+Sun; left
 off, a weekend runs exactly like a weekday: only RESEARCH_WINDOW.
 
+FULL_DAY_DATES=YYYY-MM-DD,... (in .env) lists comma- or whitespace-separated
+local dates that open the gate around the clock (e.g. holidays or specific
+weekends). It auto-expires once those dates pass.
+
 HONEST LIMITS, read before trusting a number:
   * This counts only what auto_research.py logged to usage.jsonl. Anything else
     billed to the same account (probes, other tools, another machine) is
@@ -182,6 +186,40 @@ def weekend_full_day(now=None):
     on = os.getenv('WEEKEND_FULL_DAY', '').strip().lower() in ('1', 'true', 'yes', 'on')
     return on and (now or datetime.now()).weekday() >= 5
 
+
+def _parse_full_day_dates(raw: str) -> set:
+    """Parse comma- or whitespace-separated YYYY-MM-DD strings, skipping invalid tokens."""
+    dates = set()
+    for tok in (raw or '').replace(',', ' ').split():
+        try:
+            dt = datetime.strptime(tok, '%Y-%m-%d')
+        except ValueError:
+            continue
+        dates.add(dt.strftime('%Y-%m-%d'))
+    return dates
+
+
+def full_day_date(now=None):
+    """Return the matched 'YYYY-MM-DD' string if `now` (LOCAL) is listed in
+    FULL_DAY_DATES, else None."""
+    raw = os.getenv('FULL_DAY_DATES', '')
+    if not raw.strip():
+        return None
+    today = (now or datetime.now()).strftime('%Y-%m-%d')
+    return today if today in _parse_full_day_dates(raw) else None
+
+
+def full_day_reason(now=None):
+    """Return a reason string if `now` (LOCAL) bypasses RESEARCH_WINDOW via
+    WEEKEND_FULL_DAY or FULL_DAY_DATES, else None."""
+    is_wknd = weekend_full_day() if now is None else weekend_full_day(now)
+    if is_wknd:
+        return 'weekend full day (WEEKEND_FULL_DAY=1)'
+    matched = full_day_date() if now is None else full_day_date(now)
+    if matched:
+        return f'full day date ({matched} in FULL_DAY_DATES)'
+    return None
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -203,10 +241,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     holds = []
-    weekend = weekend_full_day()
-    open_now, why = in_run_window('' if weekend else args.run_window, datetime.now())
-    if weekend:
-        why = 'weekend full day (WEEKEND_FULL_DAY=1)'
+    full_day = full_day_reason()
+    open_now, why = in_run_window('' if full_day else args.run_window, datetime.now())
+    if full_day:
+        why = full_day
     if not open_now:
         holds.append(f'outside run window ({why})')
 

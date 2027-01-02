@@ -17,7 +17,7 @@ jobs:
           bad=0
           while IFS= read -r f; do
             case "$f" in
-              *.pkl|.hermes-shared/*|pipeline.db|pipeline.db.*|venv|venv/*|.venv/*|fix_runner_state.json|prop_guard_state*.json|.ctrader_tokens.json|.ab_test/*|reports/passed_sleeves.html|reports/book_snapshot.db|reports/book_state.json|.auto-research-status.*)
+              *.pkl|.hermes-shared/*|pipeline.db|pipeline.db.*|venv|venv/*|.venv/*|fix_runner_state.json|prop_guard_state*.json|.ctrader_tokens.json|.ab_test/*|reports/passed_sleeves.html|reports/book_snapshot.db|reports/book_state.json|.auto-research-status.*|.research_phase.md)
                 echo "::error file=$f::Forbidden runtime/scratch artifact tracked in git"
                 bad=1
                 ;;

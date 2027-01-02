@@ -972,27 +972,39 @@ class TestMetaReviewHardening:
         assert passed == 4
         assert total == 6
 
-    def test_update_research_phase_atomic_and_guards_corrupt_markers(self, tmp_path, monkeypatch):
+    def test_update_research_phase_writes_runtime_file_without_touching_thesis(self, tmp_path, monkeypatch):
         thesis = tmp_path / 'thesis.md'
+        phase = tmp_path / '.research_phase.md'
+        thesis_content = '# Rules\nStatic body.\n'
+        thesis.write_text(thesis_content)
         monkeypatch.setattr(mr, 'THESIS_MD', thesis)
         monkeypatch.setattr(mr, 'PROGRAM_MD', tmp_path / 'program.md')
+        monkeypatch.setattr(mr, 'RESEARCH_PHASE_MD', phase)
 
-        # Missing or out-of-order END marker must refuse without truncating thesis.md
-        for broken in (
-            'Header\n<!-- RESEARCH_PHASE_START -->\nold\nFooter body\n',
-            '<!-- RESEARCH_PHASE_END -->\n<!-- RESEARCH_PHASE_START -->\nFooter\n',
-        ):
-            thesis.write_text(broken)
-            assert mr.update_research_phase('- new bullet') is False
-            assert thesis.read_text() == broken
+        # Blank/whitespace directives must be rejected without creating the file
+        for blank in ('', '   \n\t  '):
+            assert mr.update_research_phase(blank) is False
+            assert not phase.exists()
 
-        # Valid markers replace atomically with no .tmp leftover
-        good = 'Header\n<!-- RESEARCH_PHASE_START -->\nold\n<!-- RESEARCH_PHASE_END -->\nFooter\n'
-        thesis.write_text(good)
+        # Valid directive writes atomically to .research_phase.md with no .tmp leftover
+        # and leaves tracked thesis.md completely untouched
         assert mr.update_research_phase('- new bullet') is True
-        assert '- new bullet' in thesis.read_text()
-        assert 'Footer\n' in thesis.read_text()
+        assert phase.read_text() == '- new bullet\n'
+        assert thesis.read_text() == thesis_content
         assert list(tmp_path.glob('*.tmp')) == []
+        assert mr.extract_current_directive() == '- new bullet'
+
+    def test_extract_current_directive_falls_back_to_legacy_thesis_markers(self, tmp_path, monkeypatch):
+        thesis = tmp_path / 'thesis.md'
+        phase = tmp_path / '.research_phase.md'
+        thesis.write_text('Header\n<!-- RESEARCH_PHASE_START -->\n- legacy bullet\n<!-- RESEARCH_PHASE_END -->\n')
+        monkeypatch.setattr(mr, 'THESIS_MD', thesis)
+        monkeypatch.setattr(mr, 'PROGRAM_MD', tmp_path / 'program.md')
+        monkeypatch.setattr(mr, 'RESEARCH_PHASE_MD', phase)
+
+        assert mr.extract_current_directive() == '- legacy bullet'
+        phase.write_text('- runtime bullet\n')
+        assert mr.extract_current_directive() == '- runtime bullet'
 
     def test_load_cli_env_refreshes_role_proposal_and_paths(self, tmp_path, monkeypatch):
         env_file = tmp_path / '.env'
