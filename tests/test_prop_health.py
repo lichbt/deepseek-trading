@@ -437,3 +437,64 @@ def test_calendar_unreadable_is_unknown_never_ok(monkeypatch):
                         lambda *a, timeout=30: (False, '', 'container not running'))
     checks = ph.check_calendar(NOW)
     assert [c.status for c in checks] == [ph.UNKNOWN], checks
+
+
+# --- intraday (H4/H1) trigger & receipt ------------------------------------
+
+def test_intraday_checks_absent_when_book_is_daily_only():
+    checks = ph.check_pass(_probe(), NOW)
+    assert all(c.name not in ('intraday pass', 'intraday trigger') for c in checks)
+
+
+def test_intraday_ok_receipt_passes_when_book_has_h4_h1():
+    snap = _probe(
+        INTRADAY_TFS='H1,H4',
+        LAST_INTRADAY_PASS_B64=_b64({
+            'started': '2026-09-16T09:02:00Z',
+            'finished': '2026-09-16T09:02:15Z',
+            'ok': True, 'error': None, 'timeframes': ['H1', 'H4'],
+        }),
+    )
+    c = _by_name(ph.check_pass(snap, NOW), 'intraday pass')
+    assert c.status == ph.OK and 'H1,H4' in c.detail
+
+
+def test_intraday_missing_receipt_fails_when_book_has_h4():
+    snap = _probe(INTRADAY_TFS='H4', LAST_INTRADAY_PASS_B64='NONE')
+    c = _by_name(ph.check_pass(snap, NOW), 'intraday pass')
+    assert c.status == ph.FAIL and 'last_intraday_pass.json' in c.detail
+
+
+def test_intraday_stale_receipt_fails():
+    snap = _probe(
+        INTRADAY_TFS='H1',
+        LAST_INTRADAY_PASS_B64=_b64({
+            'started': '2026-09-16T06:02:00Z',
+            'finished': '2026-09-16T06:02:10Z',
+            'ok': True, 'error': None, 'timeframes': ['H1'],
+        }),
+    )
+    c = _by_name(ph.check_pass(snap, NOW), 'intraday pass')
+    assert c.status == ph.FAIL and 'missed' in c.detail
+
+
+def test_intraday_failed_receipt_fails():
+    snap = _probe(
+        INTRADAY_TFS='H4',
+        LAST_INTRADAY_PASS_B64=_b64({
+            'started': '2026-09-16T09:02:00Z',
+            'finished': '2026-09-16T09:02:05Z',
+            'ok': False, 'error': 'TimeoutError()', 'timeframes': ['H4'],
+        }),
+    )
+    c = _by_name(ph.check_pass(snap, NOW), 'intraday pass')
+    assert c.status == ph.FAIL and 'FAILED' in c.detail
+
+
+def test_stuck_intraday_trigger_fails():
+    snap = _probe(
+        INTRADAY_NOW_PRESENT='1',
+        INTRADAY_NOW_MTIME=str(int(NOW.timestamp()) - 1800),
+    )
+    c = _by_name(ph.check_pass(snap, NOW), 'intraday trigger')
+    assert c.status == ph.FAIL and 'trade_intraday_now' in c.detail

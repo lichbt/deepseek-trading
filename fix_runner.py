@@ -116,6 +116,16 @@ RUNNER_MODE   = os.getenv('RUNNER_MODE', '').strip().lower()
 _STATE_DIR    = os.path.dirname(os.path.realpath(STATE_FILE))
 TRIGGER_FILE  = os.path.join(_STATE_DIR, 'trade_now')
 RECEIPT_FILE  = os.path.join(_STATE_DIR, 'last_pass.json')
+# Intraday (H4/H1) trigger and receipt: host cron touches trade_intraday_now at
+# :02 past every UTC hour (timezone-independent); fix_runner gates H4 on broker
+# 4h bar boundaries (NY DST-aware) and leaves D/W sleeves to the daily pass.
+INTRADAY_TRIGGER_FILE = os.path.join(_STATE_DIR, 'trade_intraday_now')
+INTRADAY_RECEIPT_FILE = os.path.join(_STATE_DIR, 'last_intraday_pass.json')
+SUPPORTED_TIMEFRAMES  = ('D', 'W', 'H4', 'H1')
+INTRADAY_TIMEFRAMES   = frozenset({'H4', 'H1'})
+# Single-chunk OANDA lookbacks (< INTRADAY_CHUNK_DAYS so each fetch is 1 HTTP
+# call while still returning ~770-1,070 H4 bars / ~1,520-2,130 H1 bars).
+INTRADAY_LOOKBACK_DAYS = {'H4': 179, 'H1': 89}
 # Page refresh rides this same process for the same reason as the pass: a second
 # process would open a second cTrader account session and evict the runner's.
 EQUITY_TRIGGER = os.path.join(_STATE_DIR, 'equity_now')
@@ -532,8 +542,8 @@ def load_sleeves():
         sid = row['id']
         if row['status'] != 'paper_trading':
             continue
-        tf = row['timeframe'] or 'D'
-        if tf not in ('D', 'W'):
+        tf = (row['timeframe'] or 'D').strip().upper()
+        if tf not in SUPPORTED_TIMEFRAMES:
             skipped.append((sid, f'{tf} timeframe not supported')); continue
         inst = row.get('instrument') or P._infer_instrument(sid)  # DB column is authoritative;
         _supported = _CT_VOL_SPEC if VENUE == 'ctrader' else _FIX_SYMBOL_ID
@@ -620,24 +630,42 @@ def _corr_scale(sleeve, state, sig=None):
 def latest(sleeve, now=None):
     """Return (signal, close, atr, kelly) from recent candles, or None on error.
 
-    `end` is keyed off the BROKER day (minus 1 day) rather than UTC midnight:
-    OANDA daily candles close at broker midnight (21:00Z summer / 22:00Z winter),
-    so at 23:05Z (winter) the new broker day has already started and today's bar
-    is complete. Using UTC date there would collide with that morning's 01:15Z
-    24h cache key and miss the just-closed candle; at 01:15Z both dates match.
+    For daily/weekly sleeves, `end` is keyed off the BROKER day (minus 1 day)
+    rather than UTC midnight: OANDA daily candles close at broker midnight
+    (21:00Z summer / 22:00Z winter), so at 23:05Z (winter) the new broker day
+    has already started and today's bar is complete. Using UTC date there would
+    collide with that morning's 01:15Z 24h cache key and miss the just-closed
+    candle; at 01:15Z both dates match.
+
+    For intraday sleeves (`H4`, `H1`), `end` is the exact UTC timestamp `now`
+    (never in the future -> no OANDA 400) so all completed bars up to the
+    current bar close are fetched in a single chunk, and `get_candles()` drops
+    the in-progress candle.
     """
     inst = sleeve['inst']
-    tf = sleeve.get('tf') or 'D'
-    now_utc = now or datetime.now(timezone.utc)
-    try:
-        import prop_guard as _pg
-        ref_date = _pg.broker_now(now_utc).date()
-    except Exception:
-        ref_date = now_utc.date()
-    end = (ref_date - timedelta(days=1)).strftime('%Y-%m-%d')
-    start = ('2015-01-01' if tf == 'W'
-             else (ref_date - timedelta(days=1825)).strftime('%Y-%m-%d'))
+    tf = (sleeve.get('tf') or 'D').strip().upper()
+    if now is None:
+        now_utc = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now_utc = now.replace(tzinfo=timezone.utc)
+    else:
+        now_utc = now.astimezone(timezone.utc)
+    if tf in INTRADAY_TIMEFRAMES:
+        end = now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+        lookback = INTRADAY_LOOKBACK_DAYS.get(tf, 89)
+        start = (now_utc - timedelta(days=lookback)).strftime('%Y-%m-%d')
+    else:
+        try:
+            import prop_guard as _pg
+            ref_date = _pg.broker_now(now_utc).date()
+        except Exception:
+            ref_date = now_utc.date()
+        end = (ref_date - timedelta(days=1)).strftime('%Y-%m-%d')
+        start = ('2015-01-01' if tf == 'W'
+                 else (ref_date - timedelta(days=1825)).strftime('%Y-%m-%d'))
     df = get_candles_date_range(inst, start, end, granularity=tf).reset_index(drop=True)
+    if df.empty:
+        raise ValueError(f'no {tf} candles returned for {inst} ({start}..{end})')
     df['date'] = pd.to_datetime(df['date'])
     if sleeve['arch'] != 'standard':
         df = inject_supplementary_data(df, sleeve['arch'], inst, sleeve['instrument2'], start, end, tf)
@@ -2149,6 +2177,81 @@ def _write_receipt(started, error=None):
         print(f"  [receipt] could not write {RECEIPT_FILE}: {exc}")
 
 
+def intraday_bar_slot(tf, now=None):
+    """Canonical bar-boundary slot string for an intraday timeframe (`H1` or `H4`).
+
+    H1 bars close every UTC hour (`YYYY-MM-DDTHH`).
+    H4 bars align to OANDA's NY 17:00 daily boundary (`00:00` broker time via
+    `prop_guard.broker_now`), so boundaries are `00, 04, 08, 12, 16, 20` broker
+    time across both US summer (21/01/05/09/13/17Z) and winter (22/02/06/10/14/18Z)
+    DST regimes without ever editing cron.
+    """
+    if now is None:
+        now_utc = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now_utc = now.replace(tzinfo=timezone.utc)
+    else:
+        now_utc = now.astimezone(timezone.utc)
+    tf = str(tf or '').strip().upper()
+    if tf == 'H1':
+        return now_utc.strftime('%Y-%m-%dT%H')
+    if tf == 'H4':
+        try:
+            import prop_guard as _pg
+            bnow = _pg.broker_now(now_utc)
+        except Exception:
+            bnow = now_utc.replace(tzinfo=None)
+        return f"{bnow.strftime('%Y-%m-%d')}#H4-{bnow.hour // 4}"
+    raise ValueError(f'not an intraday timeframe: {tf!r}')
+
+
+def intraday_due_timeframes(sleeves, now=None, last_slots=None):
+    """Return the subset of `INTRADAY_TIMEFRAMES` due to run on this trigger.
+
+    * `H1`: runs on every hourly intraday trigger whenever the book has H1 sleeves.
+    * `H4`: runs whenever the book has H4 sleeves AND the broker-clock 4h bar
+      slot has advanced since `last_slots['H4']` (covers exact 4h closes across
+      DST, first pass after boot, catch-up after downtime, and retry after a
+      failed H4 pass, while avoiding redundant OANDA fetches on off-H4 hours).
+    """
+    present = {(s.get('tf') or 'D').strip().upper() for s in sleeves} & INTRADAY_TIMEFRAMES
+    if not present:
+        return set()
+    slots = last_slots or {}
+    due = set()
+    if 'H1' in present:
+        due.add('H1')
+    if 'H4' in present:
+        if intraday_bar_slot('H4', now) != slots.get('H4'):
+            due.add('H4')
+    return due
+
+
+def _read_intraday_slots():
+    try:
+        with open(INTRADAY_RECEIPT_FILE) as fh:
+            data = json.load(fh)
+        slots = data.get('slots') if isinstance(data, dict) else None
+        return dict(slots) if isinstance(slots, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_intraday_receipt(started, timeframes=(), error=None, slots=None):
+    """Persist the hourly intraday trigger receipt (`last_intraday_pass.json`)."""
+    try:
+        _atomic_write_json(INTRADAY_RECEIPT_FILE, {
+            'started': started.isoformat() + 'Z',
+            'finished': datetime.utcnow().isoformat() + 'Z',
+            'ok': error is None,
+            'error': error,
+            'timeframes': sorted(timeframes),
+            'slots': dict(slots or {}),
+        }, indent=2)
+    except OSError as exc:
+        print(f"  [intraday-receipt] could not write {INTRADAY_RECEIPT_FILE}: {exc}")
+
+
 def _flat_scope_report(label, scope, sleeves):
     """How many LOADED SLEEVES a carry scope actually covers, plus why if zero.
 
@@ -2229,8 +2332,10 @@ def _run_triggered(sleeves, state, live, adapters):
     so a redeploy is no longer a trading action.
     """
     print(f"RUNNER_MODE=cron — no pass on boot, no internal schedule; "
-          f"waiting on {TRIGGER_FILE} (poll {TRIGGER_POLL}s)")
+          f"waiting on {TRIGGER_FILE} (daily/all) and {INTRADAY_TRIGGER_FILE} (H4/H1) "
+          f"(poll {TRIGGER_POLL}s)")
     last_recon = None
+    last_intraday_slots = _read_intraday_slots()
     ticks = 0
     if GUARD_ENABLED:
         print(f"  [guard] ARMED — daily {GUARD_DAILY_LIM*100:.0f}% / total {GUARD_TOTAL_LIM*100:.0f}%, "
@@ -2394,6 +2499,28 @@ def _run_triggered(sleeves, state, live, adapters):
                     refresh_equity_page()
                 except Exception as exc:
                     print(f"  [equity] page failed: {exc}", file=sys.stderr)
+        if os.path.exists(INTRADAY_TRIGGER_FILE):
+            # CONSUME FIRST — same crash-safe contract as TRIGGER_FILE.
+            try:
+                os.remove(INTRADAY_TRIGGER_FILE)
+            except OSError as exc:
+                print(f"  [intraday-trigger] could not consume {INTRADAY_TRIGGER_FILE}: {exc} — skipping")
+                _sleep_interruptible(TRIGGER_POLL); continue
+            started = datetime.utcnow()
+            now_utc = datetime.now(timezone.utc)
+            due_tfs = intraday_due_timeframes(sleeves, now_utc, last_intraday_slots)
+            try:
+                if due_tfs:
+                    run_once(sleeves, state, live, adapters, trade=True, timeframes=due_tfs)
+                    for tf in due_tfs:
+                        last_intraday_slots[tf] = intraday_bar_slot(tf, now_utc)
+                _write_intraday_receipt(started, timeframes=due_tfs, slots=last_intraday_slots)
+            except Exception as exc:
+                # Do NOT advance last_intraday_slots on failure so a failed H4 pass
+                # automatically retries on the next hourly trigger.
+                _write_intraday_receipt(started, timeframes=due_tfs, error=repr(exc),
+                                        slots=last_intraday_slots)
+                print(f"  INTRADAY PASS FAILED ({','.join(sorted(due_tfs))}): {exc!r}")
         if os.path.exists(TRIGGER_FILE):
             today = datetime.utcnow().date()
             if live and today != last_recon:
@@ -2408,6 +2535,10 @@ def _run_triggered(sleeves, state, live, adapters):
             started = datetime.utcnow()
             try:
                 run_once(sleeves, state, live, adapters, trade=True)
+                now_utc = datetime.now(timezone.utc)
+                for tf in ({(s.get('tf') or 'D').strip().upper() for s in sleeves}
+                           & INTRADAY_TIMEFRAMES):
+                    last_intraday_slots[tf] = intraday_bar_slot(tf, now_utc)
                 _write_receipt(started)
                 # The daily pass is the once-a-day dashboard tick: refresh the
                 # equity page through this same authenticated session (never a
@@ -2668,16 +2799,33 @@ def _fetch_open_pos_ids(adapters, tries=3, delay=2.0, sleep=time.sleep):
     return None
 
 
-def run_once(sleeves, state, live, adapters, trade=True):
+def run_once(sleeves, state, live, adapters, trade=True, timeframes=None):
     """trade=True: full pass (reconcile + stops + open/close on signal change).
     trade=False: stop-only backstop (reconcile + software stop, NO entries) — used
-    for the hourly safety net between daily-close evals when --at is set."""
+    for the hourly safety net between daily-close evals when --at is set.
+    timeframes: optional iterable of timeframe strings (e.g. {'H4', 'H1'}).
+    Always pass the FULL book in `sleeves` so orphan detection, open-risk caps,
+    and correlation scaling see every live sleeve; only sleeves matching
+    `timeframes` are evaluated."""
+    tf_set = None
+    if timeframes is not None:
+        tf_set = {str(t).strip().upper() for t in timeframes if str(t).strip()}
+        active_sleeves = [s for s in sleeves
+                          if (s.get('tf') or 'D').strip().upper() in tf_set]
+        if not active_sleeves:
+            return
+    else:
+        active_sleeves = sleeves
+
     _refresh_marks(adapters)                       # feed live px + quote->USD so equity() is USD-correct
     equity = adapters['equity']() if adapters else FIX_START_EQUITY
     open_ids = _fetch_open_pos_ids(adapters) if adapters else {}
     n_pos = len(open_ids) if open_ids is not None else 'UNAVAILABLE'
-    print(f"[{datetime.utcnow().isoformat()}] {'LIVE' if live else 'DRY-RUN'}  equity={equity:.2f}  "
-          f"sleeves={len(sleeves)}  broker_positions={n_pos}")
+    tf_tag = f" [{','.join(sorted(tf_set))}]" if tf_set is not None else ""
+    slv_tag = (f"{len(active_sleeves)}/{len(sleeves)}"
+               if tf_set is not None else f"{len(sleeves)}")
+    print(f"[{datetime.utcnow().isoformat()}] {'LIVE' if live else 'DRY-RUN'}{tf_tag}  equity={equity:.2f}  "
+          f"sleeves={slv_tag}  broker_positions={n_pos}")
     # A latched halt must block the PASS, not just new ticks. Without this the
     # 21:15 trigger would re-open the whole book minutes after the guard flattened
     # it — the breaker would look like it fired and changed nothing.
@@ -2699,8 +2847,10 @@ def run_once(sleeves, state, live, adapters, trade=True):
             trade = False
 
     # Before trading: nothing else ever revisits a departed sleeve's position.
+    # Always pass the FULL `sleeves` list (never `active_sleeves`) so an intraday
+    # pass never mistakes daily/weekly positions for orphans.
     sweep_orphans(sleeves, state, live, adapters, open_ids)
-    for s in sleeves:
+    for s in active_sleeves:
         sid, inst = s['sid'], s['inst']
         try:                               # per-sleeve isolation: one bad sleeve can't abort the book
             sig, close, atr, kelly = latest(s)
@@ -2770,6 +2920,13 @@ def run_once(sleeves, state, live, adapters, trade=True):
             if not trade:                      # stop-only backstop pass: no entries/exits on signal
                 continue
             if not acts_on_signal(sig, st):
+                # If a newer bar reverted an intraday (or daily) signal back to the
+                # already-recorded state while a shut-market intent was still queued,
+                # drop the stale intent so deferred_drain cannot execute it later.
+                if DEFER_SHUT_MARKET:
+                    _dq = _read_deferred()
+                    if sid in _dq:
+                        _write_deferred(clear_deferred(sid, _dq))
                 continue
             corr_scale = _corr_scale(s, state, sig=sig)
             units, spec = size_units(s, atr, equity, kelly, corr_scale=corr_scale)
@@ -2805,6 +2962,19 @@ def run_once(sleeves, state, live, adapters, trade=True):
                 print(f"  [session] {inst} market_shut={_shut} "
                       f"at {datetime.now(timezone.utc):%H:%M}Z", flush=True)
             if DEFER_SHUT_MARKET and _shut:
+                # If roll_flat_reopen already owns resuming this sleeve (same direction,
+                # fresh carry, post-roll reopen enabled), do NOT queue a duplicate
+                # deferred open — deferred_drain fires at raw session open without the
+                # spread-calm gate or carried-stop check.
+                if (ROLL_FLAT and ROLL_FLAT_REOPEN and not st.get('pos_id')
+                        and sig != 0 and st.get('carry_side') == sig
+                        and _carry_is_fresh(st.get('carry_day'))):
+                    state[sid] = st
+                    action.append(f"HOLD FOR ROLL-FLAT REOPEN — {inst} session shut; "
+                                  f"roll_flat_reopen owns carried resume")
+                    print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  "
+                          f"{'; '.join(action)}")
+                    continue
                 kind = ('flip' if (st['pos_id'] and sig != 0)
                         else 'close' if st['pos_id'] else 'open')
                 if kind == 'open' and units <= 0:
@@ -3039,6 +3209,10 @@ def run_once(sleeves, state, live, adapters, trade=True):
                                'stop': stop_px, 'stop_ref': None, 'inst': inst,
                                'entry': entry_ref, 'risk_usd': implied * equity}
             state[sid] = new
+            if DEFER_SHUT_MARKET:
+                _dq = _read_deferred()
+                if sid in _dq:
+                    _write_deferred(clear_deferred(sid, _dq))
             print(f"  {sid:42} {inst:9} sig {st['signal']:+d}->{sig:+d}  {'; '.join(action)}")
         except Exception as e:
             print(f"  {sid:42} {inst:9} ERROR — sleeve skipped this pass: {e}")
@@ -3337,6 +3511,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--live', action='store_true', help='place REAL orders (default: dry-run)')
     ap.add_argument('--once', action='store_true', help='one pass then exit')
+    ap.add_argument('--timeframes', default=None,
+                    help='comma-separated timeframes to evaluate with --once (e.g. H4,H1)')
     ap.add_argument('--preflight', action='store_true', help='print per-sleeve min-lot feasibility report and exit')
     ap.add_argument('--interval', type=int, default=3600, help='poll seconds (used only when --at unset)')
     # ponytail: OANDA daily bar closes 21:00 UTC (US summer) / 22:00 UTC (US winter) — set to
@@ -3365,7 +3541,9 @@ def main():
     if a.once:
         if a.live:
             maybe_reconcile(adapters)
-        run_once(sleeves, state, a.live, adapters, trade=True)
+        tfs = ([t.strip().upper() for t in a.timeframes.split(',') if t.strip()]
+               if a.timeframes else None)
+        run_once(sleeves, state, a.live, adapters, trade=True, timeframes=tfs)
         return
 
     # RUNNER_MODE=cron removes BOTH ways this process could start a pass by itself: the

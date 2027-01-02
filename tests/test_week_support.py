@@ -15,19 +15,21 @@ def _row(sid, inst='EUR_JPY', tf='W', status='paper_trading'):
     }
 
 
-def test_load_sleeves_accepts_weekly_and_reports_unsupported(monkeypatch, tmp_path):
-    state = {'n_strategies': 2, 'weights': {'w1': 0.5, 'h4': 0.5}}
+def test_load_sleeves_accepts_weekly_intraday_and_reports_unsupported(monkeypatch, tmp_path):
+    state = {'n_strategies': 4, 'weights': {'w1': 0.25, 'h4': 0.25, 'h1': 0.25, 'm30': 0.25}}
     (tmp_path / 'portfolio_state.json').write_text(json.dumps(state))
     monkeypatch.setattr(fix_runner, '__file__', str(tmp_path / 'fix_runner.py'))
     monkeypatch.setattr(fix_runner.P, 'load_strategies', lambda: [
         _row('w1', tf='W'),
         _row('h4', tf='H4'),
+        _row('h1', tf='H1'),
+        _row('m30', tf='M30'),
     ])
 
     out, skipped = fix_runner.load_sleeves()
 
-    assert [(s['sid'], s['tf']) for s in out] == [('w1', 'W')]
-    assert skipped == [('h4', 'H4 timeframe not supported')]
+    assert [(s['sid'], s['tf']) for s in out] == [('w1', 'W'), ('h4', 'H4'), ('h1', 'H1')]
+    assert skipped == [('m30', 'M30 timeframe not supported')]
 
 
 def test_latest_uses_weekly_candles(monkeypatch):

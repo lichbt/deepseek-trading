@@ -532,11 +532,16 @@ def enrich_with_macro(
 
     df = df.copy()
 
-    # Resolve date range from df if not supplied
+    # Resolve date range from df if not supplied. FRED expects YYYY-MM-DD, so
+    # trim ISO timestamps passed by live intraday callers (H4/H1).
     if 'date' in df.columns:
         df['date'] = pd.to_datetime(df['date'])
         start_date = start_date or df['date'].min().strftime('%Y-%m-%d')
         end_date   = end_date   or df['date'].max().strftime('%Y-%m-%d')
+    if start_date:
+        start_date = str(start_date).strip()[:10]
+    if end_date:
+        end_date = str(end_date).strip()[:10]
 
     # Merge instrument-specific cols with universal fallback
     col_map = {**_UNIVERSAL_COLS, **_INSTRUMENT_COLS.get(instrument, {})}

@@ -4,10 +4,11 @@
 #
 #   sudo ./scripts/ds81_install_cron.sh
 #
-# Two jobs plus the FRED calendar refresh:
-#   1. pass trigger  — 15 * * * * , acts only in the 01:00 UTC hour
-#   2. prop_health   — 7 */4 * * * , the 4-hourly heartbeat to Telegram
-#   3. fred_refresh  — 40 3 * * * , refills fred_release_dates (news sleeves)
+# Three jobs plus the FRED calendar refresh:
+#   1. daily pass       — 15 * * * * , acts only in the 01:00 UTC hour (all TFs)
+#   2. intraday pass    — 2 * * * *  , hourly :02 UTC (H1 every hour; H4 on 4h broker closes)
+#   3. prop_health      — 7 */4 * * * , the 4-hourly heartbeat to Telegram
+#   4. fred_refresh     — 40 3 * * * , refills fred_release_dates (news sleeves)
 #
 # ubuntu/debian cron has no CRON_TZ support, so cron fires HOURLY at :15 and the
 # script acts only in the 01:00 UTC hour — correct whatever the host timezone is.
@@ -41,6 +42,19 @@ touch "$D/trade_now"
 EOF
 chmod 755 /usr/local/bin/trade_trigger.sh
 
+cat > /usr/local/bin/trade_intraday_trigger.sh <<'EOF'
+#!/bin/sh
+# Fire the hourly intraday (H1/H4) trading trigger at :02 past every UTC hour.
+# Timezone-independent (minute :02 is identical in every whole-hour timezone);
+# fix_runner uses the NY-aligned broker clock to gate H4 on 4h bar closes and
+# skips silently with zero broker calls when no intraday sleeves are due.
+# Installed by scripts/ds81_install_cron.sh — edit there, not here.
+D=/srv/ctrader/data
+[ -d "$D" ] || { echo "trade_intraday_trigger: no $D" >&2; exit 1; }
+touch "$D/trade_intraday_now"
+EOF
+chmod 755 /usr/local/bin/trade_intraday_trigger.sh
+
 # --- 4-hourly heartbeat -----------------------------------------------------
 # Telegram creds live in /srv/ctrader/health.env (TELEGRAM_BOT_TOKEN /
 # TELEGRAM_CHAT_ID) so they are not in the repo and not in the runner container.
@@ -69,13 +83,15 @@ docker exec ctrader-runner python -c 'import fred_events; print("fred releases",
 EOF
 chmod 755 "$FRED_BIN/fred_refresh.sh"
 
-( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_now\|prop_health\|fred_refresh' || true
+( crontab -l 2>/dev/null | grep -v 'trade_trigger\|trade_intraday_trigger\|trade_now\|trade_intraday_now\|prop_health\|fred_refresh' || true
   echo '15 * * * * /usr/local/bin/trade_trigger.sh'
+  echo '2 * * * * /usr/local/bin/trade_intraday_trigger.sh'
   echo "7 */4 * * * /usr/local/bin/prop_health.sh >> $LOG/health.log 2>&1"
   echo "40 3 * * * $FRED_BIN/fred_refresh.sh >> $LOG/fred.log 2>&1"
 ) | crontab -
 
 echo "--- trigger script ---"; cat /usr/local/bin/trade_trigger.sh
+echo "--- intraday trigger script ---"; cat /usr/local/bin/trade_intraday_trigger.sh
 echo "--- root crontab ---"; crontab -l
 [ -f /srv/ctrader/health.env ] && echo "health.env: present" \
   || echo "health.env: MISSING — prop_health will run but cannot send (dry-run only)"

@@ -143,3 +143,59 @@ class TestSpreadArchetypeInference:
         from live_test import _infer_archetype
         code = "x = df['spread']"
         assert _infer_archetype(code) == 'spread'
+
+
+class TestIntradayIsoDateRange:
+    """get_candles_date_range must accept ISO-8601 UTC timestamps for live
+    intraday (H4/H1) fetches so today's completed bars are included without
+    sending a future `to` timestamp (which OANDA rejects with HTTP 400)."""
+
+    def test_iso_end_timestamp_fetches_up_to_exact_utc_instant(self, monkeypatch, tmp_path):
+        import data_fetcher as df_mod
+
+        monkeypatch.setattr(df_mod, 'OANDA_CACHE_DIR', tmp_path)
+        calls = []
+
+        def fake_get_candles(instrument, granularity='D', start=None, end=None,
+                             count=None, with_spread=False):
+            calls.append((instrument, granularity, start, end, with_spread))
+            return pd.DataFrame({
+                'date': pd.to_datetime(['2027-01-02T05:00:00', '2027-01-02T06:00:00']),
+                'open': [1.0, 1.1], 'high': [1.1, 1.2],
+                'low': [0.9, 1.0], 'close': [1.05, 1.15],
+            })
+
+        monkeypatch.setattr(df_mod, 'get_candles', fake_get_candles)
+        out = df_mod.get_candles_date_range(
+            'EUR_USD', '2026-10-05', '2027-01-02T07:02:00Z', granularity='H1',
+        )
+        assert len(calls) == 1
+        assert calls[0][1] == 'H1'
+        assert calls[0][2] == '2026-10-05T00:00:00Z'
+        assert calls[0][3] == '2027-01-02T07:02:00Z'
+        assert len(out) == 2
+
+    def test_enrich_with_macro_trims_iso_timestamps_to_date(self, monkeypatch):
+        import macro_fetcher as mf
+
+        seen = []
+
+        def fake_series(series_id, start_date, end_date, force_refresh=False):
+            seen.append((series_id, start_date, end_date))
+            return pd.Series(
+                [4.25, 4.25],
+                index=pd.DatetimeIndex(['2027-01-01', '2027-01-02']),
+                name=series_id,
+            )
+
+        monkeypatch.setattr(mf, 'get_fred_series', fake_series)
+        monkeypatch.setattr(mf, '_check_freshness', lambda *a, **k: None)
+        df = pd.DataFrame({
+            'date': pd.to_datetime(['2027-01-02T02:00:00', '2027-01-02T06:00:00']),
+            'open': [1.0, 1.1], 'high': [1.1, 1.2],
+            'low': [0.9, 1.0], 'close': [1.05, 1.15],
+        })
+        out = mf.enrich_with_macro(df, 'EUR_USD', '2026-07-06', '2027-01-02T07:02:00Z')
+        assert seen
+        assert all(s == '2026-07-06' and e == '2027-01-02' for _, s, e in seen)
+        assert 'fed_rate' in out.columns
