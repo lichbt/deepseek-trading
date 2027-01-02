@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m py_compile $(git ls-files '*.py')
-          bash -n run_forever.sh
+          bash -n run_forever.sh scripts/ds81_report_db_sync.sh
           sh -n scripts/ds81_research_sync.sh scripts/ds81_research_worker.sh
 
   unit-tests:
@@ -64,6 +64,7 @@ jobs:
         run: |
           pytest --tb=short -q \
             tests/test_remote_validation.py \
+            tests/test_ds81_report_db_sync.py \
             tests/test_validator_hash.py \
             tests/test_codegen_batch.py \
             tests/test_codegen_lint.py \
